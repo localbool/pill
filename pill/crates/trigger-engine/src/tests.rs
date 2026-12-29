@@ -28,6 +28,16 @@ fn a_cursor_that_may_read_as_a_flag_is_never_kept() {
     }
 }
 
+/// A trigger is given no standard input, so no cursor or parameter of one
+/// names it, though its run's own switches would let a call's word.
+#[test]
+fn a_cursor_or_parameter_never_names_a_triggers_standard_input() {
+    let run = run_of(call());
+    assert!(EscapeOptions::of_run(&run.run).allow_dev_stdin, "the control: a call of the same run may");
+    assert!(!cursor_options(&run).allow_dev_stdin);
+    assert!(!cursor_ok("file:///dev/stdin", cursor_options(&run)));
+}
+
 fn scratch(name: &str) -> PathBuf {
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!("pill-engine-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));

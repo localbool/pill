@@ -11230,8 +11230,8 @@ mod aws_non_path_flag_tests {
     }
 
     /// AWS names its Parameter Store, CloudWatch Logs, IAM and Secrets
-    /// Manager resource keys, each under the one operation that takes it,
-    /// never everywhere, never `put-parameter --value`; it is checked clean,
+    /// Manager resource keys, and what a remote machine's document is given,
+    /// each under the one operation that takes it, never everywhere, never `put-parameter --value`; it is checked clean,
     /// and the rules ride the run as the manifest says them.
     #[test]
     fn aws_names_its_resource_key_flags_under_their_operations_alone() {
@@ -11285,7 +11285,8 @@ mod aws_non_path_flag_tests {
             assert!(has(sub, flag, true, multiple), "{sub:?} {flag}");
         }
         assert!(has(&["ssm", "describe-parameters"], "--parameter-filters", false, true), "several shorthand values, no leading /");
-        assert_eq!(rules.len(), 39, "nothing else");
+        assert!(has(&["ssm", "send-command"], "--parameters", false, false), "one value, no leading /");
+        assert_eq!(rules.len(), 40, "nothing else");
         assert!(!rules.iter().any(|rule| rule.flag == "--value" || rule.flag == "--cli-input-json" || rule.flag.starts_with("--cli")), "never a value or a paramfile flag");
         for excluded in [&["s3", "cp"][..], &["s3api", "put-object"], &["lambda", "invoke"]] {
             assert!(!rules.iter().any(|rule| rule.subcommand.as_deref() == Some(&words(excluded)[..])), "{excluded:?}");

@@ -223,6 +223,7 @@
       { "subcommand": ["ssm", "list-tags-for-resource"], "flag": "--resource-id", "allow_leading_slash": true },
       { "subcommand": ["ssm", "remove-tags-from-resource"], "flag": "--resource-id", "allow_leading_slash": true },
       { "subcommand": ["ssm", "describe-parameters"], "flag": "--parameter-filters", "multiple": true },
+      { "subcommand": ["ssm", "send-command"], "flag": "--parameters" },
       { "subcommand": ["logs", "describe-log-groups"], "flag": "--log-group-name-prefix", "allow_leading_slash": true },
       { "subcommand": ["logs", "describe-log-groups"], "flag": "--log-group-name-pattern", "allow_leading_slash": true },
       { "subcommand": ["logs", "describe-log-streams"], "flag": "--log-group-name", "allow_leading_slash": true },

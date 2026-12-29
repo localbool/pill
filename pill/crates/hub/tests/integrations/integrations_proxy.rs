@@ -1541,6 +1541,57 @@ async fn an_aws_resource_key_from_elsewhere_is_sent_and_a_host_path_behind_it_is
     assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
 }
 
+/// AWS from another machine with what it is to read piped to it: a remote
+/// script in `--parameters`, and a template or a request named as exactly
+/// `file:///dev/stdin`, go to the host word for word with the call's own
+/// `stdin`; any other address, and that one at Read-only, is refused before
+/// any machine is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_aws_call_from_elsewhere_reads_its_own_input_by_name_and_no_host_file() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
+    let mut w = World::open("integrations-proxy-aws-stdin", &features, Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "aws", "default_node": studio }));
+    let work = w.client.created("integration.profile_add", json!({ "integration_id": "aws", "name": "Work", "slug": "work", "account_label": "octo", "capability_tier": "admin", "fields": { "access_key_id": "AKIAEXAMPLE" } }));
+    w.hub.signed_in(&work);
+    w.grant("aws", "standard");
+
+    let script = r#"{"commands":["DIR=/opt/kafka; OUT=/tmp/probe.json; cat /tmp/x"]}"#;
+    let template = "{\"UserData\":\"#!/bin/bash\\nX=/etc/systemd/system ${EndUtc} ../x\"}";
+    for (asked, stdin) in [
+        (&["ssm", "send-command", "--document-name", "AWS-RunShellScript", "--parameters", script][..], None),
+        (&["ssm", "send-command", "--parameters", "file:///dev/stdin"], Some(script)),
+        (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"], Some("{\"Name\":\"/a\"}")),
+        (&["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"], Some(template)),
+        (&["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body=file:///dev/stdin"], Some(template)),
+    ] {
+        let call = w.call(EXEC_TOOL, json!({ "integration": "aws", "args": asked, "stdin": stdin })).await;
+        let order = w.studio_runs_for(&call, "{}").await;
+        let IntegrationOp::Exec { run, stdin: sent, .. } = &order.op else { panic!("{:?}", order.op) };
+        assert!(run.proxied && !run.disallow_stdin && run.argv == words(asked), "{run:?}");
+        assert_eq!(sent.as_deref(), stdin, "{asked:?}");
+        assert_eq!(w.result(&call).await.error, None);
+    }
+    for (asked, word) in [
+        (&["ssm", "send-command", "--parameters", "commands@=file:///etc/passwd"][..], "commands@=file:///etc/passwd"),
+        (&["ssm", "send-command", "--parameters", "commands@=file://notes.txt"], "commands@=file://notes.txt"),
+        (&["cloudformation", "validate-template", "--template-body", "file://stack.json"], "file://stack.json"),
+        (&["cloudformation", "validate-template", "--template-body", "file:///dev/fd/0"], "file:///dev/fd/0"),
+        (&["cloudformation", "validate-template", "--template-body", "file:///dev/stdin/"], "file:///dev/stdin/"),
+    ] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "aws", "args": asked, "stdin": "{}" })).await;
+        assert!(why.contains(&format!("`{word}` names a path outside this run's own folder")), "{asked:?}: {why}");
+    }
+    // At Read-only, one of its own commands: no input to name, given or not.
+    w.grant("aws", "read_only");
+    let summary = ["cloudformation", "get-template-summary", "--template-body", "file:///dev/stdin"];
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "aws", "args": summary })).await;
+    assert!(why.contains("`file:///dev/stdin` names a path outside this run's own folder"), "{why}");
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "aws", "args": summary, "stdin": template })).await;
+    assert!(why.contains("takes no `stdin` at read-only"), "{why}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), w.studio.until("an order it was never sent", order_of)).await.is_err(), "nothing is sent it");
+}
+
 /// A GitHub search for a leading-`/` term from another machine: the reported
 /// `gh search code /tx/info` is sent the host word for word, its manifest's
 /// positional rules riding the order so the host reads them again, while a

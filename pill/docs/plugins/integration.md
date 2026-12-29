@@ -434,7 +434,9 @@ keeps the defaults.
   or `-q=<v>`, never a cluster's `-Fq=<v>`) passes the heuristics that would
   read a jq filter or Go template as a host path: `"total=\($t)"` is not
   split at `=`, `-q.a//"-"` is not read as a short-option cluster. It is
-  still refused a `..` component, a `scheme://` address on the host, or a
+  still refused a `..` component, a `scheme://` address on the host, a
+  `file:/` or `fileb:/` anywhere in it, any case (AWS's shorthand
+  `Key=Name,Values@=file://notes.txt` loads a file mid-value), or a
   start, or what follows any `@` in it, at `/`, `\`, `~`, `file:`, a
   rooted drive or a variable that expands into a path (and a coder path
   under `block_coder_paths`), so `gist create -d --jq /etc/passwd` and
@@ -457,23 +459,21 @@ keeps the defaults.
   "allow_leading_slash": true}` passes `--name /app/dev/db-url`; IAM's
   `--path-prefix /`). Only the value's own first character: never after
   leading whitespace, never `//` or `/\`, never after an `@` in it; and
-  such a value is still refused a `file:/` or `fileb:/` anywhere
-  (`/a,file:///etc/passwd`), a `..` component (`/app/../etc/passwd`), a `~`
+  such a value is still refused a `..` component (`/app/../etc/passwd`), a `~`
   after a `/`, and a variable that expands into a path anywhere in it
   (`/a/$HOME`). `"multiple": true`, the flag takes every next word up to
   the first one starting with `-`, as argparse's `nargs='+'` does
   (`ssm get-parameters --names /a /b --region ap-south-1`), each read as
   its value; the word that ends the list (`--region`, `--cli-input-json`,
   `--`) is read as any word is, and an attached `--names=/a` takes that one
-  value alone (`--names=/a /b` refuses `/b`). A value read under either is
-  refused a `file:/` or `fileb:/` anywhere in it, any case (AWS's
-  shorthand `Key=Name,Values@=file://notes.txt` loads a file mid-value).
+  value alone (`--names=/a /b` refuses `/b`).
   A hub or node from before these reads neither: it holds a leading-`/`
   value and a list's extra values to the stricter check, but reads a
   single shorthand value (`--parameter-filters Key@=file://x`) plainly.
   That value is refused before dispatch by the new hub, the only one to
   plan a manifest naming these. AWS names them for its Parameter Store,
-  CloudWatch Logs, IAM and Secrets Manager keys
+  CloudWatch Logs, IAM and Secrets Manager keys, and a plain rule for the
+  script `ssm send-command --parameters` hands a remote machine
   (`plugins/integrations/aws/AUDIT.md`).
 - `non_path_positionals` (a `cli` only) names subcommands whose positional
   words are never a path, such as a search's query:
@@ -3405,7 +3405,13 @@ notes that only what the script prints goes on.
   fewer heuristics: never split at `=` nor read as a cluster, still
   refused a rooted, `~`, `..`, `@/`-file or variable path. So is a positional
   word of one of its `runtime.non_path_positionals` (`gh search code
-  /tx/info`), which may start with one `/`. It reads words, never a language or
+  /tx/info`), which may start with one `/`. Exactly `file:///dev/stdin`, a
+  word of its own or a long flag's `=` value, passes where the call may be
+  given `stdin` (above Read-only, or `runtime.allow_read_only_stdin`), on a
+  macOS or Linux host, unless `runtime.block_coder_paths` is on: a CLI that
+  takes no `-` reads what was piped to it by that name
+  (`aws cloudformation validate-template --template-body
+  file:///dev/stdin`). It reads words, never a language or
   coder grammar embedded in one: the OS sandbox above stays the backstop.
 - **A call from elsewhere reaches only its manifest's hosts and runs only
   its own program.** Its network goes through a proxy of its own to the

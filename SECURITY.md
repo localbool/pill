@@ -1046,13 +1046,22 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
     `runtime.blocked_arg_substrings` (`${` on Email, `:file` on Cloudflare) refuses a word holding
     one anywhere in it, on local and proxied runs alike. A drive-relative path (`C:x`) is checked
     only on a Windows host. The value of a flag the manifest declares no path
-    (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s) is not split at `=` or
-    read as a short-flag cluster, and is still refused host paths, `..` traversal and `@`-files; a
+    (`runtime.non_path_flags`: GitHub's `--jq` filter and read `--template`s, the script AWS's
+    `ssm send-command --parameters` hands a remote machine) is not split at `=` or
+    read as a short-flag cluster, and is still refused host paths, `..` traversal, `@`-files and a
+    `file:/` or `fileb:/` address anywhere in it; a
     flag spoofed into its value place, or a `--` anywhere, puts every word after it back under the
     full check. The positional words of a subcommand the manifest declares takes no paths
     (`runtime.non_path_positionals`: GitHub's `search` queries, `gh search code /tx/info`) are read
     the same way and may start with one `/`; no flag's value is relaxed by it, and any flag the
-    manifest does not account for puts every word after it back under the full check. It never parses a scripting language or a coder's grammar
+    manifest does not account for puts every word after it back under the full check. One address is
+    let by: exactly `file:///dev/stdin`, a word of its own or a long flag's `=` value
+    (`--template-body=file:///dev/stdin`), the call's own standard input, which a CLI such as AWS's
+    reads by no other name. It opens what the call piped, or nothing where it piped none, and no
+    file of the machine's. It is refused, as every other spelling and device always is, on a Windows
+    host, in a call that may be given no standard input (Read-only, above), in a routine's gate or
+    trigger, where the manifest blocks coder paths, and in a call that drives a held browser.
+    It never parses a scripting language or a coder's grammar
     embedded inside a word, nor refuses a bare `$VAR` in the middle of one, so the OS's filesystem
     and network confinement above stays the backstop.
 

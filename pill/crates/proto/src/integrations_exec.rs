@@ -8754,6 +8754,25 @@ pub struct EscapeOptions {
     /// `%foo%` name no path; a rooted drive (`C:\`, `C:/`) and `%NAME%/` or
     /// `%NAME%\` are refused either way.
     pub block_drive_relative: bool,
+    /// Exactly [`DEV_STDIN`], alone or as a long flag's `=` value, names the
+    /// run's own standard input ([`is_dev_stdin_word`]) and passes: AWS CLI
+    /// takes no `-`, and reads what is piped to it only by this address. It
+    /// opens the call's own `stdin`, or `/dev/null` where it gave none,
+    /// never a file of the machine's. Off by default.
+    pub allow_dev_stdin: bool,
+}
+
+/// The one address of a proxied run's own standard input a caller's word may
+/// name ([`EscapeOptions::allow_dev_stdin`]).
+pub const DEV_STDIN: &str = "file:///dev/stdin";
+
+/// Whether `word`, byte for byte, is [`DEV_STDIN`] or a long flag's `=` value
+/// of it (`--cli-input-json=file:///dev/stdin`, its name one
+/// [`non_path_flag_ok`] takes). No other spelling is: another case, a blank, a
+/// tab or a line break anywhere in it, a longer path, `/dev/fd/0`, a short
+/// flag's attached value or a shorthand `key@=` are all held to the full check.
+fn is_dev_stdin_word(word: &str) -> bool {
+    word == DEV_STDIN || word.split_once('=').is_some_and(|(flag, value)| value == DEV_STDIN && flag.starts_with("--") && non_path_flag_ok(flag))
 }
 
 impl EscapeOptions {
@@ -8766,9 +8785,19 @@ impl EscapeOptions {
 
     /// The manifest's switches `run` carries on a hosting machine that is
     /// (`windows_host`) or is not Windows: a drive-relative path and a bare
-    /// `%NAME%` are a host path only on Windows.
+    /// `%NAME%` are a host path only on Windows. Its own standard input may be
+    /// named ([`DEV_STDIN`]) only where it may be given one
+    /// ([`IntegrationRunSpec::disallow_stdin`]), on a system that has the
+    /// device, by a program whose manifest blocks no coder paths, and never by
+    /// a call that drives a held browser, which outlives the call and whose
+    /// standard input is not the caller's.
     pub fn of_run_on(run: &IntegrationRunSpec, windows_host: bool) -> Self {
-        Self { block_bare_env_vars: run.block_bare_env_vars, block_coder_paths: run.block_coder_paths, block_drive_relative: windows_host }
+        Self {
+            block_bare_env_vars: run.block_bare_env_vars,
+            block_coder_paths: run.block_coder_paths,
+            block_drive_relative: windows_host,
+            allow_dev_stdin: !windows_host && !run.disallow_stdin && !run.block_coder_paths && !run.remote_browser,
+        }
     }
 }
 
@@ -8811,7 +8840,13 @@ pub fn escapes(arg: &str) -> bool {
 /// word is read without the whitespace it ends with too, as a CLI that trims
 /// its words hands it on: `".. "` and `"-chdir=.. "` are `..` (`.. | .name`
 /// and `wait... ` are not). Linear in the word's length.
+///
+/// Under `allow_dev_stdin`, the one word that names the run's own standard
+/// input passes, read exactly as written ([`is_dev_stdin_word`]).
 pub fn escapes_with(arg: &str, opts: EscapeOptions) -> bool {
+    if opts.allow_dev_stdin && is_dev_stdin_word(arg) {
+        return false;
+    }
     any_spelling(arg, |word| word_escapes(word, opts))
 }
 
@@ -8890,7 +8925,10 @@ fn host_scheme_path(arg: &str, opts: EscapeOptions) -> bool {
 /// `=`, nor read as a short-option cluster. Still refused, for a program
 /// that reads its flags otherwise than its manifest says: a `..`
 /// component ([`dot_dot_component`]), a scheme's address on the host
-/// ([`host_scheme_path`]), the value or what follows any `@` in it
+/// ([`host_scheme_path`]), a `file:/` or `fileb:/` anywhere in it, any case
+/// (AWS CLI's paramfiles: a whole value, or one a shorthand `key@=` loads in
+/// the middle of it, `/a,file:///etc/passwd`, `Key=Name,Values@=file://x`,
+/// `Key@=fileb://x`), the value or what follows any `@` in it
 /// (`@/etc/passwd`), leading blanks dropped ([`without_leading_blanks`]:
 /// whitespace and control characters), starting with `/`, `\`,
 /// `~`, `file:`/`fileb:`, `..`, a rooted drive, a drive-relative path
@@ -8903,12 +8941,8 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 }
 
 /// [`escapes_non_path_value`] under a relaxed `reading` (a
-/// `runtime.non_path_flags` rule's, scoped to a subcommand). Under either
-/// relaxation (`allow_leading_slash` or `multiple`), any `file:/` or
-/// `fileb:/` anywhere in the value, any case, is refused: AWS CLI's
-/// paramfiles, a whole value or one a shorthand `key@=` loads in the
-/// middle of it (`/a,file:///etc/passwd`, `Key=Name,Values@=file://x`,
-/// `Key@=fileb://x`). Under `allow_leading_slash` (a remote resource's
+/// `runtime.non_path_flags` rule's, scoped to a subcommand). Under
+/// `allow_leading_slash` (a remote resource's
 /// hierarchical key such as AWS's `/app/dev/db-url` or IAM's `/`), the
 /// value itself may start with one `/`, right at its start: never after
 /// leading blanks (` /etc/passwd`), never `//` (`//host/x`) or `/\`,
@@ -8917,13 +8951,16 @@ pub fn escapes_non_path_value(val: &str, opts: EscapeOptions) -> bool {
 /// variable a program expands into a path anywhere in it (`/a/$HOME/x`,
 /// `/a/${HOME}`, `/a/${UNSET:-/etc/passwd}`, `/a/%USERPROFILE%\x`), as
 /// well as all [`escapes_non_path_value`] refuses (`/a/../etc/passwd`,
-/// `/..`). Under the plain reading (both off), exactly
-/// [`escapes_non_path_value`]. Like [`escapes_with`], the value is read as
+/// `/..`). `multiple` alone reads each value as the plain reading does.
+/// Under `allow_dev_stdin`, a value that is exactly [`DEV_STDIN`] passes. Like [`escapes_with`], the value is read as
 /// written and with its tabs and line breaks dropped, and refused when
 /// either names such a path (`@fi\tle:/x`, `/\t/host/x`), and without the
 /// whitespace it ends with (`".. "`); a filter or a template over several
 /// lines names none either way. Linear in its length.
 pub fn escapes_non_path_value_with(val: &str, opts: EscapeOptions, reading: NonPathReading) -> bool {
+    if opts.allow_dev_stdin && val == DEV_STDIN {
+        return false;
+    }
     any_spelling(val, |val| non_path_value_escapes(val, opts, reading))
 }
 
@@ -8936,13 +8973,11 @@ fn non_path_value_escapes(val: &str, opts: EscapeOptions, reading: NonPathReadin
     if opts.block_coder_paths && single_colon_scheme_escape(val, opts) {
         return true;
     }
-    // A paramfile anywhere in a relaxed value: a shorthand `key@=file://x`
-    // starts no part with `file:`.
-    if reading.is_relaxed() {
-        let lower = val.to_ascii_lowercase();
-        if lower.contains("file:/") || lower.contains("fileb:/") {
-            return true;
-        }
+    // A paramfile anywhere in the value: a shorthand `key@=file://x` starts
+    // no part with `file:`.
+    let lower = val.to_ascii_lowercase();
+    if lower.contains("file:/") || lower.contains("fileb:/") {
+        return true;
     }
     let defaulted = defaulted_expansions(val);
     // A remote key's one leading `/`, on the value itself alone.
@@ -8980,14 +9015,6 @@ pub struct NonPathReading {
     pub allow_leading_slash: bool,
     /// [`NonPathFlagRule::multiple`].
     pub multiple: bool,
-}
-
-impl NonPathReading {
-    /// Whether either relaxation is on: a value read so is refused for a
-    /// `file:/` or `fileb:/` anywhere in it ([`escapes_non_path_value_with`]).
-    pub fn is_relaxed(self) -> bool {
-        self.allow_leading_slash || self.multiple
-    }
 }
 
 /// The first of a proxied caller's words that names a path out of its
@@ -9034,9 +9061,7 @@ impl<'r> PositionalReading<'r> {
         let word_ok = |word: &String| !word.is_empty() && !word.starts_with('-') && !word.chars().any(char::is_whitespace);
         let mut merged: Option<Self> = None;
         for rule in rules.iter().filter(|rule| !rule.subcommand.is_empty() && rule.subcommand.iter().all(word_ok) && argv.starts_with(&rule.subcommand)) {
-            // `multiple` keeps the reading relaxed with no leading `/`
-            // allowed, so a `file:/` anywhere in a word is still refused.
-            let merged = merged.get_or_insert_with(|| Self { start: 0, reading: NonPathReading { allow_leading_slash: false, multiple: true }, value_flags: Vec::new() });
+            let merged = merged.get_or_insert_with(|| Self { start: 0, reading: NonPathReading::default(), value_flags: Vec::new() });
             merged.start = merged.start.max(rule.subcommand.len());
             merged.reading.allow_leading_slash |= rule.allow_leading_slash;
             merged.value_flags.extend(rule.value_flags.iter().map(String::as_str).filter(|flag| non_path_flag_ok(flag)));
@@ -9176,6 +9201,9 @@ pub fn proxied_escaping_word_with<'a>(argv: &'a [String], opts: EscapeOptions, n
         let escapes = match (long, short) {
             (Some((value, reading)), _) => escapes_non_path_value_with(value, opts, reading),
             (None, Some((value, reading))) => {
+                // Its own standard input is named by its own word or a long
+                // flag's `=` value alone ([`is_dev_stdin_word`]).
+                let opts = EscapeOptions { allow_dev_stdin: false, ..opts };
                 escapes_non_path_value_with(value, opts, reading) || without_leading_blanks(value).strip_prefix(['=', ':']).is_some_and(|rest| escapes_non_path_value_with(rest, opts, reading))
             }
             (None, None) => {
@@ -14314,7 +14342,7 @@ mod tests {
     }
 
     fn opts(block_bare_env_vars: bool, block_coder_paths: bool, block_drive_relative: bool) -> EscapeOptions {
-        EscapeOptions { block_bare_env_vars, block_coder_paths, block_drive_relative }
+        EscapeOptions { block_bare_env_vars, block_coder_paths, block_drive_relative, ..EscapeOptions::default() }
     }
 
     /// Every combination of the switches.
@@ -14838,13 +14866,13 @@ mod tests {
         assert!(wire.get("block_bare_env_vars").is_none() && wire.get("block_coder_paths").is_none(), "off is never sent");
         let older: IntegrationRunSpec = serde_json::from_value(json!({ "integration_id": "emails", "profile": "work", "program": "himalaya" })).unwrap();
         assert!(!older.block_bare_env_vars && !older.block_coder_paths);
-        assert_eq!(EscapeOptions::of_run(&older), EscapeOptions::default());
+        assert_eq!(EscapeOptions::of_run(&older), EscapeOptions { allow_dev_stdin: true, ..EscapeOptions::default() }, "a run that may be given standard input");
         for (bare, coder) in [(true, false), (false, true), (true, true)] {
             let on = IntegrationRunSpec { block_bare_env_vars: bare, block_coder_paths: coder, ..plain.clone() };
             let wire = serde_json::to_value(&on).unwrap();
             assert_eq!((wire.get("block_bare_env_vars").is_some(), wire.get("block_coder_paths").is_some()), (bare, coder));
             assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), on);
-            assert_eq!(EscapeOptions::of_run(&on), opts(bare, coder, false), "a drive-relative path is the hosting machine's to say");
+            assert_eq!(EscapeOptions::of_run(&on), EscapeOptions { allow_dev_stdin: !coder, ..opts(bare, coder, false) }, "a drive-relative path is the hosting machine's to say");
         }
     }
 
@@ -17471,7 +17499,7 @@ mod tests {
         assert!(escapes_with(attached, o));
         assert_eq!(proxied_escaping_word(&v(&["api", "user", attached]), o, &rules), None);
         // Every option on: the same filter still passes with no bare variable or coder path in it.
-        assert_eq!(proxied_escaping_word(&argv, EscapeOptions { block_bare_env_vars: false, block_coder_paths: true, block_drive_relative: true }, &rules), None);
+        assert_eq!(proxied_escaping_word(&argv, EscapeOptions { block_bare_env_vars: false, block_coder_paths: true, block_drive_relative: true, ..EscapeOptions::default() }, &rules), None);
     }
 
     /// Filters and templates over several lines, tabs and CRLF breaks too,
@@ -17672,7 +17700,7 @@ mod tests {
     #[test]
     fn no_non_path_flag_is_the_full_check() {
         for argv in [v(&["api", "--jq", "a=\\x"]), v(&["../x"]), v(&["ok", "--in=$HOME/x"]), v(&["ok", "fine"]), v(&["x://..$HOME/y"])] {
-            for o in [EscapeOptions::default(), EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true }] {
+            for o in [EscapeOptions::default(), EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true, ..EscapeOptions::default() }] {
                 assert_eq!(proxied_escaping_word(&argv, o, &[]), argv.iter().find(|w| escapes_with(w, o)), "{argv:?}");
             }
         }
@@ -17701,7 +17729,153 @@ mod tests {
             keys(&["logs", "start-query"], "--log-group-names"),
             key(&["iam", "list-roles"], "--path-prefix"),
             key(&["secretsmanager", "get-secret-value"], "--secret-id"),
+            NonPathFlagRule { subcommand: Some(v(&["ssm", "send-command"])), flag: "--parameters".into(), ..NonPathFlagRule::default() },
         ]
+    }
+
+    /// The reported `aws ssm send-command --parameters` passes: what a remote
+    /// machine's shell is to run, as JSON or shorthand, names that machine's
+    /// paths after an `=`. A host path, a paramfile, `..` or an `@`-file in it
+    /// is refused, and so is anything behind another flag, a `--` or a flag
+    /// before the operation; every one with no rule (an older hub or node).
+    #[test]
+    fn aws_send_command_parameters_name_the_remote_machines_paths_and_never_this_ones() {
+        let rules = aws_non_path_flags();
+        let o = EscapeOptions::default();
+        let sent = |rest: &[&str]| v(&[&["ssm", "send-command", "--instance-ids", "i-123", "--document-name", "AWS-RunShellScript"][..], rest].concat());
+        for ok in [
+            r#"{"commands":["DIR=/opt/kafka; OUT=/tmp/probe.json; cat /tmp/x"]}"#,
+            r#"{"commands":["run --config=/etc/app.conf"],"workingDirectory":["/opt/kafka"]}"#,
+            r#"commands=["ls /opt/kafka"],workingDirectory=["/opt/kafka"]"#,
+            "commands=ls,workingDirectory=/opt/kafka",
+        ] {
+            for argv in [sent(&["--parameters", ok]), sent(&[&format!("--parameters={ok}")]), sent(&["--parameters", ok, "--region", "ap-south-1"])] {
+                assert_eq!(proxied_escaping_word(&argv, o, &rules), None, "{argv:?}");
+            }
+        }
+        let script = r#"{"commands":["A=/tmp/x"]}"#;
+        let shorthand = "commands=ls,workingDirectory=/opt/kafka";
+        assert_eq!(proxied_escaping_word(&sent(&["--parameters", shorthand]), o, &[]).map(String::as_str), Some(shorthand), "the false positive this is for");
+        for bad in [
+            "/etc/passwd", "file:///etc/passwd", "fileb:///etc/passwd", "file://notes.json", "commands@=file:///etc/passwd", "commands@=file://notes.txt", "commands@=fileb://x", "commands@=file:/etc/passwd", "commands@=FILE://x",
+            "commands@=fi\tle://x", "../x", "a/../../x", "@/etc/passwd", "commands=@/etc/passwd", "~/x", "$HOME/x", "${HOME}",
+        ] {
+            for argv in [sent(&["--parameters", bad]), sent(&[&format!("--parameters={bad}")])] {
+                assert_eq!(proxied_escaping_word(&argv, o, &rules), argv.last(), "{argv:?}");
+            }
+        }
+        let refused = |argv: &[String], word: &str| assert_eq!(proxied_escaping_word(argv, o, &rules).map(String::as_str), Some(word), "{argv:?}");
+        refused(&sent(&["--parameters", "{}", "--", "/etc/passwd"]), "/etc/passwd");
+        refused(&sent(&["--parameters", "--", shorthand]), shorthand);
+        refused(&sent(&["--parameters", "{}", "/etc/passwd"]), "/etc/passwd");
+        refused(&sent(&["--comment", shorthand]), shorthand);
+        refused(&v(&["--region", "ap-south-1", "ssm", "send-command", "--parameters", shorthand]), shorthand);
+        refused(&v(&["ssm", "start-session", "--parameters", shorthand]), shorthand);
+        // `{"commands":["A=` starts the part `/tmp/x"]}`, outside the rule.
+        refused(&v(&["--region", "ap-south-1", "ssm", "send-command", "--parameters", script]), script);
+    }
+
+    /// Exactly `file:///dev/stdin`, a word of its own or a long flag's `=`
+    /// value, passes where the run may be given standard input: on no Windows
+    /// host, at no level that takes none, for no program whose coder paths are
+    /// blocked, through no held browser, and never by default.
+    #[test]
+    fn a_runs_own_standard_input_is_named_by_one_exact_word_alone() {
+        let rules = aws_non_path_flags();
+        let run = IntegrationRunSpec { integration_id: "aws".into(), program: "aws".into(), ..IntegrationRunSpec::default() };
+        let on = EscapeOptions::of_run_on(&run, false);
+        assert_eq!(on, EscapeOptions { allow_dev_stdin: true, ..EscapeOptions::default() });
+        let off = [
+            ("by default", EscapeOptions::default()),
+            ("a Windows host", EscapeOptions::of_run_on(&run, true)),
+            ("no standard input", EscapeOptions::of_run_on(&IntegrationRunSpec { disallow_stdin: true, ..run.clone() }, false)),
+            ("coder paths blocked", EscapeOptions::of_run_on(&IntegrationRunSpec { block_coder_paths: true, ..run.clone() }, false)),
+            ("a held browser", EscapeOptions::of_run_on(&IntegrationRunSpec { remote_browser: true, ..run.clone() }, false)),
+        ];
+        let calls: [&[&str]; 11] = [
+            &["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"],
+            &["ssm", "get-parameter", "--cli-input-json=file:///dev/stdin"],
+            &["ssm", "get-parameter", "--name", "file:///dev/stdin"],
+            &["ssm", "get-parameters", "--names", "/ok", "file:///dev/stdin"],
+            &["ssm", "send-command", "--cli-input-json", "file:///dev/stdin"],
+            &["ssm", "send-command", "--parameters", "file:///dev/stdin"],
+            &["ssm", "send-command", "--parameters=file:///dev/stdin"],
+            &["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"],
+            &["cloudformation", "validate-template", "--template-body=file:///dev/stdin"],
+            &["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body", "file:///dev/stdin"],
+            &["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body=file:///dev/stdin"],
+        ];
+        for call in calls {
+            let argv = v(call);
+            for rules in [&rules[..], &[]] {
+                let expected = if rules.is_empty() { argv.iter().find(|word| *word == "/ok") } else { None };
+                assert_eq!(proxied_escaping_word(&argv, on, rules), expected, "{argv:?}");
+            }
+            for (why, opts) in off {
+                assert_eq!(proxied_escaping_word(&argv, opts, &rules), argv.last(), "{why}: {argv:?}");
+            }
+        }
+        assert!(escapes(DEV_STDIN) && escapes_non_path_value(DEV_STDIN, EscapeOptions::default()));
+        for bad in [
+            "/dev/stdin",
+            "fileb:///dev/stdin",
+            "FILE:///dev/stdin",
+            "file:///DEV/STDIN",
+            "file://localhost/dev/stdin",
+            "file://dev/stdin",
+            "file:/dev/stdin",
+            "file:////dev/stdin",
+            "file:///dev//stdin",
+            "file:///dev/./stdin",
+            "file:///dev/stdin/",
+            "file:///dev/stdin/..",
+            "file:///dev/stdin/../passwd",
+            "file:///dev/stdin?x",
+            "file:///dev/stdin#x",
+            "file:///dev/stdi%6e",
+            " file:///dev/stdin",
+            "file:///dev/stdin ",
+            "\u{1}file:///dev/stdin",
+            "fi\tle:///dev/stdin",
+            "file:///dev/stdin\n",
+            "file:///dev/stdin\r",
+            "\"file:///dev/stdin\"",
+            "file:///dev/stdout",
+            "file:///dev/stderr",
+            "file:///dev/fd/0",
+            "file:///dev/fd/3",
+            "file:///proc/self/fd/0",
+            "file:///proc/self/environ",
+            "file:///etc/passwd",
+            "Key@=file:///dev/stdin",
+            "Key=file:///dev/stdin",
+            "a,file:///dev/stdin",
+            "@file:///dev/stdin",
+            "file:///dev/stdin,file:///etc/passwd",
+        ] {
+            assert!(escapes_with(bad, on), "{bad:?}");
+            for reading in [NonPathReading::default(), NonPathReading { allow_leading_slash: true, multiple: false }, NonPathReading { allow_leading_slash: false, multiple: true }] {
+                // `/dev/stdin` under a rooted reading is a remote key's name.
+                if !(bad == "/dev/stdin" && reading.allow_leading_slash) {
+                    assert!(escapes_non_path_value_with(bad, on, reading), "{bad:?}: {reading:?}");
+                }
+            }
+            for argv in [v(&["ssm", "get-parameter", "--cli-input-json", bad]), v(&["ssm", "get-parameter", &format!("--cli-input-json={bad}")]), v(&["ssm", "send-command", "--parameters", bad]), v(&["ssm", "send-command", &format!("--parameters={bad}")])] {
+                assert_eq!(proxied_escaping_word(&argv, on, &rules), argv.last(), "{argv:?}");
+            }
+        }
+        // Behind no flag but a long one's `=`, its name a plain one.
+        for bad in [
+            "--/bad=file:///dev/stdin", "--a.b=file:///dev/stdin", "--=file:///dev/stdin", "--a =file:///dev/stdin", "--a\t=file:///dev/stdin", "--flag:file:///dev/stdin", "--flag==file:///dev/stdin", "--a=b=file:///dev/stdin", " --a=file:///dev/stdin",
+            "-ffile:///dev/stdin", "-f=file:///dev/stdin", "-qfile:///dev/stdin", "-q=file:///dev/stdin", "-q:file:///dev/stdin",
+        ] {
+            assert!(escapes_with(bad, on), "{bad:?}");
+            let argv = v(&["api", "user", bad]);
+            assert_eq!(proxied_escaping_word(&argv, on, &gh_non_path_flags()), argv.last(), "{bad:?}");
+        }
+        // Nor does it let the word beside it by.
+        let argv = v(&["ssm", "get-parameter", "--cli-input-json", DEV_STDIN, "file:///etc/passwd"]);
+        assert_eq!(proxied_escaping_word(&argv, on, &rules), argv.last());
     }
 
     /// The reported `aws ssm get-parameters --names /a /b /c` and the other
@@ -17735,7 +17909,7 @@ mod tests {
             assert_eq!(proxied_escaping_word(&v(ok), o, &rules), None, "{ok:?}");
         }
         // Every option on: still nothing in these keys names a host path.
-        let all = EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true };
+        let all = EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true, ..EscapeOptions::default() };
         assert_eq!(proxied_escaping_word(&reported, all, &rules), None);
         assert_eq!(proxied_escaping_word(&v(&["iam", "list-roles", "--path-prefix", "/"]), all, &rules), None);
         // The default reading is unchanged by the new one.
@@ -17744,9 +17918,10 @@ mod tests {
         }
         let rooted = NonPathReading { allow_leading_slash: true, multiple: false };
         assert!(escapes_non_path_value("/a", o) && !escapes_non_path_value_with("/a", o, rooted));
-        // The plain reading still lets a shorthand `key@=file://` through
-        // (gh's `--jq`/`--template` are untouched); a relaxed one never.
-        assert!(!escapes_non_path_value("Key@=file://x", o));
+        // No reading lets a paramfile through, a shorthand `key@=`'s too.
+        for paramfile in ["Key@=file://x", "Key@=fileb://x", "Key@=file:/x", "a FILEB:/x"] {
+            assert!(escapes_non_path_value(paramfile, o), "{paramfile}");
+        }
     }
 
     /// Every way past a leading-`/` or several-values exemption is refused:
@@ -17821,12 +17996,12 @@ mod tests {
         let argv = v(&["ssm", "describe-parameters", "--parameter-filters", "Key=Name,Values@=file:///etc/passwd"]);
         assert_eq!(proxied_escaping_word(&argv, o, &filters), Some(&argv[3]));
         // AWS CLI shorthand loads a file in the middle of a value
-        // (`key@=file://x`): refused anywhere in a value read under either
-        // relaxation, relative to the run's folder too, first value or later.
+        // (`key@=file://x`): refused anywhere in a value under every
+        // reading, relative to the run's folder too, first value or later.
         let list = NonPathReading { allow_leading_slash: false, multiple: true };
         let rooted = NonPathReading { allow_leading_slash: true, multiple: false };
         for paramfile in ["Key=Name,Values@=file://notes.txt", "Key=Name,Values@=fileb://notes.bin", "Key@=file://x", "Key@=fileb://x", "Key=Name,Values@=FILE://x", "Key=Name,Values@=file://..$HOME", "a,file:/x"] {
-            assert!(!escapes_non_path_value(paramfile, o), "the plain reading is unchanged: {paramfile}");
+            assert!(escapes_non_path_value(paramfile, o), "the plain reading too: {paramfile}");
             for reading in [list, rooted, NonPathReading { allow_leading_slash: true, multiple: true }] {
                 assert!(escapes_non_path_value_with(paramfile, o, reading), "{paramfile} {reading:?}");
             }
@@ -17860,7 +18035,7 @@ mod tests {
     #[test]
     fn a_searchs_positional_word_is_no_path() {
         let o = EscapeOptions::default();
-        let all = EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true };
+        let all = EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true, ..EscapeOptions::default() };
         let reported = ["/tx/info", "--owner", "Equicom-Crypto", "--limit", "30", "--json", "repository,path"];
         for sub in ["code", "commits", "issues", "prs", "repos"] {
             let (flags, rules) = (gh_search_flags(sub), gh_search_positionals(sub));
@@ -18061,7 +18236,7 @@ mod tests {
         assert_eq!(serde_json::from_value::<IntegrationRunSpec>(wire).unwrap(), run);
         let flags = gh_search_flags("code");
         for argv in [v(&["search", "code", "/x"]), v(&["search", "code", "--jq", "a=/x", "--", "a=/x"]), v(&["api", "--jq", "--input", "/x"]), v(&["pr", "list", "-t", "a=/x"])] {
-            for o in [EscapeOptions::default(), EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true }] {
+            for o in [EscapeOptions::default(), EscapeOptions { block_bare_env_vars: true, block_coder_paths: true, block_drive_relative: true, ..EscapeOptions::default() }] {
                 assert_eq!(proxied_escaping_word_with(&argv, o, &flags, &[]), proxied_escaping_word(&argv, o, &flags), "{argv:?}");
                 assert_eq!(proxied_escaping_word_with(&argv, o, &[], &[]), argv.iter().find(|word| escapes_with(word, o)), "{argv:?}");
             }

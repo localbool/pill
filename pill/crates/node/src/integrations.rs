@@ -3275,7 +3275,9 @@ impl Runner {
         // `non_path_positionals` word (`gh search code /tx/info`) are read
         // with fewer heuristics; with none (an older hub), every word is held to
         // the full check.
-        let opts = EscapeOptions { block_drive_relative: cfg!(windows), ..EscapeOptions::of_run(run) };
+        // Its own standard input it may name, by one exact word, only where it
+        // may be given any (`file:///dev/stdin`; never on Windows).
+        let opts = EscapeOptions::of_run_on(run, cfg!(windows));
         if proxied && let Some(word) = proxied_escaping_word_with(argv, opts, &run.non_path_flags, &run.non_path_positionals) {
             return Err(escape_reason(word));
         }
@@ -11293,6 +11295,107 @@ esac
         unscoped.non_path_flags = vec![NonPathFlagRule { subcommand: None, flag: "--names".into(), allow_leading_slash: true, multiple: true }];
         let said = refusal(&runner, unscoped).await;
         assert!(said.contains("`/crpko/dev/a` names a path outside this run's own folder"), "{said}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The node reads `ssm send-command --parameters` and a run's own
+    /// standard input as the hub does: a remote machine's paths pass in the
+    /// one and exactly `file:///dev/stdin` names the other, while a paramfile
+    /// or a host path in either, and that word in a run given no standard
+    /// input or whose coder paths are blocked, are refused here again.
+    #[tokio::test]
+    async fn a_proxied_remote_script_and_a_runs_own_input_are_read_as_the_hub_reads_them_on_the_node() {
+        let dir = scratch("awsstdin");
+        let runner = runner(&dir, "ex-tool", ARGS_SCRIPT);
+        std::fs::create_dir_all(runner.profile_dir("example", "work").unwrap()).unwrap();
+        keep(&runner, "example", "work", r#"{"EX_TOKEN":"tok_live_abcdef123456"}"#);
+        let words = |argv: &[&str]| argv.iter().map(|w| (*w).to_owned()).collect::<Vec<String>>();
+        let script = r#"{"commands":["DIR=/opt/kafka; OUT=/tmp/probe.json; cat /tmp/x"]}"#;
+        let mut run = spec("ex-tool", &["ssm", "send-command", "--parameters", script]);
+        run.proxied = true;
+        let older = refusal(&runner, IntegrationRunSpec { argv: words(&["ssm", "send-command", "--parameters", "workingDirectory=/opt/kafka"]), ..run.clone() }).await;
+        assert!(older.contains("`workingDirectory=/opt/kafka` names a path outside this run's own folder"), "an older hub's run, no rules: {older}");
+        run.non_path_flags = vec![NonPathFlagRule { subcommand: Some(words(&["ssm", "send-command"])), flag: "--parameters".into(), ..NonPathFlagRule::default() }];
+        let opts = |run: &IntegrationRunSpec| EscapeOptions::of_run_on(run, cfg!(windows));
+        let own_input: [&[&str]; 4] = [
+            &["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"],
+            &["ssm", "send-command", "--parameters", "file:///dev/stdin"],
+            &["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"],
+            &["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body=file:///dev/stdin"],
+        ];
+        assert_eq!(proxied_escaping_word(&run.argv, opts(&run), &run.non_path_flags), None);
+        for argv in own_input {
+            assert_eq!(proxied_escaping_word(&words(argv), opts(&run), &run.non_path_flags).is_none(), cfg!(unix), "{argv:?}");
+        }
+        if confinable() && cfg!(unix) {
+            assert!(ran(&runner, run.clone()).await.stdout.contains("args=ssm send-command --parameters {\"commands\""), "it runs");
+            for argv in own_input {
+                assert!(ran(&runner, IntegrationRunSpec { argv: words(argv), ..run.clone() }).await.stdout.contains("file:///dev/stdin"), "{argv:?} runs");
+            }
+        }
+        for (argv, word) in [
+            (&["ssm", "send-command", "--parameters", "/etc/passwd"][..], "/etc/passwd"),
+            (&["ssm", "send-command", "--parameters", "commands@=file:///etc/passwd"], "commands@=file:///etc/passwd"),
+            (&["ssm", "send-command", "--parameters", "commands@=file://notes.txt"], "commands@=file://notes.txt"),
+            (&["ssm", "send-command", "--parameters", "commands@=file:///dev/stdin"], "commands@=file:///dev/stdin"),
+            (&["ssm", "send-command", "--parameters", "{}", "--", "/etc/passwd"], "/etc/passwd"),
+            (&["ssm", "get-parameter", "--cli-input-json", "/dev/stdin"], "/dev/stdin"),
+            (&["ssm", "get-parameter", "--cli-input-json", "fileb:///dev/stdin"], "fileb:///dev/stdin"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin/../passwd"], "file:///dev/stdin/../passwd"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/fd/3"], "file:///dev/fd/3"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///proc/self/environ"], "file:///proc/self/environ"),
+        ] {
+            let said = refusal(&runner, IntegrationRunSpec { argv: words(argv), ..run.clone() }).await;
+            assert!(said.contains(&format!("`{word}` names a path outside this run's own folder")), "{argv:?}: {said}");
+        }
+        for held in [IntegrationRunSpec { disallow_stdin: true, ..run.clone() }, IntegrationRunSpec { block_coder_paths: true, ..run.clone() }] {
+            for argv in own_input {
+                let said = refusal(&runner, IntegrationRunSpec { argv: words(argv), ..held.clone() }).await;
+                assert!(said.contains("file:///dev/stdin` names a path outside this run's own folder"), "{argv:?}: {said}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Real enforcement: a program held in the OS's own sandbox opens
+    /// `/dev/stdin` by its name, as AWS CLI does for `file:///dev/stdin`, and
+    /// reads what the call piped, byte for byte, or nothing where it piped
+    /// none; a file outside its folders, its standard output's and any other
+    /// descriptor's name are no way out, and on Linux `/dev` is not listed.
+    /// Its `/bin/sh` reads with builtins alone, so it is the program itself
+    /// that opens the file.
+    #[tokio::test]
+    async fn a_confined_program_opens_its_own_standard_input_by_name_and_no_file_beside_it() {
+        let dir = scratch("confined-stdin");
+        let outside = dir.join("outside-secret");
+        std::fs::write(&outside, "outside-secret-value").unwrap();
+        let script = format!(
+            "#!/bin/sh\nshow() {{ while IFS= read -r l; do printf '%s\\n' \"$l\"; done; printf '%s' \"$l\"; }}\nprintf '<'\nshow < \"${{3#file://}}\" && printf '>\\n'\n(show < '{outside}') 2>/dev/null || echo outside=denied\n(show < /dev/fd/9) 2>/dev/null || echo fd9=denied\nset -- /dev/*\n[ \"$1\" = '/dev/*' ] && echo dev=unlisted\nexit 0\n",
+            outside = outside.display(),
+        );
+        let runner = runner(&dir, "ex-tool", &script);
+        std::fs::create_dir_all(runner.profile_dir("example", "work").unwrap()).unwrap();
+        keep(&runner, "example", "work", r#"{"EX_TOKEN":"tok_live_abcdef123456"}"#);
+        let mut run = spec("ex-tool", &["ssm", "get-parameter", "file:///dev/stdin"]);
+        run.proxied = true;
+        if !confinable() {
+            eprintln!("this machine holds no call from elsewhere: nothing to try");
+            assert!(refusal(&runner, run).await.contains("never run unconfined"), "fail closed");
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        }
+        let template = format!("{{\n  \"UserData\": \"#!/bin/bash\\nEnd=/etc/systemd/system/${{EndUtc}} ../x @/tmp/y\",\n  \"Pad\": \"{}\"\n}}\n", "x".repeat(5 * 1024));
+        for (stdin, read) in [(Some("{\"hello\":1}"), "{\"hello\":1}"), (Some(template.as_str()), template.as_str()), (Some(""), ""), (None, "")] {
+            let op = IntegrationOp::Exec { run: run.clone(), timeout_ms: 10_000, max_output_bytes: 64 * 1024, stdin: stdin.map(str::to_owned), raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+            let out = match runner.answer(op).await {
+                IntegrationResult::Ran(out) => out,
+                other => panic!("{other:?}"),
+            };
+            let said = out.stdout.strip_prefix('<').and_then(|rest| rest.rsplit_once(">\n")).unwrap_or_else(|| panic!("it opened its standard input: {out:?}"));
+            assert_eq!(said.0, read, "exactly what was piped: {out:?}");
+            assert!(said.1.contains("outside=denied") && said.1.contains("fd9=denied") && !out.stdout.contains("outside-secret-value"), "{out:?}");
+            assert_eq!(said.1.contains("dev=unlisted"), cfg!(target_os = "linux"), "{out:?}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

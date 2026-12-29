@@ -49,10 +49,11 @@ pub fn cursor_ok(cursor: &str, opts: EscapeOptions) -> bool {
         && !pill_proto::integrations_exec::escapes_with(cursor, opts)
 }
 
-/// What a trigger run's cursors are held to: its manifest's switches, on
-/// this machine's OS.
+/// What a trigger run's cursors and parameters are held to: its manifest's
+/// switches, on this machine's OS. A trigger is given no standard input, so
+/// none may name it.
 pub fn cursor_options(run: &IntegrationTriggerRun) -> EscapeOptions {
-    EscapeOptions::of_run_on(&run.run, cfg!(windows))
+    EscapeOptions { allow_dev_stdin: false, ..EscapeOptions::of_run_on(&run.run, cfg!(windows)) }
 }
 
 /// Whether a parameter's value is, whole, what its `pattern` says: the

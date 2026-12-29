@@ -7993,7 +7993,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
     ];
     for (folder, refused, kept) in cases {
         let manifest = track4(folder);
-        let opts = EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), block_drive_relative: false };
+        let opts = EscapeOptions { block_bare_env_vars: manifest.runtime.block_bare_env_vars(), block_coder_paths: manifest.runtime.block_coder_paths(), ..EscapeOptions::default() };
         assert!(opts.block_coder_paths, "{folder}");
         for word in refused {
             assert!(escapes_with(word, opts), "{folder}: {word} is refused from elsewhere");

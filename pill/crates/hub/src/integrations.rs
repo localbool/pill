@@ -10253,7 +10253,8 @@ pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::Integr
     // No one approved its parameters, as the owner does a routine's: they
     // name no path outside the run's own folder, as a call's words from
     // elsewhere may not, whether or not the run itself is held in one.
-    proxied_path_check_for_os(&IntegrationRunSpec { argv: args, proxied: true, ..run.run.clone() }, os_of(&host))?;
+    // Nor its standard input: it is given none.
+    proxied_path_check_for_os(&IntegrationRunSpec { argv: args, proxied: true, disallow_stdin: true, ..run.run.clone() }, os_of(&host))?;
     Ok((host, run))
 }
 
@@ -10402,6 +10403,9 @@ pub fn plan_routine_poll(entry: &Entry, poll: &pill_proto::IntegrationPollSpec, 
     tier_allows_offered(&entry.tier_rules(), &offered, wanted, own_tier, &poll.args).map_err(|why| proxy_clamp_said(entry, used.access.capability_tier, granted, why))?;
     bound_args(&run, &poll.args)?;
     run.proxied = proxied;
+    // It is given no standard input, so none of its words may name it, here
+    // or on the node.
+    run.disallow_stdin = true;
     // A gate on another machine is a caller elsewhere: held to its own
     // folder before the hub sends the call, as an agent's is.
     proxied_path_check(&run)?;
@@ -13128,6 +13132,63 @@ pub(crate) mod tests {
         }
     }
 
+    /// The AWS manifest's `send-command --parameters` rule reaches the plan,
+    /// so a remote machine's script that names its own paths passes on the
+    /// hub; and a run that may be given standard input names it by exactly
+    /// `file:///dev/stdin`: at Standard on macOS, Linux or a machine that says
+    /// nothing of its system, never on Windows, at Read-only or at a level
+    /// not known.
+    #[test]
+    fn a_proxied_remote_script_and_a_calls_own_input_pass_and_no_host_file_does() {
+        let catalog = bundled();
+        let aws = catalog.get("aws").unwrap();
+        let plan = |tier: CapabilityTier, argv: &[&str]| {
+            let mut run = plan_run_for_tier(aws, "work", tier, &v(argv)).unwrap_or_else(|why| panic!("{argv:?}: {why}"));
+            run.proxied = true;
+            run
+        };
+        let script = r#"{"commands":["DIR=/opt/kafka; OUT=/tmp/probe.json; cat /tmp/x"]}"#;
+        for argv in [&["ssm", "send-command", "--parameters", script][..], &["ssm", "send-command", "--parameters", r#"commands=["ls /opt/kafka"],workingDirectory=["/opt/kafka"]"#]] {
+            assert_eq!(proxied_path_check(&plan(CapabilityTier::Standard, argv)), Ok(()), "{argv:?}");
+        }
+        let unruled = IntegrationRunSpec { non_path_flags: Vec::new(), ..plan(CapabilityTier::Standard, &["ssm", "send-command", "--parameters", script]) };
+        assert!(proxied_path_check(&unruled).is_err(), "the false positive this is for");
+        for argv in [
+            &["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"][..],
+            &["ssm", "send-command", "--cli-input-json", "file:///dev/stdin"],
+            &["ssm", "send-command", "--parameters", "file:///dev/stdin"],
+            &["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"],
+            &["cloudformation", "validate-template", "--template-body=file:///dev/stdin"],
+            &["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body=file:///dev/stdin"],
+        ] {
+            for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
+                let run = plan(tier, argv);
+                for os in [Some("macOS 27"), Some("Ubuntu 24.04"), None] {
+                    assert_eq!(proxied_path_check_for_os(&run, os), Ok(()), "{argv:?} on {os:?}");
+                }
+                assert!(proxied_path_check_for_os(&run, Some("Windows 11")).unwrap_err().contains("file:///dev/stdin` names a path outside"), "{argv:?} on Windows");
+                let coder = IntegrationRunSpec { block_coder_paths: true, ..run };
+                assert!(proxied_path_check(&coder).is_err(), "{argv:?}: coder paths blocked");
+            }
+            assert!(proxied_path_check(&plan(CapabilityTier::ReadOnly, argv)).unwrap_err().contains("file:///dev/stdin` names a path outside"), "{argv:?} at Read-only");
+            let mut unknown = plan_run(aws, "work", &v(argv)).unwrap();
+            unknown.proxied = true;
+            assert!(proxied_path_check(&unknown).is_err(), "{argv:?}: a level not known is the lowest");
+        }
+        for (bad, word) in [
+            (&["ssm", "send-command", "--parameters", "/etc/passwd"][..], "/etc/passwd"),
+            (&["ssm", "send-command", "--parameters", "commands@=file:///etc/passwd"], "commands@=file:///etc/passwd"),
+            (&["ssm", "send-command", "--parameters", "commands@=file://notes.txt"], "commands@=file://notes.txt"),
+            (&["ssm", "send-command", "--parameters", "{}", "--", "/etc/passwd"], "/etc/passwd"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///etc/passwd"], "file:///etc/passwd"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/fd/0"], "file:///dev/fd/0"),
+            (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin/../passwd"], "file:///dev/stdin/../passwd"),
+        ] {
+            let said = proxied_path_check(&plan(CapabilityTier::Standard, bad)).expect_err(word);
+            assert!(said.contains(&format!("`{word}` names a path outside")), "{bad:?}: {said}");
+        }
+    }
+
     /// `itm_01MAAXY6A78JFG9HK51WGEKPFJ`: a proxied `gh` subcommand that
     /// always spawns the host's blocked `git` is refused on the hub with the
     /// way that works; anything it cannot read as one with certainty runs.
@@ -13235,6 +13296,15 @@ pub(crate) mod tests {
         let poll = pill_proto::IntegrationPollSpec { integration_id: "aws".into(), profile_id: "default".into(), args: v(&["s3", "ls", "s3://bucket/key"]), tier: None };
         let (host, run) = plan_routine_poll(&aws, &poll, &used, &laptop).unwrap();
         assert!(host == studio && run.proxied, "a plain call from elsewhere still goes, contained on the host");
+        // Given no standard input at any level, it may not name one.
+        for tier in [None, Some(CapabilityTier::Standard)] {
+            for args in [&["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"][..], &["ssm", "get-parameter", "--cli-input-json=file:///dev/stdin"]] {
+                let poll = pill_proto::IntegrationPollSpec { integration_id: "aws".into(), profile_id: "default".into(), args: v(args), tier };
+                let used = RoutineUse { access: EffectiveIntegrationAccess { capability_tier: CapabilityTier::Standard, ..used.access.clone() }, ..used.clone() };
+                assert!(plan_routine_poll(&aws, &poll, &used, &laptop).unwrap_err().contains("file:///dev/stdin` names a path outside"), "{args:?}");
+                assert!(plan_routine_poll(&aws, &poll, &used, &studio).unwrap().1.disallow_stdin, "{args:?}: nor is it given any on the host");
+            }
+        }
     }
 
     /// A trigger that polls a `stdio_mcp` server's tool runs the very server
