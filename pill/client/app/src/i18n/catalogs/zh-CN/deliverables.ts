@@ -1332,6 +1332,7 @@ export const deliverables: Translated<typeof en> = {
   "picture.sideways": "无法将此照片转正",
 
   "doc.symbol": "符号",
+  "doc.symbolUnknown": "未知符号",
   "doc.moreRowOne": "另有{n}行",
   "doc.moreRowMany": "另有{n}行",
   "doc.moreColumnOne": "另有{n}列",

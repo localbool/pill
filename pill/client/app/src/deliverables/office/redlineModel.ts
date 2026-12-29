@@ -4,7 +4,7 @@
 // changes are being tracked. Offsets come from the engine in code points of a paragraph's current text (deleted words
 // are no part of it) and are turned to the UTF-16 the page counts in.
 
-import { cellParas, unxml, utf16Offset, wordAt, type EngineDocBlock, type LinkedPiece } from "./docModel";
+import { cellParas, holdsSymbol, unxml, utf16Offset, wordAt, type EngineDocBlock, type LinkedPiece } from "./docModel";
 import { codePointOffset, textDiff } from "./officeOps";
 import type { DocBlock, DocComment, DocTable, OfficePatch, RevisionKind, TrackedChanges, TrackedRevision } from "./officeTypes";
 import "../../i18n/catalogs/en/deliverables";
@@ -613,6 +613,9 @@ export function redlineMarks(
   return out;
 }
 
+/** Whether a paragraph goes once its struck mark is accepted: no words left in it, nor a symbol, which is none of them. */
+export const goesWithMark = (text: string, engine: EngineDocBlock | null | undefined, marks: Pick<PlaceMarks, "struck"> | null | undefined): boolean => !text && !!marks?.struck && !holdsSymbol(engine);
+
 /** Whether two places are drawn alike: a paragraph is drawn again only for marks of its own that changed. */
 export const sameMarks = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
 
@@ -630,8 +633,9 @@ const faceOf = (css: string): string => css.split(";").filter((d) => /^\s*font-(
 /**
  * A paragraph's pieces (its runs, cut at its links) cut again where a mark starts or ends, the words struck put where
  * they were, in the face of the run they stood before (else after; `face` in a paragraph with no other words). The text
- * of the pieces that are no strike is always `text`, whole and in order. A symbol among them has no text: it is marked
- * only with words on both sides of it, and words struck beside it stand after it.
+ * of the pieces that are no strike is always `text`, whole and in order. A symbol among them has no text: one its run
+ * says was put in takes the mark that touches it (alone, no words to mark, the change bar is its sign), a comment's only
+ * with words on both sides of it, and words struck beside it stand after it.
  */
 export function redlinePieces(pieces: readonly LinkedPiece[], text: string, marks: readonly Mark[], face = ""): RedlinePiece[] {
   const from = pieces.length && pieces.map((p) => p.text).join("") === text ? pieces : text ? [{ text, css: "" }] : [];
@@ -647,9 +651,8 @@ export function redlinePieces(pieces: readonly LinkedPiece[], text: string, mark
   let done = -1;
   for (const p of from) {
     if (p.sym) {
-      const round = spans.filter((m) => m.from < at && at < m.to);
-      const ins = round.find((m) => m.what !== "comment");
-      out.push({ ...p, ...(ins ? { added: ins } : {}), comments: round.filter((m) => m.what === "comment").map((m) => m.key) });
+      const ins = p.sym.ins && added.find((m) => m.from <= at && at <= m.to);
+      out.push({ ...p, ...(ins ? { added: ins } : {}), comments: spans.filter((m) => m.what === "comment" && m.from < at && at < m.to).map((m) => m.key) });
       continue;
     }
     const end = at + p.text.length;

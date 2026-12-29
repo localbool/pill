@@ -73,6 +73,7 @@ import {
   indentOf,
   keepSame,
   isRule,
+  keptSymbols,
   keyTip,
   lineSpacingShown,
   leansRtl,
@@ -207,6 +208,7 @@ import {
   commentPlace,
   commentThreads,
   redlineMarks,
+  goesWithMark,
   redlinePieces,
   replyOps,
   sameMarks,
@@ -3966,8 +3968,8 @@ export default function DocumentEditor(props: OfficeEditorProps) {
       data-sym={s.char ?? ""}
       data-link={link?.safe ?? undefined}
       role="img"
-      aria-label={s.char?.trim() || t("deliverables.doc.symbol")}
-      title={s.char === null ? t("deliverables.doc.symbol") : link?.safe ?? undefined}
+      aria-label={s.char === null ? t("deliverables.doc.symbolUnknown") : s.char.trim() || t("deliverables.doc.symbol")}
+      title={s.char === null ? t("deliverables.doc.symbolUnknown") : link?.safe ?? undefined}
     />
   );
 
@@ -3986,7 +3988,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
     const redline = createMemo(() => marks()?.paragraphs.get(b.block_index) ?? null, { equals: sameMarks });
     const inline = () => (markup() === "all" && redline()?.marks.length ? redline() : null);
     /** Struck with its mark, no words left: gone once accepted. Clean draws it so; Simple keeps its change bar's place. */
-    const struckWhole = () => !b.text && !!redline()?.struck && !isEditing();
+    const struckWhole = () => goesWithMark(b.text, engine(), redline()) && !isEditing();
     /** The document's body text, for a paragraph with no words left but struck ones; a heading keeps its style's own. */
     const bodyFace = () => (level ? "" : [bodyFont() && `font-family:${bodyFont()}`, bodySize() && `font-size:${bodySize()}pt`].filter(Boolean).join(";"));
     const drawnRun = (r: LinkedPiece) => r.sym ? symbol(r.sym, r.css, r.link) : (
@@ -4049,6 +4051,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
             rows={1}
             aria-label={level ? t("deliverables.write.heading") : t("deliverables.write.paragraph")}
             style={editStyle(b)}
+            placeholder={keptSymbols(runs())}
             value={draft()}
             onInput={(e) => {
               draftNow = e.currentTarget.value;
@@ -4167,6 +4170,7 @@ export default function DocumentEditor(props: OfficeEditorProps) {
                               dir={look().isolate ? "ltr" : look().dir}
                               size={1}
                               aria-label={t("deliverables.write.cellAt", { r: String(r + 1), c: String(c + 1) })}
+                              placeholder={keptSymbols(symbols())}
                               value={cellDraft()}
                               onInput={(e) => {
                                 cellDraftNow = e.currentTarget.value;

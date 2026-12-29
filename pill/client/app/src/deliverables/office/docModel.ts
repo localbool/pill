@@ -173,9 +173,13 @@ export function runCss(s: EngineRunStyle | undefined): string {
   return parts.join(";");
 }
 
-/** A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). */
+/**
+ * A symbol drawn among a paragraph's words: its character, null for one no table knows (its place is marked). `ins`: put
+ * in as a tracked change, as its own run says; the words round it do not tell.
+ */
 export interface DrawnSymbol {
   char: string | null;
+  ins?: true;
 }
 
 /** A run drawn. One that is a symbol (`sym`) has no text: the words' offsets, copies and Find never meet it. */
@@ -192,10 +196,19 @@ export interface DrawnRun {
 export function shownRuns(b: EngineDocBlock | null | undefined): DrawnRun[] {
   return (b?.runs ?? []).flatMap((r): DrawnRun[] => {
     if (r.tc?.k === "del") return [];
-    if (r.t === "ref" && r.sym) return [{ text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char) } }];
+    if (r.t === "ref" && r.sym) return [{ text: "", css: runCss(r.s && { ...r.s, font: undefined }), sym: { char: symbolChar(r.sym.font, r.sym.char), ...(r.tc?.k === "ins" ? { ins: true as const } : {}) } }];
     return r.t === "text" && r.text ? [{ text: r.text, css: runCss(r.s) }] : [];
   });
 }
+
+/** Whether a paragraph holds a symbol that is the document's (one struck is not): with no words it is still not empty. */
+export const holdsSymbol = (b: EngineDocBlock | null | undefined): boolean => !!b?.runs?.some((r) => r.t === "ref" && r.sym && r.tc?.k !== "del");
+
+/**
+ * The symbols alone, as the placeholder of the box their paragraph or cell opens in: seen until something is typed, and
+ * never its value. None where it holds none with a character.
+ */
+export const keptSymbols = (runs: readonly DrawnRun[]): string | undefined => runs.map((r) => (r.sym?.char ? `${r.sym.char}\uFE0E` : "")).join("") || undefined;
 
 /**
  * A table cell's words with the symbols among them, by the cell's place; none where it holds no symbol, or where the
@@ -1244,8 +1257,12 @@ export function stepIndent(currentPt: number, dir: 1 | -1): number {
   return Math.min(INDENT_MOST_PT, Math.max(0, next));
 }
 
-/** Whether a paragraph is drawn as a horizontal rule: `crates/office` says so, or an empty one the engine draws a bottom border under. */
+/**
+ * Whether a paragraph is drawn as a horizontal rule: `crates/office` says so, or an empty one the engine draws a bottom
+ * border under. Never one that holds a symbol, which neither counts among its words: the line would run through it.
+ */
 export function isRule(b: DocBlock | null | undefined, engine?: EngineDocBlock | null): boolean {
+  if (holdsSymbol(engine)) return false;
   if (ownFormat(b)?.horizontal_rule) return true;
   const edge = engine?.ps?.bBottom?.style;
   return !!b && b.text === "" && !!edge && edge !== "none" && edge !== "nil";
