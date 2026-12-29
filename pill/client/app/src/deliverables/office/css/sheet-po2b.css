@@ -77,7 +77,8 @@
 /* A cell scrolled to stops short of the scroller's edge, so its list button and fill handle show whole. */
 .dlv-grid td{scroll-margin-inline:48px 24px;scroll-margin-block-end:24px}
 .dlv-grid td.has-fill,.dlv-grid td.has-list{overflow:visible}
-.dlv-fill-handle{position:absolute;inset-block-end:-4px;inset-inline-end:-4px;z-index:3;inline-size:7px;block-size:7px;background:#3A6DB8;border:1px solid #FFFFFF;box-sizing:content-box;cursor:crosshair;touch-action:none}
+/* Over the cell's corner; in a frozen cell, whole inside it (`--_fh`, `--_fs`: `freezeCss`, SpreadsheetEditor.tsx). */
+.dlv-fill-handle{position:absolute;inset-block-end:var(--_fh,-4px);inset-inline-end:var(--_fh,-4px);z-index:3;inline-size:7px;block-size:7px;background:#3A6DB8;border:1px solid #FFFFFF;box-sizing:content-box;cursor:crosshair;touch-action:none}
 .dlv-grid td.is-fill-preview{outline:1px dashed #3A6DB8;outline-offset:-2px;background:#EEF3FB}
 .dlv-grid tr[hidden]{display:none}
 @media (pointer:coarse){
@@ -90,7 +91,8 @@
   .dlv-filter-item{min-block-size:44px;gap:12px}
   .dlv-filter-item input{inline-size:20px;block-size:20px}
   .dlv-filter-actions .dlv-btn{min-width:72px;padding-inline:16px}
-  .dlv-fill-handle{inline-size:11px;block-size:11px;inset-block-end:-6px;inset-inline-end:-6px}
+  .dlv-fill-handle{inline-size:11px;block-size:11px;inset-block-end:var(--_fh,-6px);inset-inline-end:var(--_fh,-6px)}
+  .dlv-grid td.has-list>.dlv-fill-handle{inline-size:var(--_fs,11px);block-size:var(--_fs,11px)}
   .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
   /* Beside a list button, in the same corner, the handle's area is that 44px less the cell's own quarter, where the button is
      (a tap on it took hold of the handle): half of it below the cell's foot, half past the cell's end. The cell below keeps

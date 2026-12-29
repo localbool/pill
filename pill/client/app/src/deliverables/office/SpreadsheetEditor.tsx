@@ -2361,8 +2361,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const tallest = createMemo(() => Math.max(1, ...[...mergeGrid().spans.values()].map((x) => x.rows)));
   /** The frozen panes' places and lines as drawn (`measureFreeze`). */
   const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number; medium: number }>({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 }, { ownedWrite: true });
-  /** What of a sheet with frozen panes lies over what: the levels `freezeCss` gives its cells, and what `ringAt` stands clear of. */
+  /** What of a sheet with frozen panes lies over what: the levels `freezeCss` gives its cells, and what `ringAt` stands clear of. Null with none frozen. */
   const paneOrder = createMemo(() => {
+    const f = frozen();
+    if (f.rows === 0 && f.cols === 0) return null;
     const { tops, lefts } = freezeAt();
     // The panes' last row and column, and the first past them, of those a filter leaves drawn.
     const off = hidden();
@@ -2378,11 +2380,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const [lastCol, nextCol] = [lefts.length - 1, lefts.length];
     const { rows: ROWS, cols: COLS } = extent();
     const merges = liveMerges().map((m) => ({ ...m, r1: Math.max(m.r0, drawnTo(m.r1)) }));
-    const looks = new Map<number, Record<string, string>>();
+    // By a style's number, so read with the styles themselves: an edit may number them anew.
+    const [book, looks] = [styles(), new Map<number, Record<string, string>>()];
     const styleAt = (r: number, c: number) => {
       const i = cellAt(r, c)?.[2] ?? -1;
       let own = looks.get(i);
-      if (!own) looks.set(i, (own = cellStyle(styles()[i])));
+      if (!own) looks.set(i, (own = cellStyle(book[i])));
       return own;
     };
     const parts = new Map<string, Sel>();
@@ -2449,7 +2452,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const [r0, r1] = [at[0], at.at(-1)];
       if (r0 === undefined || r1 === undefined) return null;
       const [f, { spans, covered }] = [frozen(), mergeGrid()];
-      const order = f.rows > 0 || f.cols > 0 ? paneOrder() : null;
+      const order = paneOrder();
       const whole = (r: number, c: number): Sel => order?.whole(r, c) ?? ((k) => (spans.has(k) || covered.has(k) ? mergeAt(liveMerges(), r, c) : null))(`${r}:${c}`) ?? { r0: r, c0: c, r1: r, c1: c };
       // Right to left the columns run the other way, but a cell's borders and its line stay on their sides: at its right.
       const rtl = !!gridEl()?.closest("[dir=rtl]");
@@ -3667,8 +3670,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     },
   );
   const freezeCss = createMemo(() => {
-    const f = frozen();
-    if (f.rows === 0 && f.cols === 0) return "";
+    const [f, order] = [frozen(), paneOrder()];
+    if (!order) return "";
     const { tops, lefts, line, rule: thick, medium } = freezeAt();
     const at = `.dlv-grid[data-sizes="${sizeId}"]`;
     // Every line is a cell's own here: collapsed, the gridlines are the table's and stay behind as its cells stick (what
@@ -3677,17 +3680,20 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // is the collapsed grid's (one line a cell); the heads' outer lines, the table's own there, are drawn in the heads.
     let out = `${at}{isolation:isolate;border-collapse:separate;border-spacing:0}${at} :is(th,td){border-width:0 1px 1px 0}`;
     out += `${at} th::before{content:"";position:absolute;inset:0;border:0 solid var(--sheet-seam-head);pointer-events:none}${at} thead th::before{border-top-width:1px}${at} :is(tbody th,.dlv-corner)::before{border-left-width:1px}`;
-    const { off, drawnFrom, drawnTo, firstRow, lastRow, nextRow, lastCol, nextCol, merges, styleAt, whole, tall, wide, starts, raised, titled, span, rowRank, colRank, zOf, Z, level, over } = paneOrder();
+    const { off, drawnFrom, drawnTo, firstRow, lastRow, nextRow, lastCol, nextCol, merges, styleAt, whole, tall, wide, starts, raised, titled, span, rowRank, colRank, zOf, Z, level, over } = order;
     const { rows: ROWS, cols: COLS } = extent();
     out += `${at} thead th{z-index:${Z.colHead}}${at} tbody th{z-index:${Z.rowHead}}${at} thead th.dlv-corner{z-index:${Z.corner}}`;
     // Each offset a hair over its size (sizes are whole 1/64px, and a browser cuts a length down to one): it lands on the
     // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
     const px = (y: number) => +(y + 0.002).toFixed(4);
+    // The next cell of the panes lies over what is drawn past this one, and would cut its fill handle: there the handle ends on
+    // the cell's own line, a mouse's size beside a list button (`--_fh`, `--_fs`: sheet-po2b.css).
+    const held = "--_fh:var(--_ln);--_fs:7px";
     tops.map(px).forEach((y, r) => {
-      out += `${at} tr[data-r="${r}"]>td{position:sticky;top:${y}px;z-index:${Z.row}}:where(${at} tr[data-r="${r}"]>td){background-color:var(--dlv-paper)}${at} tr[data-r="${r}"]>th{top:${y}px;z-index:${Z.frozenRowHead}}`;
+      out += `${at} tr[data-r="${r}"]>td{position:sticky;top:${y}px;z-index:${Z.row};${held}}:where(${at} tr[data-r="${r}"]>td){background-color:var(--dlv-paper)}${at} tr[data-r="${r}"]>th{top:${y}px;z-index:${Z.frozenRowHead}}`;
     });
     lefts.map(px).forEach((x, c) => {
-      out += `${at} :is(thead th[data-col="${c}"]){left:${x}px;z-index:${Z.frozenColHead}}${at} td[data-cell$=":${c}"]{position:sticky;left:${x}px;z-index:${Z.col}}:where(${at} td[data-cell$=":${c}"]){background-color:var(--dlv-paper)}`;
+      out += `${at} :is(thead th[data-col="${c}"]){left:${x}px;z-index:${Z.frozenColHead}}${at} td[data-cell$=":${c}"]{position:sticky;left:${x}px;z-index:${Z.col};${held}}:where(${at} td[data-cell$=":${c}"]){background-color:var(--dlv-paper)}`;
       // Its rule names the row too: with the column alone the row's own (`tr[data-r]>td`) weighs more, and the column's
       // scrolled cells, later in the page and level with it, were drawn over it.
       tops.forEach((_, r) => (out += `${at} tr[data-r="${r}"]>td[data-cell="${r}:${c}"]{z-index:${Z.both}}`));
@@ -3696,8 +3702,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // of a pixel off the line: a gap, or two lines where neighbours both have one). On the first row's top or the first
     // column's left they would lie under the heads: drawn inside the cell.
     out += `${at} td[style*="--cb-"]::before{inset:${-px(line)}px}`;
-    // The selection's ring too (sheets-parity.css): a part of a pixel past the line, it went under the next cell.
-    out += `${at}{--_ln:${-px(line)}px;--_md:${-px(medium)}px}`;
+    // The selection's ring too (sheets-parity.css): a part of a pixel past the line, it went under the next cell. Its white
+    // line is as wide as a line is drawn, never under 1px (`--_rm`, `--_rx` its number): on whole pixels, WebKit leaves out a
+    // shadow of a part of one (75% and 90% at 1x).
+    const rim = px(Math.max(1, line));
+    out += `${at}{--_ln:${-px(line)}px;--_md:${-px(medium)}px;--_rm:${rim}px;--_rx:${rim}}`;
     // A medium one (2px) at the right or the bottom lies half in the next cell, as one at the top or the left does: two cells
     // share one 2px line, never 3px (sheets-parity.css). But where the next cell is drawn over this one and has none of its
     // own there, its ground would hide that half: the edge stays whole inside this cell (`inward`).
