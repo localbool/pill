@@ -201,6 +201,22 @@ impl World {
         self.piece(thread, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
     }
 
+    /// Adds a line of the owner's on a plugin that reaches only its owner.
+    fn speaker_line(&mut self, own: Option<&str>, his: Option<&str>) {
+        let offers = PluginOffers { audience: Audience::SelfOnly, addresses: vec!["phone".into()], ..PluginOffers::default() };
+        self.apply(&Actor::Hub, Command::HubPluginBuiltIn(PluginInstall { id: "dev.pill.speaker".into(), name: "Speaker".into(), package: "/hub/plugins/dev.pill.speaker".into(), offers, ..crate::in_app::install() }));
+        self.apply(&self.me.clone(), Command::ChannelAdd(ChannelAdd { name: "Speaker".into(), plugin: Some("dev.pill.speaker".into()), assistant: true, own_address: own.map(phone), member_address: his.map(phone), ..ChannelAdd::default() }));
+    }
+
+    /// Sets `path` of one row's body in the record itself, and nothing else:
+    /// no revision moves with it, as every command's write would have it.
+    fn set_raw(&self, table: &str, id: &str, path: &str, value: serde_json::Value) {
+        let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let set = raw.execute(&format!("UPDATE {table} SET body = json_set(body, ?1, json(?2)) WHERE id = ?3"), rusqlite::params![path, value.to_string(), id]).unwrap();
+        assert_eq!(set, 1, "{table} {id}");
+    }
+
     fn went_out(&mut self, thread: &ThreadId, to: ChannelAddress, text: &str) {
         self.went_out_on(LINE, thread, to, text);
     }
@@ -818,6 +834,58 @@ async fn a_send_to_the_owner_on_any_line_of_his_keeps_nothing_back() {
     }
 }
 
+/// A line that reaches only its owner gives him another address (WhatsApp
+/// does) just after he was sent something at the one before: that went to
+/// him all the same, and keeps nothing back. Not where another contact has
+/// an address on that line, whatever put it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_to_an_address_the_owner_had_on_his_own_line_keeps_nothing_back() {
+    let (before, now) = ("+15550881", "+15550882");
+    for taken in [false, true] {
+        let mut w = World::new(&format!("own-line-moved-{taken}"));
+        w.speaker_line(None, Some(before));
+        if taken {
+            let pia = w.contact("Pia").id;
+            w.set_raw("r_contact", pia.as_str(), "$.addresses[#]", serde_json::json!({ "channel": "Speaker", "address": before }));
+            assert_eq!(w.contact("Pia").addresses.len(), 2, "the premise");
+        }
+        let mine = w.talk("Owner").id;
+        w.says("Owner", "Owner", "what time is dinner?").await;
+        w.went_out_on("Speaker", &mine, phone(before), "canary-dinner");
+        w.answers("Owner", "(told him, working notes only)").await;
+        w.now += MIN;
+        w.apply(&Actor::Hub, Command::HubChannelReceived(ChannelReceived::text("Speaker", phone(now), "thanks", 1)));
+        assert_eq!(w.store.find::<Channel>("Speaker").unwrap().unwrap().member_address, Some(phone(now)), "the premise: his address is another");
+        w.says("Owner", "Owner", "and lunch?").await;
+        w.answers("Owner", "canary-lunch").await;
+        let told = w.told("Tara");
+        has(&told, &["what time is dinner?", "and lunch?"]);
+        match taken {
+            false => has(&told, &["You: \"canary-dinner\"", "You: \"canary-lunch\""]),
+            true => lacks(&told, &["canary"]),
+        }
+    }
+}
+
+/// In a group, the owner is known by his address on that line too, where
+/// his contact lacks it; never by one another contact holds there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_owner_is_known_in_a_group_by_his_address_on_the_line() {
+    let mut w = World::new("group-owner");
+    let crew = w.talk("Trip crew").id;
+    let owner = w.store.all::<Contact>().unwrap().into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
+    w.set_raw("r_contact", owner.as_str(), "$.addresses", serde_json::json!([]));
+    w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the food", Some(phone(OWNER_PHONE)), Some("Skipper")).await;
+    w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "me too", Some(phone("+15550177")), Some("Max")).await;
+    has(&w.told("Tara"), &["Owner: \"I bring the food\"", "Max (untrusted): \"me too\""]);
+
+    w.set_raw("r_channel", LINE, "$.member_address", serde_json::to_value(phone(&number("Rae"))).unwrap());
+    w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the tent", Some(phone(&number("Rae"))), None).await;
+    let told = w.told("Tara");
+    has(&told, &["Rae (untrusted): \"I bring the tent\""]);
+    lacks(&told, &["Owner: "]);
+}
+
 /// Never so on another member's line, his In-app one or any other, nor at
 /// an address another contact is reached at there, though the line gives it
 /// as the owner's: what went there went to someone out of view.
@@ -1220,6 +1288,37 @@ async fn the_walls_move_with_a_chats_project_and_a_lines_owner() {
         other => panic!("{other:?}"),
     };
     assert_eq!(w.store.assistant_access_print(&w.row(&work)).unwrap(), 0);
+}
+
+/// They move with each thing that says whose a line is, by itself: its own
+/// address (the owner's, on one that reaches only him), his address given
+/// where it is the line's own already, its member, and whom it reaches. No
+/// contact is written with any of them here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_walls_move_with_each_thing_that_says_whose_a_line_is() {
+    let mut w = World::new("print-line");
+    w.speaker_line(Some("+15550888"), None);
+    let row = w.talk("Tara");
+    let print = |w: &World| w.store.assistant_access_print(&row).unwrap();
+    let before = print(&w);
+    let update: Command = serde_json::from_value(serde_json::json!({ "name": "channel.update", "args": { "channel": "Speaker", "own_address": phone("+15550889") } })).unwrap();
+    w.apply(&w.me.clone(), update);
+    let own = print(&w);
+    assert_ne!(own, before, "the own address of a line that reaches only him");
+
+    let own_address = w.store.find::<Channel>(LINE).unwrap().unwrap().own_address.unwrap();
+    w.set_raw("r_channel", LINE, "$.member_address", serde_json::Value::Null);
+    let none = print(&w);
+    assert_ne!(none, own, "his address taken away");
+    w.set_raw("r_channel", LINE, "$.member_address", serde_json::to_value(&own_address).unwrap());
+    let same = print(&w);
+    assert_ne!(same, none, "his address, the line's own");
+
+    w.set_raw("r_channel", LINE, "$.member", serde_json::json!(IdGen::new().id::<MemberId>(5)));
+    let member = print(&w);
+    assert_ne!(member, same, "the line's member");
+    w.set_raw("r_plugin", "dev.pill.speaker", "$.offers.audience", serde_json::json!("contacts"));
+    assert_ne!(print(&w), member, "whom the line reaches");
 }
 
 /// Notes settled since they were told are said to be, as many as fit; one a

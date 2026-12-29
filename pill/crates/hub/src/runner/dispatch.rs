@@ -414,7 +414,9 @@ pub(crate) struct PrepDone {
 /// closing, its sign-in's read, the gateway, a handoff's brief): told behind
 /// its start, or once it is over ([`Runner::keep_for_waiting`]).
 struct Waiting {
-    key: PrepKey,
+    /// None: its row was never read, from its first look on. Its turn is
+    /// then the one what is held names ([`DispatchPreps::is_of`]).
+    key: Option<PrepKey>,
     /// As [`Prep::resent`].
     resent: bool,
     held: Vec<HeldEvent>,
@@ -527,12 +529,14 @@ impl DispatchPreps {
 
     /// Keeps `event` for once `thread`'s turn is handed, where it is being
     /// prepared, or waits with what was kept for it so before (a steer or a
-    /// stop, in its order behind that): handed back where it is not.
+    /// stop, in its order behind that): handed back where it is not. So is a
+    /// stop of one that waits with its row never read: whether its node has
+    /// it is not known, and nothing says when it will be.
     pub(super) fn hold(&mut self, thread: &ThreadId, event: Event) -> Option<Event> {
         let held = match self.flight.get_mut(thread) {
             Some(prep) => &mut prep.ask.held,
             None => match self.waiting.get_mut(thread) {
-                Some(waiting) if matches!(event.kind, EventKind::ThreadSteered | EventKind::ThreadInterruptAsked) => &mut waiting.held,
+                Some(waiting) if event.kind == EventKind::ThreadSteered || (event.kind == EventKind::ThreadInterruptAsked && waiting.key.is_some()) => &mut waiting.held,
                 _ => return Some(event),
             },
         };
@@ -550,7 +554,7 @@ impl DispatchPreps {
     fn kept(&self, thread: &ThreadId) -> Option<(&PrepKey, bool)> {
         match self.flight.get(thread) {
             Some(prep) => prep.key.as_ref().map(|key| (key, prep.resent)),
-            None => self.waiting.get(thread).map(|waiting| (&waiting.key, waiting.resent)),
+            None => self.waiting.get(thread).and_then(|waiting| waiting.key.as_ref().map(|key| (key, waiting.resent))),
         }
     }
 
@@ -561,8 +565,11 @@ impl DispatchPreps {
     }
 
     /// Whether what is kept here for `thread` is `turn`'s, sent before or
-    /// not.
+    /// not: by what is held for it, where it waits with its row never read.
     pub(super) fn is_of(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
+        if let Some(waiting) = self.waiting.get(thread).filter(|waiting| waiting.key.is_none()) {
+            return turn.is_some() && waiting.held.iter().any(|held| held.event.detail["turn"].as_str() == turn);
+        }
         self.kept(thread).is_some_and(|(key, _)| key.turn.as_ref().map(pill_proto::TurnId::as_str) == turn)
     }
 
@@ -572,13 +579,17 @@ impl DispatchPreps {
         self.waiting.get(thread).is_some_and(|waiting| waiting.resent)
     }
 
-    /// Lets go of what is being prepared or kept for `thread`, given back.
+    /// Lets go of what is being prepared or kept for `thread`, given back;
+    /// and of its having rested, fresh ([`DispatchPreps::rested_fresh`]): the
+    /// turn it has next, if any (its node may begin that one, put away and
+    /// back), is not the one that did.
     pub(super) fn take(&mut self, thread: &ThreadId) -> Option<LetGo> {
+        self.rested_fresh.remove(thread);
         if let Some(prep) = self.flight.remove(thread) {
             prep.task.abort();
             return Some(LetGo { key: prep.key, joined: prep.joined, ask: prep.ask });
         }
-        self.waiting.remove(thread).map(|waiting| LetGo { key: Some(waiting.key), joined: false, ask: PrepAsk { held: waiting.held, ..PrepAsk::default() } })
+        self.waiting.remove(thread).map(|waiting| LetGo { key: waiting.key, joined: false, ask: PrepAsk { held: waiting.held, ..PrepAsk::default() } })
     }
 
     /// The preparation `generation` of `thread`, done; None for one let go
@@ -624,13 +635,9 @@ impl DispatchPreps {
     }
 }
 
-/// What was held for a turn, kept while it waits to be sent; told where the
-/// turn is not known.
+/// What was held for a turn, kept while it waits to be sent.
 fn keep_waiting(key: Option<PrepKey>, resent: bool, held: Vec<HeldEvent>) -> After {
-    match key {
-        Some(key) => After::Keep(Waiting { key, resent, held }),
-        None => After::Tell(held),
-    }
+    After::Keep(Waiting { key, resent, held })
 }
 
 /// How many turns done being prepared are taken in a row while other
@@ -2894,7 +2901,7 @@ impl Runner {
         if let Some(waiting) = preps.waiting.remove(thread) {
             prep.ask.held.splice(0..0, waiting.held);
             if prep.key.is_none() {
-                (prep.key, prep.resent) = (Some(waiting.key), waiting.resent);
+                (prep.key, prep.resent) = (waiting.key, waiting.resent);
             }
         }
         if let Some(before) = preps.flight.insert(thread.clone(), prep) {
@@ -3113,13 +3120,18 @@ impl Runner {
     /// still to be made): that may last, so its words are told now, and wait
     /// in the thread's queue behind the turn's own message, where they show
     /// (B67). Nor what another thread asked or answered: the turn's start
-    /// tells it what it is asked, and an answer is queued for good.
+    /// tells it what it is asked, and an answer is queued for good. Nor one
+    /// of a turn whose row was never read and that its node has already:
+    /// there is no start for it to go behind.
     async fn keep_for_waiting(&mut self, thread: &ThreadId, waiting: Waiting) {
         let Waiting { key, resent, held } = waiting;
         let nowhere = self.waiting.contains_key(thread);
+        let unread = key.is_none();
+        let open = unread && self.transcripts.view(thread).is_some_and(|view| view.turn_open);
+        let on_node = |event: &Event| open || (unread && self.handed_running(thread, event.detail["turn"].as_str()));
         let (keep, now): (Vec<HeldEvent>, Vec<HeldEvent>) = held.into_iter().partition(|held| match held.event.kind {
             EventKind::ThreadInterruptAsked => resent,
-            EventKind::ThreadSteered => !nowhere,
+            EventKind::ThreadSteered => !nowhere && !on_node(&held.event),
             _ => false,
         });
         self.tell_held(thread, now).await;
@@ -8716,6 +8728,49 @@ mod tests {
     //! And what is told of a turn that found nowhere to run
     //! ([`no_node_notice`]).
     use super::*;
+
+    fn told(thread: &ThreadId, kind: EventKind, turn: &str) -> Event {
+        Event { seq: 1, rev: pill_proto::Revision(1), at: 0, actor: Actor::Hub, cause: Cause::Tick, kind, row: pill_proto::RowRef::new(RowKind::Thread, thread.as_str()), detail: serde_json::json!({ "turn": turn }) }
+    }
+
+    /// What is let go of for a thread takes with it that its turn rested
+    /// fresh, whether anything was kept for that turn or not: the thread put
+    /// away and back, its next turn is another.
+    #[test]
+    fn a_turn_let_go_of_leaves_no_word_that_it_rested_fresh() {
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        for kept in [false, true] {
+            let mut preps = DispatchPreps::default();
+            preps.rested_fresh.insert(thread.clone());
+            if kept {
+                preps.waiting.insert(thread.clone(), Waiting { key: None, resent: false, held: Vec::new() });
+            }
+            assert_eq!(preps.take(&thread).is_some(), kept);
+            assert!(preps.rested_fresh.is_empty(), "kept: {kept}");
+        }
+    }
+
+    /// A turn that waits with its row never read is told by the steers held
+    /// for it, so its end lets go of them; it takes more steers behind those,
+    /// and no stop. One whose row was read is told by that alone.
+    #[test]
+    fn a_turn_never_read_is_told_by_what_is_held_for_it() {
+        let mut ids = pill_proto::IdGen::new();
+        let (thread, turn, other): (ThreadId, pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2), ids.id(3));
+        let steer = || told(&thread, EventKind::ThreadSteered, turn.as_str());
+        let mut preps = DispatchPreps::default();
+        let waits = |key| Waiting { key, resent: false, held: vec![HeldEvent { event: steer(), on_disk: None }] };
+        preps.waiting.insert(thread.clone(), waits(None));
+        assert!(preps.is_of(&thread, Some(turn.as_str())) && !preps.is_of(&thread, Some(other.as_str())) && !preps.is_of(&thread, None));
+        assert!(!preps.unsent(&thread, Some(turn.as_str())), "whether its node has it is not known");
+        assert!(preps.hold(&thread, steer()).is_none());
+        assert!(preps.hold(&thread, told(&thread, EventKind::ThreadInterruptAsked, turn.as_str())).is_some(), "its stop is told at once");
+        assert_eq!(preps.take(&thread).map(|gone| gone.ask.held.len()), Some(2));
+
+        preps.waiting.insert(thread.clone(), waits(Some(PrepKey { turn: Some(other.clone()), message: "m-1".into() })));
+        assert!(preps.is_of(&thread, Some(other.as_str())) && !preps.is_of(&thread, Some(turn.as_str())));
+        assert!(preps.hold(&thread, told(&thread, EventKind::ThreadInterruptAsked, other.as_str())).is_none(), "a stop behind its start");
+    }
 
     /// A slot left again with nothing run in it since stays as it was first
     /// left; left on another node, in another session, or no later than

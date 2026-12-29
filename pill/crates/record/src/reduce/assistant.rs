@@ -6215,6 +6215,10 @@ pub struct HiveView {
     /// Where the owner is written to on each of his own lines
     /// ([`owners_own_addresses`]), on his contact or not.
     pub owners_own: Vec<Address>,
+    /// His own lines that reach no one but him, by their channels' names:
+    /// whatever address a 1:1 there is at is his, one he had before too
+    /// (`channel::received` takes a new one for his as it comes).
+    pub owners_alone: Vec<String>,
     /// For a contact's turn, the conversations active lately that it may be
     /// told nothing of: with a contact out of its view (read only, private,
     /// blocked, sealed in, out of its circle), or sealed in themselves; one
@@ -6327,7 +6331,8 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
         }
     }
     let members = ctx::list::<Member>(conn, "1", &[])?.into_iter().map(|m| (m.id.clone(), m)).collect();
-    Ok(Some(HiveView { owners: owners_side, siblings, contacts, owners_own: owners_own_addresses(conn)?, walled, members }))
+    let (owners_own, owners_alone) = owners_own_addresses(conn)?;
+    Ok(Some(HiveView { owners: owners_side, siblings, contacts, owners_own, owners_alone, walled, members }))
 }
 
 /// Where a send to the member (`channel.send` to `member`) goes on each of
@@ -6338,25 +6343,36 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
 /// Only his lines: never another member's (one that names no member is his,
 /// as in `channel::senders_notice_to`). Nor an address another contact is
 /// reached at on that line, which stays theirs (`channel::owner_moved`).
-fn owners_own_addresses(conn: &rusqlite::Connection) -> R<Vec<Address>> {
+///
+/// With them, the names of those of his lines that reach only his, where no
+/// other contact has an address ([`HiveView::owners_alone`]).
+fn owners_own_addresses(conn: &rusqlite::Connection) -> R<(Vec<Address>, Vec<String>)> {
     let owner = owner_member_on(conn)?;
     let others: Vec<Contact> = ctx::list::<Contact>(conn, "1", &[])?.into_iter().filter(|c| c.tier() != Tier::Owner).collect();
-    let mut own = Vec::new();
+    let (mut own, mut alone) = (Vec::new(), Vec::new());
     for line in ctx::list::<Channel>(conn, "1", &[])? {
         if line.member.is_some() && line.member != owner {
             continue;
         }
-        let at = match (line.member_address, line.own_address, &line.plugin) {
-            (Some(his), _, _) => his,
-            (None, Some(lines_own), Some(plugin)) if ctx::get::<Plugin>(conn, plugin)?.is_some_and(|plugin| plugin.offers.audience == Audience::SelfOnly) => lines_own,
+        let self_only = match &line.plugin {
+            Some(plugin) => ctx::get::<Plugin>(conn, plugin)?.is_some_and(|plugin| plugin.offers.audience == Audience::SelfOnly),
+            None => false,
+        };
+        let theirs: Vec<&Address> = others.iter().flat_map(|c| &c.addresses).filter(|theirs| theirs.channel == line.name).collect();
+        if self_only && theirs.is_empty() {
+            alone.push(line.name.clone());
+        }
+        let at = match (line.member_address, line.own_address) {
+            (Some(his), _) => his,
+            (None, Some(lines_own)) if self_only => lines_own,
             _ => continue,
         };
-        if others.iter().any(|c| c.addresses.iter().any(|theirs| theirs.channel == line.name && same_handle_text(&theirs.address, &at.address))) {
+        if theirs.iter().any(|theirs| same_handle_text(&theirs.address, &at.address)) {
             continue;
         }
         own.push(Address { channel: line.name, address: at.address, kind: Some(at.kind) });
     }
-    Ok(own)
+    Ok((own, alone))
 }
 
 /// What decides whose words an assistant thread may be told, as one number
@@ -6366,8 +6382,8 @@ fn owners_own_addresses(conn: &rusqlite::Connection) -> R<Vec<Address>> {
 /// compartment and which of those are sealed, with which of the assistant's
 /// conversations are outside every project (one moved into a project, sealed
 /// or not, or archived, leaves the hive mind), and with whose each line is
-/// (its member, and their address there, by which a group's people and what
-/// was sent resolve to the owner).
+/// (its member, their address there and its own, and whether it reaches only
+/// them, by which a group's people and what was sent resolve to the owner).
 /// Never with a thread's words or turns, nor with any other thread: one of
 /// Home's, a helper, a routine's run. A turn prepared on another value
 /// is never handed what was read for it. Zero, at the cost of one row read,
@@ -6412,11 +6428,17 @@ pub(crate) fn access_print(conn: &rusqlite::Connection, row: &Thread) -> R<u64> 
         count += 1;
     }
     said.push_str(&format!("|{count}:{outside}"));
-    let mut stmt = conn.prepare_cached("SELECT id, COALESCE(json_extract(body, '$.member_address'), json_extract(body, '$.own_address')), json_extract(body, '$.member') FROM r_channel WHERE gone = 0 ORDER BY id")?;
+    // Each address by itself: one of the member's that is the line's own
+    // too, given since, is another wall ([`owners_own_addresses`]).
+    let mut stmt = conn.prepare_cached(
+        "SELECT c.id, json_extract(c.body, '$.member_address'), json_extract(c.body, '$.own_address'), json_extract(c.body, '$.member'), \
+         COALESCE(json_extract(p.body, '$.offers.audience') = 'self_only', 0) \
+         FROM r_channel c LEFT JOIN r_plugin p ON p.id = json_extract(c.body, '$.plugin') AND p.gone = 0 WHERE c.gone = 0 ORDER BY c.id",
+    )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let (line, at, member): (String, Option<String>, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
-        said.push_str(&format!("|{line}:{}:{}", at.unwrap_or_default(), member.unwrap_or_default()));
+        let text = |at: usize| row.get::<_, Option<String>>(at).map(Option::unwrap_or_default);
+        said.push_str(&format!("|{}:{}:{}:{}:{}", text(0)?, text(1)?, text(2)?, text(3)?, row.get::<_, bool>(4)?));
     }
     Ok(fnv1a64(said.as_bytes()).max(1))
 }

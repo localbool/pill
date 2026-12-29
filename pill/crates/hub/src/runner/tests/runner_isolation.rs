@@ -2192,6 +2192,45 @@ async fn a_turn_that_ran_out_of_looks_is_looked_at_again_after_a_rest() {
     stopped(hub, dir).await;
 }
 
+/// So where its row could not be read from its first look on, so that what it
+/// was to run was never known: a steer that came goes behind its start all
+/// the same. Stopped meanwhile, it runs nothing, and the steer's words stay
+/// held until someone acts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_steer_of_a_turn_never_read_goes_behind_its_start_after_a_rest() {
+    let (hub, owner, dir) = hub_that_runs("unread-first").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for stopped_too in [false, true] {
+        let thread = resting_thread(&hub, &owner, &format!("Never read {stopped_too}")).await;
+        // Unhurried until what comes for it is held, so the first round of
+        // looks never runs out before.
+        dispatch::prep_gate::unreadable(&thread, usize::MAX);
+        say(&hub, &owner, &thread, "begin").await;
+        steer(&hub, &owner, &thread, "and this").await;
+        if stopped_too {
+            stop(&hub, &owner, &thread).await;
+        }
+        assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "the premise: held as it is looked at");
+        dispatch::prep_gate::hurry(&thread);
+        dispatch::prep_gate::unreadable(&thread, 2 * (usize::from(dispatch::UNREAD_MOST) + 1) + 1);
+        if stopped_too {
+            within("its turn is over", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+            within("its words are held", || async { hub.transcripts.view(&thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept).then_some(()) }).await;
+            node.caught_up(&hub).await;
+            assert_eq!(heads(&row_of(&hub, &thread).await), ["and this"]);
+            assert!(node.starts(&thread).is_empty(), "nothing runs: {:?}", node.told(&thread));
+            continue;
+        }
+        node.started(&thread, 1).await;
+        within("the steer is sent", || async { (node.told(&thread).len() == 2).then_some(()) }).await;
+        assert_eq!(dispatch::prep_gate::unreadable_left(&thread), 0);
+        node.caught_up(&hub).await;
+        assert_eq!(node.told(&thread), ["start begin", "steer and this"]);
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["begin"], "its words are queued for no other turn");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The record lets a thread in on words a stop kept, and its row then cannot
 /// be read for longer than its looks last: the look after its rest still
 /// knows the turn for one only then started, so the words stay held. So

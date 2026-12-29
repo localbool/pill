@@ -163,9 +163,11 @@ fn reached_at(contact: &Contact, channel: &str, to: &ChannelAddress) -> bool {
 }
 
 /// Whether a message to `to` on `channel` went to the owner: at an address
-/// of his contact's, or his own on one of his lines.
+/// of his contact's, or his own on one of his lines, any 1:1 on one that
+/// reaches only him (his address there may have changed since it went).
 fn to_the_owner(view: &HiveView, channel: &str, to: &ChannelAddress) -> bool {
-    among(&view.owners_own, channel, to) || view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, channel, to))
+    let his_alone = to.kind != "group_id" && view.owners_alone.iter().any(|line| line == channel);
+    his_alone || among(&view.owners_own, channel, to) || view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, channel, to))
 }
 
 fn among(addresses: &[Address], channel: &str, to: &ChannelAddress) -> bool {
@@ -190,7 +192,9 @@ fn quoted(text: &str) -> String {
 /// caller's words have neither. A person is told by that address alone,
 /// never by whose conversation it came to: one that is not its contact's
 /// (misrouted, or no longer theirs) is whoever's in view it is, else
-/// hidden. A member is the owner by their role in the workspace.
+/// hidden. A member is the owner by their role in the workspace; in a group,
+/// so is whoever writes from his address on that line, on his contact or not
+/// (as `resolve_group_sender` has it, but never one another contact holds).
 fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker {
     let EntryBody::Message { from, via, via_from, sender_name, .. } = entry else { return Speaker::Hidden };
     let own = match from {
@@ -214,7 +218,8 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
         };
     }
     let person = view.contacts.values().find(|c| !c.is_group() && reached_at(c, via, from));
-    if person.is_some_and(|c| c.tier() == Tier::Owner) {
+    let his_in_group = || sibling.contact.as_ref().is_some_and(Contact::is_group) && among(&view.owners_own, via, from);
+    if person.is_some_and(|c| c.tier() == Tier::Owner) || his_in_group() {
         return Speaker::Owner;
     }
     match &sibling.contact {
