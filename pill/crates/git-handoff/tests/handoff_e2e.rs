@@ -2277,6 +2277,126 @@ fn a_fast_forward_says_whether_origin_moved_or_refused_it() {
     }
 }
 
+/// Origin's `pre-receive` hook, as `body` says: run by a push alone, never
+/// as [`settle`] tries it, in the test's own folder.
+fn pre_receive(bare: &Path, body: &str) {
+    let hook = bare.join("hooks").join("pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&hook);
+    pill_git_handoff::write_private(&hook, format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{body}\n").as_bytes(), 0o700).unwrap();
+    settle(&hook);
+}
+
+/// A branch or tag named in git's own words for one that moved, and a hook
+/// that says them: refused is still refused, nothing moved.
+#[test]
+fn a_ref_named_in_gits_words_for_a_moved_one_is_still_said_refused() {
+    let tmp = Dir::new("push-named");
+    let (bare, _dev, cache, b0, c1, rewrite) = rewritten(&tmp);
+    let (git, remote, branch, tag) = (Git::default(), local(&bare), "wip/fix-non-fast-forward-text", "non-fast-forward-text");
+    let at = |name: &str| sh(&bare, &["for-each-ref", "--format=%(objectname)", name]);
+    let refused = |why: String, start: &str| {
+        assert!(why.starts_with(start) && why.contains("pre-receive hook declined"), "{why}");
+        assert!(!why.contains("lease mismatch") && !why.contains("moved") && !why.contains("meanwhile"), "{why}");
+    };
+    pre_receive(&bare, "echo 'stale info: fetch first, a non-fast-forward' >&2\nexit 1");
+    // New, then there already.
+    refused(git.push_fast_forward(&cache, &remote, &rewrite, branch).unwrap_err(), &format!("origin refused the push to `{branch}`: "));
+    assert_eq!(at(&format!("refs/heads/{branch}")), "");
+    sh(&bare, &["update-ref", &format!("refs/heads/{branch}"), &b0]);
+    refused(git.push_fast_forward(&cache, &remote, &rewrite, branch).unwrap_err(), &format!("origin refused the push to `{branch}`: "));
+    assert_eq!(at(&format!("refs/heads/{branch}")), b0);
+    sh(&bare, &["update-ref", &format!("refs/heads/{branch}"), &c1]);
+    refused(git.push_with_lease(&cache, &remote, &rewrite, branch, &c1, PushOptions::default()).unwrap_err(), &format!("origin refused the replace of `{branch}`: "));
+    refused(git.delete_branch(&cache, &remote, branch, None, true).unwrap_err(), &format!("origin refused the deletion of `{branch}`: "));
+    let many = git.delete_branches(&cache, &remote, &[(branch.to_owned(), None)], true).unwrap();
+    refused(many.failed[0].1.clone(), &format!("origin refused the deletion of `{branch}`: "));
+    assert_eq!(at(&format!("refs/heads/{branch}")), c1);
+    sh(&bare, &["update-ref", &format!("refs/tags/{tag}"), &b0]);
+    refused(git.delete_tag(&cache, &remote, tag, None).unwrap_err(), &format!("origin refused the deletion of tag `{tag}`: "));
+    assert_eq!(at(&format!("refs/tags/{tag}")), b0);
+}
+
+/// Origin taking a push that seems fine and finding the ref elsewhere, or
+/// made, as it goes to lock it: moved. A name that clashes with another
+/// ref's fails at the same lock, and nothing moved there: refused. Git says
+/// each in other words from 2.51 on, and from 2.51 to 2.53 no more than a
+/// summary: a branch made meanwhile is not told from a lock left behind.
+#[test]
+fn a_race_lost_at_origins_ref_lock_is_said_as_moved_and_a_name_clash_as_refused() {
+    let tmp = Dir::new("push-lock");
+    let (bare, dev, cache, b0, c1, rewrite) = rewritten(&tmp);
+    let (git, remote) = (Git::default(), local(&bare));
+    let at = |name: &str| sh(&bare, &["for-each-ref", "--format=%(objectname)", name]);
+    // The hook moves the ref itself, past the lease git checked before it.
+    let race = |name: &str, to: &str| pre_receive(&bare, &format!("unset GIT_QUARANTINE_PATH\ngit update-ref '{name}' '{to}'"));
+
+    race("refs/heads/main", &c1);
+    let why = git.push_fast_forward(&cache, &remote, &rewrite, "main").unwrap_err();
+    assert!(why.starts_with("origin refused the push as not a fast-forward (its `main` moved)"), "{why}");
+    assert!(why.contains(&format!("is at {c1} but expected {b0}")) || why.contains("[remote rejected] (incorrect old value provided)"), "{why}");
+    assert_eq!(at("refs/heads/main"), c1);
+    race("refs/heads/wip/new", &b0);
+    let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/new").unwrap_err();
+    let unsaid = why.starts_with("origin refused the push to `wip/new`: ") && why.contains("[remote rejected] (reference already exists)") && !why.contains("cannot lock ref");
+    assert!(why.starts_with("origin's `wip/new` was made meanwhile") || unsaid, "{why}");
+    assert_eq!(at("refs/heads/wip/new"), b0);
+
+    race("refs/heads/wip/feat-x", &b0);
+    let why = git.push_with_lease(&cache, &remote, &rewrite, "wip/feat-x", &c1, PushOptions::default()).unwrap_err();
+    assert!(why.starts_with("lease mismatch: origin refused the replace (its `wip/feat-x` moved off"), "{why}");
+    sh(&bare, &["update-ref", "refs/heads/wip/feat-x", &c1]);
+    let why = git.delete_branch(&cache, &remote, "wip/feat-x", None, true).unwrap_err();
+    assert!(why.starts_with("lease mismatch: origin refused the deletion (its `wip/feat-x` moved off"), "{why}");
+    sh(&bare, &["update-ref", "refs/heads/wip/feat-x", &c1]);
+    let many = git.delete_branches(&cache, &remote, &[("wip/feat-x".to_owned(), None)], true).unwrap();
+    assert!(many.failed[0].1.starts_with("lease mismatch: origin refused the deletion (its `wip/feat-x` moved off"), "{:?}", many.failed);
+    assert_eq!(at("refs/heads/wip/feat-x"), b0);
+    sh(&bare, &["update-ref", "refs/tags/t", &c1]);
+    race("refs/tags/t", &b0);
+    let why = git.delete_tag(&cache, &remote, "t", None).unwrap_err();
+    assert!(why.starts_with("lease mismatch: origin refused the deletion (its tag `t` moved)"), "{why}");
+    assert_eq!(at("refs/tags/t"), b0);
+
+    // A lock left behind: nothing moved, whatever git calls it.
+    std::fs::remove_file(bare.join("hooks").join("pre-receive")).unwrap();
+    let left = bare.join("refs/heads/wip/held.lock");
+    std::fs::write(&left, "").unwrap();
+    let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/held").unwrap_err();
+    assert!(why.starts_with("origin refused the push to `wip/held`: ") && !why.contains("meanwhile"), "{why}");
+    assert_eq!(at("refs/heads/wip/held"), "");
+    std::fs::remove_file(&left).unwrap();
+
+    // `other` is there, so `other/sub` cannot be.
+    sh(&dev, &["push", "-q", "origin", &format!("{b0}:refs/heads/wip/other")]);
+    let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/other/sub").unwrap_err();
+    assert!(why.starts_with("origin refused the push to `wip/other/sub`: ") && (why.contains("cannot lock ref") || why.contains("[remote rejected] (refname conflict)")), "{why}");
+    assert!(!why.contains("moved") && !why.contains("meanwhile"), "{why}");
+    // Its own rule against a rewrite, the lease holding: refused too.
+    sh(&bare, &["config", "receive.denyNonFastForwards", "true"]);
+    sh(&bare, &["update-ref", "refs/heads/wip/feat-x", &c1]);
+    let why = git.push_with_lease(&cache, &remote, &rewrite, "wip/feat-x", &c1, PushOptions::default()).unwrap_err();
+    assert!(why.starts_with("origin refused the replace of `wip/feat-x`: ") && why.contains("[remote rejected] (non-fast-forward)"), "{why}");
+    assert_eq!(at("refs/heads/wip/feat-x"), c1);
+}
+
+/// GitHub's refusal is many lines, its reason near the end: the error, the
+/// rules' address and the reason are all passed on.
+#[test]
+fn a_refusal_by_githubs_rules_keeps_its_error_and_its_reason() {
+    let tmp = Dir::new("push-gh013");
+    let (bare, _dev, cache, _b0, _c1, rewrite) = rewritten(&tmp);
+    pre_receive(
+        &bare,
+        "cat >&2 <<'END'\nerror: GH013: Repository rule violations found for refs/heads/wip/new.\nReview all repository rules at https://github.com/o/r/rules?ref=refs%2Fheads%2Fwip%2Fnew\n\n- Cannot create ref due to creations being restricted.\n\nEND\nexit 1",
+    );
+    let why = Git::default().push_fast_forward(&cache, &local(&bare), &rewrite, "wip/new").unwrap_err();
+    assert!(why.starts_with("origin refused the push to `wip/new`: remote: error: GH013: Repository rule violations found for refs/heads/wip/new."), "{why}");
+    for kept in ["https://github.com/o/r/rules?ref=refs%2Fheads%2Fwip%2Fnew", "- Cannot create ref due to creations being restricted.", "pre-receive hook declined"] {
+        assert!(why.contains(kept), "{kept}: {why}");
+    }
+}
+
 #[test]
 fn a_deletion_takes_a_wip_branch_alone_at_the_commit_it_is_at() {
     let tmp = Dir::new("delete");
@@ -2764,7 +2884,8 @@ if [ -n "$cmd" ]; then
   if [ "$left" -gt 0 ]; then
     echo $((left - 1)) > "$state/$cmd.fail"
     if [ -f "$state/$cmd.land" ]; then git "$@" >/dev/null 2>&1; fi
-    cat "$state/$cmd.said" >&2
+    grep '^!' "$state/$cmd.said"
+    grep -v '^!' "$state/$cmd.said" >&2
     exit 128
   fi
 fi
@@ -2788,7 +2909,8 @@ exec git "$@"
         Git::new(self.dir.at("fake-git")).with_retry_delays([std::time::Duration::from_millis(1); 3])
     }
 
-    /// The next `times` runs of `cmd` fail saying `said`; landed first with `land`.
+    /// The next `times` runs of `cmd` fail saying `said`, a push's `!` lines
+    /// on its output as `--porcelain` has them; landed first with `land`.
     fn fail(&self, cmd: &str, times: usize, said: &str, land: bool) {
         std::fs::write(self.dir.at(&format!("{cmd}.fail")), times.to_string()).unwrap();
         std::fs::write(self.dir.at(&format!("{cmd}.said")), said).unwrap();
@@ -2929,10 +3051,10 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
     let c3 = commit_file(&dev, "a.txt", "a\nb\nc\n", "C3");
     take("feat/a", &c3);
     for (said, why) in [
-        ("To x\n! [rejected] main -> main (fetch first)\nerror: failed to push some refs\nerror: RPC failed; HTTP 503", "not a fast-forward"),
-        ("To x\n! [rejected] main -> main (non-fast-forward)", "not a fast-forward"),
+        ("To x\n!\tc3:refs/heads/main\t[rejected] (fetch first)\nerror: failed to push some refs\nerror: RPC failed; HTTP 503", "not a fast-forward"),
+        ("To x\n!\tc3:refs/heads/main\t[rejected] (non-fast-forward)", "not a fast-forward"),
         (FORBIDDEN, "403"),
-        ("! [remote rejected] main -> main (pre-receive hook declined)", "origin refused the push to `main`: ! [remote rejected] main -> main (pre-receive hook declined)"),
+        ("!\tc3:refs/heads/main\t[remote rejected] (pre-receive hook declined)", "origin refused the push to `main`: !\tc3:refs/heads/main\t[remote rejected] (pre-receive hook declined)"),
     ] {
         flaky.fail("push", 3, said, false);
         let refused = git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err();

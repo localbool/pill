@@ -356,11 +356,69 @@ fn push_said(ran: &Ran) -> String {
     format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)))
 }
 
-/// Whether origin refused a push or deletion because its branch moved: the lease no longer held (`stale info`), or the update was not a
-/// fast-forward of what it holds now. Any other refusal (a ruleset, a
-/// protected branch, a hook) is origin's own, said as such.
-fn lease_lost(why: &str) -> bool {
-    why.contains("stale info") || why.contains("non-fast-forward") || why.contains("fetch first")
+/// What git said of each ref a push or deletion named, by its full name on
+/// origin: its porcelain line's flag and summary
+/// (`<flag>\t<from>:<to>\t<summary>`, one line per ref).
+fn ref_answers(ran: &Ran) -> HashMap<String, (char, String)> {
+    ran.text()
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let flag = parts.next()?.chars().next()?;
+            let to = parts.next()?.rsplit(':').next()?.to_owned();
+            Some((to, (flag, parts.next().unwrap_or_default().trim().to_owned())))
+        })
+        .collect()
+}
+
+/// Why a push or deletion of one ref did not go through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotTaken {
+    /// The ref is not where it was read ([`ref_moved`]).
+    Moved,
+    /// Origin's own refusal: a ruleset, a protected branch, a hook, a name
+    /// that clashes with another ref's.
+    Refused,
+    /// Nothing was said of the ref: the push itself failed.
+    Failed,
+}
+
+/// Why `remote_ref` (its full name) was not taken, read from its own
+/// summary, never from its name or from what a hook printed.
+fn not_taken(ran: &Ran, remote_ref: &str) -> NotTaken {
+    match ref_answers(ran).get(remote_ref) {
+        Some((_, summary)) if ref_moved(summary, &ran.stderr, remote_ref) => NotTaken::Moved,
+        Some((_, summary)) if summary.starts_with("[rejected]") || summary.starts_with("[remote rejected]") => NotTaken::Refused,
+        _ => NotTaken::Failed,
+    }
+}
+
+/// Whether a ref's `summary` says it moved: git here held it back
+/// (`[rejected]`) as its lease no longer held or as no fast-forward of what
+/// origin has now, or origin lost a race for it at its own lock. The same
+/// words after `[remote rejected]` are a rule of origin's: nothing moved.
+fn ref_moved(summary: &str, stderr: &str, remote_ref: &str) -> bool {
+    if let Some(why) = summary.strip_prefix("[rejected]") {
+        return ["(stale info)", "(non-fast-forward)", "(fetch first)"].contains(&why.trim());
+    }
+    match summary {
+        // Git 2.51 and on, which says no more of it up to 2.53.
+        "[remote rejected] (incorrect old value provided)" => true,
+        // Why is on a `remote:` line: git up to 2.50 says the first of any
+        // failure at the lock, and 2.52 and on the second of a lock left
+        // behind too. Without that line (2.51 to 2.53) it stays a refusal.
+        "[remote rejected] (failed to update ref)" | "[remote rejected] (reference already exists)" => stderr.lines().any(|line| lost_at_the_lock(line, remote_ref)),
+        // Other servers say why in the summary.
+        _ => summary.starts_with("[remote rejected]") && lost_at_the_lock(summary, remote_ref),
+    }
+}
+
+/// Whether `line` says origin found `remote_ref` elsewhere, or made, as it
+/// went to lock it. `cannot lock ref` alone does not: a name that clashes
+/// (`other` with `other/sub`) and a lock left behind say it too.
+fn lost_at_the_lock(line: &str, remote_ref: &str) -> bool {
+    let Some((_, why)) = line.split_once(&format!("cannot lock ref '{remote_ref}': ")) else { return false };
+    why.starts_with("reference already exists") || why.starts_with("is at ") && why.contains(" but expected ")
 }
 
 /// What a command's standard input is.
@@ -1175,10 +1233,21 @@ pub fn redact(text: &str, secrets: &[&str]) -> String {
     cleaned
 }
 
-/// The last words of a command's error output, short.
+/// The last words of a command's error output, short: its last 4 lines.
+/// Where origin's own `remote: error:` line comes before them (GitHub's
+/// `GH013: Repository rule violations found`, its reasons listed after), it
+/// is said first, with the address that follows it, if one does.
 fn said(stderr: &str) -> String {
-    let words: String = stderr.trim().lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" / ");
-    words.chars().take(400).collect()
+    let lines: Vec<&str> = stderr.trim().lines().collect();
+    let (before, last) = lines.split_at(lines.len().saturating_sub(4));
+    let words: String = last.join(" / ").chars().take(400).collect();
+    let is_error = |line: &&str| line.starts_with("remote: error:");
+    let Some(at) = before.iter().position(is_error).filter(|_| !last.iter().any(is_error)) else { return words };
+    let mut head = before[at].trim_end().to_owned();
+    if let Some(address) = before.get(at + 1).filter(|line| line.contains("://")) {
+        head = format!("{head} / {}", address.trim_end());
+    }
+    format!("{} / {words}", head.chars().take(300).collect::<String>())
 }
 
 /// The packs (and their indexes) git began to write in `cache` and has not
@@ -3946,14 +4015,13 @@ impl Git {
         }
         if !ran.ok {
             let why = push_said(&ran);
-            return Err(if old.is_none() && why.contains("stale info") {
-                format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own")
-            } else if lease_lost(&why) {
-                format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim())
-            } else if why.contains("rejected") {
-                format!("origin refused the push to `{remote_branch}`: {}", why.trim())
-            } else {
-                format!("the push failed: {}", why.trim())
+            return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
+                NotTaken::Moved if old.is_none() => {
+                    format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own")
+                }
+                NotTaken::Moved => format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim()),
+                NotTaken::Refused => format!("origin refused the push to `{remote_branch}`: {}", why.trim()),
+                NotTaken::Failed => format!("the push failed: {}", why.trim()),
             });
         }
         Ok(Pushed { old, new: commit.to_owned(), pushed: true })
@@ -3982,12 +4050,10 @@ impl Git {
         let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &lease, "--", &remote.url, &refspec])?;
         if !ran.ok {
             let why = push_said(&ran);
-            return Err(if lease_lost(&why) {
-                format!("lease mismatch: origin refused the replace (its `{remote_branch}` moved off {}): {}", &expected[..12], why.trim())
-            } else if why.contains("rejected") {
-                format!("origin refused the replace of `{remote_branch}`: {}", why.trim())
-            } else {
-                format!("the push failed: {}", why.trim())
+            return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
+                NotTaken::Moved => format!("lease mismatch: origin refused the replace (its `{remote_branch}` moved off {}): {}", &expected[..12], why.trim()),
+                NotTaken::Refused => format!("origin refused the replace of `{remote_branch}`: {}", why.trim()),
+                NotTaken::Failed => format!("the push failed: {}", why.trim()),
             });
         }
         Ok(Pushed { old: Some(expected.to_owned()), new: commit.to_owned(), pushed: true })
@@ -4047,12 +4113,10 @@ impl Git {
         let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
         if !ran.ok {
             let why = push_said(&ran);
-            return Err(if lease_lost(&why) {
-                format!("lease mismatch: origin refused the deletion (its `{remote_branch}` moved off {}): {}", &actual[..12], why.trim())
-            } else if why.contains("rejected") {
-                format!("origin refused the deletion of `{remote_branch}`: {}", why.trim())
-            } else {
-                format!("the deletion failed: {}", why.trim())
+            return Err(match not_taken(&ran, &format!("refs/heads/{remote_branch}")) {
+                NotTaken::Moved => format!("lease mismatch: origin refused the deletion (its `{remote_branch}` moved off {}): {}", &actual[..12], why.trim()),
+                NotTaken::Refused => format!("origin refused the deletion of `{remote_branch}`: {}", why.trim()),
+                NotTaken::Failed => format!("the deletion failed: {}", why.trim()),
             });
         }
         // The cache's copies of it go too (best effort).
@@ -4115,24 +4179,15 @@ impl Git {
         args.extend(planned.iter().map(|(branch, _)| format!(":refs/heads/{branch}")));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let ran = self.with_remote(cache, remote, &args)?;
-        // `<flag>\t<from>:<to>\t<summary>`, one line per ref pushed.
-        let said_of: HashMap<String, (char, String)> = ran
-            .text()
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.splitn(3, '\t');
-                let flag = parts.next()?.chars().next()?;
-                let to = parts.next()?.rsplit(':').next()?.to_owned();
-                Some((to, (flag, parts.next().unwrap_or_default().trim().to_owned())))
-            })
-            .collect();
+        let answers = ref_answers(&ran);
         for (branch, actual) in planned {
-            match said_of.get(&format!("refs/heads/{branch}")) {
+            let remote_ref = format!("refs/heads/{branch}");
+            match answers.get(&remote_ref) {
                 Some(('-', _)) => {
                     self.forget_branch(cache, &branch, &actual);
                     out.deleted.push((branch, actual));
                 }
-                Some((_, summary)) if lease_lost(summary) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {summary}", &actual[..12]))),
+                Some((_, summary)) if ref_moved(summary, &ran.stderr, &remote_ref) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {summary}", &actual[..12]))),
                 Some((_, summary)) => out.failed.push((branch.clone(), format!("origin refused the deletion of `{branch}`: {summary}"))),
                 None if ran.ok => out.failed.push((branch.clone(), format!("origin said nothing of `{branch}`: check it with git_remote_refs"))),
                 None => out.failed.push((branch.clone(), format!("the deletion failed: {}", push_said(&ran).trim()))),
@@ -4467,12 +4522,10 @@ impl Git {
         let ran = self.with_remote(cache, remote, &["push", "--porcelain", "--no-verify", "--quiet", &leased, "--", &remote.url, &refspec])?;
         if !ran.ok {
             let why = push_said(&ran);
-            return Err(if lease_lost(&why) {
-                format!("lease mismatch: origin refused the deletion (its tag `{tag}` moved): {}", why.trim())
-            } else if why.contains("rejected") {
-                format!("origin refused the deletion of tag `{tag}`: {}", why.trim())
-            } else {
-                format!("the deletion failed: {}", why.trim())
+            return Err(match not_taken(&ran, &remote_ref) {
+                NotTaken::Moved => format!("lease mismatch: origin refused the deletion (its tag `{tag}` moved): {}", why.trim()),
+                NotTaken::Refused => format!("origin refused the deletion of tag `{tag}`: {}", why.trim()),
+                NotTaken::Failed => format!("the deletion failed: {}", why.trim()),
             });
         }
         let _ = self.hub_git(cache, &["update-ref", "-d", &format!("refs/pill/origin/tags/{tag}")]);
@@ -5983,6 +6036,79 @@ mod tests {
         assert_eq!(Git::shallow_in(&held).unwrap(), None);
         std::os::unix::fs::symlink(outside.join(".git/shallow"), &file).unwrap();
         assert!(Git::shallow_in(&held).is_err());
+    }
+
+    #[test]
+    fn a_ref_moved_is_told_from_one_origin_refused() {
+        let main = "refs/heads/main";
+        let lock = |ref_name: &str, why: &str| format!("remote: error: cannot lock ref '{ref_name}': {why}        \nerror: failed to push some refs to 'x'");
+        let (x, y) = ("a".repeat(40), "b".repeat(40));
+        let at = format!("is at {x} but expected {y}");
+        let failed = "[remote rejected] (failed to update ref)";
+        // As git says them from 2.51 on.
+        let (old_value, exists, clash) = ("[remote rejected] (incorrect old value provided)", "[remote rejected] (reference already exists)", "[remote rejected] (refname conflict)");
+        // Git's own words here, a race origin lost, and one said in the summary.
+        for (summary, stderr) in [
+            ("[rejected] (stale info)", String::new()),
+            ("[rejected] (non-fast-forward)", String::new()),
+            ("[rejected] (fetch first)", String::new()),
+            (failed, lock(main, &at)),
+            (failed, lock(main, "reference already exists")),
+            (old_value, String::new()),
+            (old_value, lock(main, &at)),
+            (exists, lock(main, "reference already exists")),
+            (format!("[remote rejected] (cannot lock ref '{main}': {at})").as_str(), String::new()),
+        ] {
+            assert!(ref_moved(summary, &stderr, main), "{summary}: {stderr}");
+        }
+        // A rule of origin's in the same words, a name that clashes, a lock
+        // left behind, another ref's race, and a hook's words for its own.
+        for (summary, stderr) in [
+            ("[remote rejected] (non-fast-forward)", "remote: error: denying non-fast-forward refs/heads/main".to_owned()),
+            (failed, lock(main, "'refs/heads/main/sub' exists; cannot create 'refs/heads/main'")),
+            (failed, lock(main, "Unable to create '/o.git/refs/heads/main.lock': File exists.")),
+            (failed, lock("refs/heads/main-2", &at)),
+            (failed, String::new()),
+            (clash, String::new()),
+            (clash, lock(main, "'refs/heads/main/sub' exists; cannot create 'refs/heads/main'")),
+            ("[remote rejected] (failed to update refs)", String::new()),
+            (exists, String::new()),
+            (exists, lock(main, "Unable to create '/o.git/refs/heads/main.lock': File exists.")),
+            (exists, lock("refs/heads/main-2", "reference already exists")),
+            ("[remote rejected] (pre-receive hook declined)", lock(main, &at)),
+            ("[remote rejected] (cannot lock ref 'refs/heads/main': 'refs/heads/main/non-fast-forward' exists)", String::new()),
+            ("[remote failure] (remote failed to report status)", String::new()),
+        ] {
+            assert!(!ref_moved(summary, &stderr, main), "{summary}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn what_origin_answered_is_read_from_the_refs_own_line() {
+        let ran = |stdout: &str| Ran { ok: false, stdout: stdout.as_bytes().to_vec(), stderr: "error: failed to push some refs to 'x' (non-fast-forward, rejected)".into(), told: None, overflowed: false };
+        let said = "To x\n!\tabc:refs/heads/a\t[rejected] (stale info)\n!\t(delete):refs/heads/b\t[remote rejected] (hook declined)\n!\t:refs/heads/rejected\t[remote failure] (remote failed to report status)\nDone\n";
+        for (branch, why) in [("a", NotTaken::Moved), ("b", NotTaken::Refused), ("rejected", NotTaken::Failed), ("unnamed", NotTaken::Failed)] {
+            assert_eq!(not_taken(&ran(said), &format!("refs/heads/{branch}")), why, "{branch}");
+        }
+        assert_eq!(not_taken(&ran(""), "refs/heads/a"), NotTaken::Failed);
+    }
+
+    #[test]
+    fn the_last_words_keep_origins_own_error_before_them() {
+        // Short, or with no error of origin's: the last 4 lines, as they are.
+        assert_eq!(said("\none\ntwo\n"), "one / two");
+        assert_eq!(said("1\n2\n3\n4\n5\n"), "2 / 3 / 4 / 5");
+        // One among them already is not said twice.
+        assert_eq!(said("remote: error: a\n2\nremote: error: b\n4\n5"), "2 / remote: error: b / 4 / 5");
+        // A refusal by GitHub's rules: the error, its address and the reason.
+        let refused = "remote: error: GH013: Repository rule violations found for refs/heads/wip/x.        \nremote: Review all repository rules at https://github.com/o/r/rules?ref=refs%2Fheads%2Fwip%2Fx        \nremote: \nremote: - Cannot create ref due to creations being restricted.        \nremote: \nerror: failed to push some refs to 'https://github.com/o/r'\n";
+        let words = said(refused);
+        assert!(words.starts_with("remote: error: GH013: Repository rule violations found for refs/heads/wip/x. / remote: Review all repository rules at https://github.com/o/r/rules?ref=refs%2Fheads%2Fwip%2Fx / "), "{words}");
+        assert!(words.contains("- Cannot create ref due to creations being restricted.") && words.ends_with("error: failed to push some refs to 'https://github.com/o/r'"), "{words}");
+        // No address after it: the error alone. Bounded, however long both are.
+        assert_eq!(said("remote: error: GH013: no\nremote: \n1\n2\n3\n4"), "remote: error: GH013: no / 1 / 2 / 3 / 4");
+        let long = "x".repeat(1_000);
+        assert_eq!(said(&format!("remote: error: {long}\nremote: https://{long}\n{long}\n2\n3\n4")).chars().count(), 300 + 3 + 400);
     }
 
     #[test]
