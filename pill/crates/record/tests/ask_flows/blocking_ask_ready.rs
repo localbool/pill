@@ -1365,14 +1365,15 @@ fn told_reclaimed(events: &[Event], item: &ItemId) -> bool {
 
 /// A stalled claim the hub takes back is told to Hive to place, and the
 /// digest names its item to recover; not one an open blocking ask holds
-/// back, which is not Hive's to place till that ask is settled. The ask
-/// withdrawn, it needs recovery like any other.
+/// back, which is not Hive's to place till that ask is settled. That ask is
+/// for Hive: one for the member keeps the claim from being taken back at all
+/// (`check_in_ops::member_ask_holds`). The ask withdrawn, it needs recovery
+/// like any other.
 #[test]
 fn a_reclaimed_item_a_blocking_ask_holds_is_not_offered_to_hive() {
     let mut lab = lab();
     let project = lab.project.clone();
     let workhorse = lab.workhorse.clone();
-    let hive = lab.hive.clone();
     // Only an hour idle takes a claim back here.
     lab.w.ok(
         lab.w.member(),
@@ -1390,7 +1391,11 @@ fn a_reclaimed_item_a_blocking_ask_holds_is_not_offered_to_hive() {
         let worker = lab.w.thread_in(&project, &workhorse, "Worker");
         claim(&mut lab.w, &worker, item);
     }
-    let ask = lab.hive_asks(&held, true, Some(DEPLOY));
+    // Asked by a thread that claims nothing: one waiting on its own ask is
+    // never idle.
+    let asker = lab.w.thread_in(&project, &workhorse, "Asker");
+    let ask = raised(&lab.w.ok(World::agent(&asker), raising(None, &held, true, None, question())));
+    assert!(ask.for_hive.is_some() && ask.blocking, "the premise: Hive's, blocking: {ask:?}");
     settle(&mut lab.w, &project);
     lab.w.pass(HOUR + MINUTE);
     let ticked = lab.w.tick();
@@ -1408,7 +1413,7 @@ fn a_reclaimed_item_a_blocking_ask_holds_is_not_offered_to_hive() {
     // reclaim places it (`Placers::being_placed`).
     lab.w.pass(EVENT_COALESCE_MS);
     assert_eq!(recover(&lab), vec![free.clone()], "only the free item needs recovery");
-    withdraw(&mut lab.w, &hive, &ask);
+    withdraw(&mut lab.w, &asker, &ask.id);
     lab.w.pass(EVENT_COALESCE_MS);
     let mut both = vec![held, free];
     both.sort();
