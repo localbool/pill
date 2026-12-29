@@ -566,24 +566,25 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
   await run(`document.querySelector(".vt-more-b").click()`);
   await until(`document.querySelector(".u-menu-i")`);
   await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Delete login").click()`);
-  assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes("The next sync may add it back.")`));
-  assert.ok(!(await run(`document.querySelector(".u-confirm").textContent.includes("Nothing can bring it back")`)));
-  // In the table: the same words beside its name, and its manager's in place of Manual.
-  await open({ kept: "1" });
+  assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes("The next sync may add it back.")`), "its delete says it may come back");
+  assert.ok(!(await run(`document.querySelector(".u-confirm").textContent.includes("Nothing can bring it back")`)), "and never that nothing can bring it back");
+  // In the table: the same words beside its name, and its manager's in place of Manual. Among
+  // the owner's own alone: a long list is drawn only as far as it is looked at, and this row would not be there yet.
+  await open(OWN);
   await unread("GITHUB_LOGIN", false);
   const row = `.vt-r[data-secret="GITHUB_LOGIN"]`;
-  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Status unknown"`));
-  assert.equal(await words(`${row} .vt-src-t`), "1Password");
+  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Status unknown"`), `in the table: ${await run(`document.querySelector(${J(row)})?.textContent ?? "no such row"`)}`);
+  assert.equal(await words(`${row} .vt-src-t`), "1Password", "its manager's name in the table");
   // Beside the open item the table is narrow: the words go under the name, and neither is cut.
   await open({ kept: "1", path: "GITHUB_LOGIN" });
   await unread("GITHUB_LOGIN", false);
-  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Status unknown"`));
+  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Status unknown"`), "in the narrow table beside the open item");
   assert.deepEqual(await run(`(() => { const r = document.querySelector(${J(row)}), n = r.querySelector(".vt-name-n"), s = r.querySelector(".vt-r-st"); const cut = (e) => e.scrollWidth > e.clientWidth + 1; return { cut: [cut(n), cut(s)], under: s.getBoundingClientRect().top >= n.getBoundingClientRect().bottom - 1, inside: s.getBoundingClientRect().bottom <= r.getBoundingClientRect().bottom, height: r.offsetHeight }; })()`), { cut: [false, false], under: true, inside: true, height: 44 });
   // With sync off it is changed by no one still, and nothing of a source is said.
   await open({ gate: "off", path: "GITHUB_LOGIN" });
   await unread("GITHUB_LOGIN", false);
-  assert.ok(await gone(".vt-edit-b"));
-  assert.ok(!(await has(FACTS)));
+  assert.ok(await gone(".vt-edit-b"), "sync off: no Edit still");
+  assert.ok(!(await has(FACTS)), "sync off: nothing of a source");
 });
 
 test("an item that came to be synced is never deleted with the rest", async () => {
