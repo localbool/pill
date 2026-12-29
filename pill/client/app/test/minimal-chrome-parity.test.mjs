@@ -100,13 +100,13 @@ test("a slim bar: 44px under a mouse, a 50px navigation bar under a finger and o
 
 test("under a finger a 44px target paints a 32px pill: a transparent border holds every state's fill inside it", () => {
   const { text: coarse } = atRuleHolding(surface, "@media (pointer:coarse)", ".dlv-bar .dlv-btn{");
-  assert.match(coarse, /\.dlv-bar :is\(\.dlv-icon-btn,\.dlv-btn,\.dlv-tool\),\.dlv-bar \.dlv-rev\.dlv-rev-btn,\.dlv :is\(\.dlv-tools,\[data-strip\],\.dlv-office-tools,\.dlv-office-viewswitch,\.pdfe-bar\) :is\(\.dlv-tool,\.dlv-btn\),\.dlv-sheet-foot \.dlv-tab,\.dlv \.dlv-sheet-stat-pick\{\s*box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box\}/);
+  assert.match(coarse, /\.dlv-bar :is\(\.dlv-icon-btn,\.dlv-btn,\.dlv-tool\),\.dlv-bar \.dlv-rev\.dlv-rev-btn,\.dlv :is\(\.dlv-tools,\[data-strip\],\.dlv-office-tools,\.dlv-office-viewswitch,\.pdfe-bar\) :is\(\.dlv-tool,\.dlv-btn\),\.dlv-sheet-foot \.dlv-tab,\.dlv \.dlv-sheet-stat-pick\{\s*--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box\}/);
   // No menu bar is drawn under a finger (each folds into its strip's Menus button), so none of its words is plated,
   // in this block or any other of the sheet.
   assert.doesNotMatch(surface, /\.dlv-docs-menu|\.dlv-mb-t|\.dlv-sp-menu-t/);
   // The PDF's own bars and a view's row take the same faces.
   assert.match(pdfCss, /@media \(pointer:coarse\)\{:is\(\.pdfe-bar,\.pdfe-dialog-head\) :is\(\.pdfe-tool,\.pdfe-chip\)\{box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box\}/);
-  assert.match(adapters, /\.dla :is\(\.dla-tools,\.pdfe-bar\) \.dla-tool\{box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box\}/);
+  assert.match(adapters, /\.dla :is\(\.dla-tools,\.pdfe-bar\) \.dla-tool\{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box\}/);
   // A track or a stepper is one flat capsule at most 32px tall, drawn under what it holds, in a layer of its own.
   assert.match(surface, /\.dlv-office-viewswitch,\.dla-seg,\.dla-stepper,\.pdfe-size\{position:relative;isolation:isolate;background:none\}/);
   assert.match(surface, /:is\(\.dlv-office-viewswitch,\.dla-seg,\.dla-stepper,\.pdfe-size\)::before\{content:"";position:absolute;z-index:-1;inset-inline:0;top:50%;height:min\(100%,32px\);[^}]*border-radius:var\(--u-r-pill\);background:var\(--dlv-well\)/);
@@ -199,7 +199,7 @@ test("PDF: two bars at most while editing, its gestures in a tip, a flat − 12 
 test("Step 4: the plate under a finger only, fills as colours, Docs folds, a save keeps the edit chrome, Menus keeps the keys", () => {
   // P1-1: a view row's finger face is inside the coarse block, never on a mouse.
   const { text: coarseAd } = atRuleHolding(adapters, "@media (pointer:coarse)", ".dla :is(.dla-tools,.pdfe-bar) .dla-tool{");
-  assert.match(coarseAd, /\.dla :is\(\.dla-tools,\.pdfe-bar\) \.dla-tool\{box-sizing:border-box;border:6px solid transparent;/);
+  assert.match(coarseAd, /\.dla :is\(\.dla-tools,\.pdfe-bar\) \.dla-tool\{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;/);
   assert.equal(adapters.indexOf(".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"), adapters.lastIndexOf(".dla :is(.dla-tools,.pdfe-bar) .dla-tool{"), "one plate rule");
   assert.match(adapters, /\.dla \.dla-stepper input\[type\]\{background:none;box-shadow:none\}/, "V1(a): outweighs `.dla input[type=number]`");
   // P1-2: no plated control's state writes the `background` shorthand (it resets `background-clip`).
@@ -208,7 +208,7 @@ test("Step 4: the plate under a finger only, fills as colours, Docs folds, a sav
   const own = (sel) => splitList(sel).some((x) => plated.test(x) && !/::(?:before|after)$/.test(x));
   for (const [name, css] of [["deliverables.css", surface], ["document.css", docCss], ["sheet.css", sheetCss], ["sheets-parity.css", sheetsCss], ["slides-parity.css", slidesCss], ["docs-parity.css", docsCss], ["adapters.css", adapters], ["pdf-editor.css", pdfCss]])
     for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (own(m[1].trim())) assert.doesNotMatch(m[2], /(^|;)background:(var\(|none|transparent|color-mix\()/, `${name}: ${m[1].trim()} writes background-color`);
-  assert.match(surface, /\.dlv \.dlv-sheet-stat-pick\{\s*box-sizing:border-box;border:6px solid transparent/, "the stat picker's plate outweighs its own `border:0`");
+  assert.match(surface, /\.dlv \.dlv-sheet-stat-pick\{\s*--u-clear:6px;box-sizing:border-box;border:6px solid transparent/, "the stat picker's plate outweighs its own `border:0`");
   // P1-3: the fold comes after the bar's own rule.
   assert.ok(docsCss.indexOf("@container (max-width: 1024px){\n  .dlv-docs-menubar{display:none}") > docsCss.indexOf(".dlv-docs-menubar{display:flex"), "the fold outweighs the bar by coming later");
   // P2-1: which chrome is drawn keys off may-edit, never a save in flight.

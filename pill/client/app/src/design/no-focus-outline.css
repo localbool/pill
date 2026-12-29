@@ -115,8 +115,17 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   /* The message box's Send, Stop, Queue and Steer, and a recording's Done, keep that clear border in a narrow window under a
      mouse too, and Queue's and Steer's have no sides: theirs is on such a layer wherever they are, so it never meets the
      box's own line. */
-  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible,.bd .comp>.comp-t>.vcb>.vcb-done.ib.tn:focus-visible{position:relative;outline:none !important}
-  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible::after,.bd .comp>.comp-t>.vcb>.vcb-done.ib.tn:focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible{position:relative;outline:none !important}
+  .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  .vcb>.vcb-done.ib.tn.tn:focus-visible{outline:2px solid HighlightText !important;outline-offset:calc(-4px - var(--u-clear,0px)) !important}
+  .dla-stepper .dla-tool:focus-visible{outline-offset:calc(-2px - var(--u-clear,0px)) !important}
+  @media not (pointer: coarse){
+    :is(.dlv-sheet-foot .dlv-tab,.dlv-proposal-actions .dlv-btn):focus-visible{outline-offset:-2px !important}
+    :is(.dlv-sheet-foot .dlv-tab[aria-selected=true],.dlv-proposal-actions .dlv-btn.is-primary):focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
+  }
+  :is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg)>:is(button,[role=radio]):focus-visible{position:relative;outline:none !important}
+  :is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg)>:is(button,[role=radio]):focus-visible::after{content:"";position:absolute;inset:0;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+  :is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg)>:is([aria-pressed=true],[aria-checked=true]):focus-visible::after{outline-color:HighlightText !important;outline-offset:-4px}
   /* Brought into view with its ring's room, so the edge of what scrolls never cuts it. */
   :where(a[href],button,summary,select,input,[role]){scroll-margin:8px}
   /* The face of a hidden input, the row a control is spread over, or a crumb's words (its box starts at its first letter and

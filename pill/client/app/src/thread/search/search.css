@@ -78,7 +78,7 @@ html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrol
 
 /* ================= `Viewing <date>`: a window away from the live tail ================= */
 .tf-foot{position:relative;z-index:30;flex:none;height:0;min-width:0}
-.tf-jump{position:absolute;bottom:16px;left:50%;display:flex;align-items:center;gap:12px;max-width:calc(100% - 32px);box-sizing:border-box;padding:4px 4px 4px 16px;border-radius:var(--u-r-pill);background:var(--u-surf,var(--u-control));box-shadow:var(--u-shadow-float);color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;transform:translateX(-50%);animation:tf-rise var(--u-move,220ms) var(--u-ease) both} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
+.tf-jump{position:absolute;bottom:16px;inset-inline:16px;width:fit-content;margin-inline:auto;display:flex;align-items:center;gap:12px;box-sizing:border-box;padding:4px 4px 4px 16px;border-radius:var(--u-r-pill);background:var(--u-surf,var(--u-control));box-shadow:var(--u-shadow-float);color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap;animation:tf-rise var(--u-move,220ms) var(--u-ease) backwards} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
 .tf-jump-d{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tf-jump-d .num{color:var(--u-text)}
 /* The way back: its own stepped pill, the arrow after its words; the label before it stays quiet. */
@@ -86,7 +86,7 @@ html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrol
 .tf-jump-b .u-ic{width:16px;height:16px}
 @media (hover:hover){.tf-jump-b:hover{background:var(--u-hover)}}
 .tf-jump-b:active{background:var(--u-hover)}
-@keyframes tf-rise{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+@keyframes tf-rise{from{opacity:0;transform:translateY(8px)}}
 @media (prefers-reduced-motion:reduce){.tf-jump{animation:none}}
 
 /* ================= the Side Panel: linked results ================= */

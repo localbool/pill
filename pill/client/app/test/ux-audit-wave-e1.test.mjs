@@ -317,7 +317,7 @@ describe("a proposal's decisions and Compare (UX Audit Wave E2 polish)", () => {
     assert.match(base, /\n\.dlv-proposal-actions \.dlv-btn\{border-radius:var\(--u-r-pill\)\}/);
     assert.match(base, /\n\.dlv-decide \.dlv-btn\{padding-inline:14px\}/);
     assert.match(base, /\n@media not \(pointer:coarse\)\{\.dlv-decide \.dlv-proposal-actions\{gap:8px\}\}/);
-    assert.match(coarse, /\.dlv-proposal-actions \.dlv-btn\{box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box;padding-inline:8px\}\s*\.dlv-decide \.dlv-btn\{padding-inline:12px\}/);
+    assert.match(coarse, /\.dlv-proposal-actions \.dlv-btn\{--u-clear:6px;box-sizing:border-box;border:6px solid transparent;border-radius:var\(--u-r-pill\);background-clip:padding-box;padding-inline:8px\}\s*\.dlv-decide \.dlv-btn\{padding-inline:12px\}/);
     assert.doesNotMatch(css, /\.dlv-proposal-actions \.dlv-btn\{[^}]*border-radius:calc\(/, "never a soft square on a decision");
   });
   test("Compare hides the quoted notes' chips, so both sides start level (Polish 2)", () => {

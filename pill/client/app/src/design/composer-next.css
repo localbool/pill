@@ -107,8 +107,8 @@
 /* Dictation takes the row of controls over, never the words: what was typed stays in view above the wave. */
 .bd form.comp.comp-rec>.comp-w{pointer-events:none}
 .bd form.comp.comp-rec>.comp-bar>.vcb{flex:1 1 auto;min-width:0}
-.bd .app.phn .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}
-@media (pointer:coarse) and (min-height:501px){.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done{border:4px solid transparent;background-clip:padding-box}}
+.bd .app.phn .comp>.comp-t>.vcb>.ib.tn.vcb-done{--u-clear:4px;border:4px solid transparent;background-clip:padding-box}
+@media (pointer:coarse) and (min-height:501px){.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done{--u-clear:4px;border:4px solid transparent;background-clip:padding-box}}
 
 /* ------------------------------------------------------------ C2: what goes with the words is part of the same shape */
 /* The queue, a brief, an edit's line, a message still sending and the comments and references: the composer's own top,

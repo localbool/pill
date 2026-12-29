@@ -223,7 +223,7 @@ html[data-mode="paper"] .dlv .dlv-redline .seg.dlv-seg{background:color-mix(in s
 /* Under a finger: every target 44px, its face a 32px pill held in by a clear edge, as the strip's are (deliverables.css),
    so a card's two answers are pills and not blobs, and the clear edges are most of the room between rows. */
 @media (pointer:coarse){
-  .dlv-redline .dlv-tool:is(.dlv-rl-act,.dlv-rl-chip,.dlv-rl-del-btn),.dlv-rl-head-end .dlv-tool,.dlv-rl-steps .dlv-tool{box-sizing:border-box;min-height:44px;border:solid 6px transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
+  .dlv-redline .dlv-tool:is(.dlv-rl-act,.dlv-rl-chip,.dlv-rl-del-btn),.dlv-rl-head-end .dlv-tool,.dlv-rl-steps .dlv-tool{--u-clear:6px;box-sizing:border-box;min-height:44px;border:solid 6px transparent;border-radius:var(--u-r-pill);background-clip:padding-box}
   .dlv-redline .dlv-tool:is(.dlv-rl-act,.dlv-rl-chip){margin-inline:-6px;padding-inline:12px}
   .dlv-redline .dlv-tool.dlv-rl-act:has(>.ic){padding-inline-start:10px}
   .dlv-redline .dlv-tool.dlv-rl-del-btn{width:44px;min-width:44px;margin-inline:auto -10px}

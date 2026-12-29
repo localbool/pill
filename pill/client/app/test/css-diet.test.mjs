@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { outsideForced } from "./forced-colors-pixels.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(APP, "src");
@@ -197,16 +198,6 @@ test("nothing drawn over the whole window is mounted in a turn, and no `:has()` 
 /** Every sheet under src, its comments taken out, as `[file, css]`. */
 function sheets(dir = SRC) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? sheets(join(dir, d.name)) : d.name.endsWith(".css") ? [[join(dir, d.name).slice(SRC.length + 1), readFileSync(join(dir, d.name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")]] : []));
-}
-/** A sheet without its `@media (forced-colors: active)` blocks, whatever stands in them. */
-function outsideForced(css) {
-  let out = css;
-  for (let at; (at = out.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
-    let k = out.indexOf("{", at) + 1;
-    for (let depth = 1; depth && k < out.length; k++) depth += out[k] === "{" ? 1 : out[k] === "}" ? -1 : 0;
-    out = out.slice(0, at) + out.slice(k);
-  }
-  return out;
 }
 /** Splits at the characters `at` says, outside brackets. */
 function outside(text, at) {

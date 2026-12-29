@@ -1,8 +1,23 @@
 // What Windows' High Contrast (`forced-colors: active`) puts on the screen, read by its own pixels: the browser says a
 // style's own colour where it paints the system's, so a computed style alone can pass on what no one sees. Shared by
-// thread-ergonomics-e2e.test.mjs and high-contrast-forced-colors.test.mjs.
+// thread-ergonomics-e2e.test.mjs and high-contrast-forced-colors.test.mjs. And a sheet read without those rules
+// (`outsideForced`), for the source checks of its usual look.
 
 import assert from "node:assert/strict";
+
+/**
+ * A sheet without its `@media (forced-colors: active)` blocks, whatever stands in them: High Contrast has system colours
+ * and edges of its own, which high-contrast-forced-colors.test.mjs holds, so a check of a sheet's usual look reads the rest.
+ */
+export function outsideForced(css) {
+  let out = css;
+  for (let at; (at = out.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
+    let k = out.indexOf("{", at) + 1;
+    for (let depth = 1; depth && k < out.length; k++) depth += out[k] === "{" ? 1 : out[k] === "}" ? -1 : 0;
+    out = out.slice(0, at) + out.slice(k);
+  }
+  return out;
+}
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
