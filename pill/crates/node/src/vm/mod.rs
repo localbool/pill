@@ -2959,6 +2959,15 @@ impl VmManager {
         running.connect().await
     }
 
+    /// A stream to the guest of VM `id` as it is: None where it is not up, and
+    /// it is not woken.
+    pub async fn connect_awake(&self, id: &str) -> Option<anyhow::Result<Box<dyn driver::GuestStream>>> {
+        let vm = self.by_id(id)?;
+        let slot = vm.slot.lock().await;
+        let running = slot.as_ref().filter(|running| running.gone().is_none())?;
+        Some(running.connect().await)
+    }
+
     /// A command starts in VM `id`.
     pub fn begin(&self, id: &str) {
         if let Some(vm) = self.by_id(id) {

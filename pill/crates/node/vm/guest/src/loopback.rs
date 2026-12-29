@@ -308,7 +308,7 @@ mod tests {
             (wire::LOOPBACK_PORT_VAR.to_owned(), "1".to_owned()),
         ];
         let request = exec::Request { argv: vec!["/bin/sh".into(), "-c".into(), script.into()], env: env.into(), ..Default::default() };
-        wire::LaunchVia { launch: wire::Launch { request, pty: None, harness }, loopback_egress: Some(wire::LoopbackEgress { port }) }
+        wire::LaunchVia { launch: wire::Launch { request, pty: None, harness }, loopback_egress: Some(wire::LoopbackEgress { port }), run: None }
     }
 
     async fn next(s: &mut DuplexStream) -> (u8, Vec<u8>) {

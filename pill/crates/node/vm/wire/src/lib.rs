@@ -48,6 +48,13 @@ pub const TCP_CONNECTED: u8 = 14;
 /// from before it never sends it: a node that asked, and gets another frame
 /// first, has no bridge and ends the run.
 pub const EGRESS_READY: u8 = 15;
+/// A connection's first frame, instead of a request: the caller of the command
+/// named so ([`LaunchVia::run`], as text) is gone, and the command is to end.
+/// Answered with the same frame, empty (the last), whether there was such a
+/// command or not. On a connection of its own, as the command's may be full of
+/// input the command does not read, with its end behind that. An agent from
+/// before it answers `exec::ERROR`.
+pub const END: u8 = 16;
 
 /// The machine as the guest reaches it: the VM network's gateway, and the
 /// only address a [`LoopbackEgress`] ever leads to.
@@ -94,6 +101,10 @@ pub struct LaunchVia {
     pub launch: Launch,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loopback_egress: Option<LoopbackEgress>,
+    /// The name [`END`] ends it by, the node's to give: no other command's.
+    /// An agent from before it leaves it alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
 }
 
 /// Asks for a port of the command's own on the guest's `127.0.0.1`, each
@@ -141,6 +152,18 @@ pub async fn tcp_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, port
         Some((TCP_CONNECTED, _)) => Ok(()),
         Some((exec::ERROR, why)) => Err(std::io::Error::other(String::from_utf8_lossy(&why).into_owned())),
         Some((kind, _)) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a frame of kind {kind} answered a TCP connection"))),
+        None => Err(std::io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+/// The node's side of [`END`], on a new connection to the agent: returns once
+/// the agent has told the command named `run` to end, if it runs one.
+pub async fn end_run<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, run: &str) -> std::io::Result<()> {
+    write_frame(stream, END, run.as_bytes()).await?;
+    match read_frame(stream).await? {
+        Some((END, _)) => Ok(()),
+        Some((exec::ERROR, why)) => Err(std::io::Error::other(String::from_utf8_lossy(&why).into_owned())),
+        Some((kind, _)) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a frame of kind {kind} answered a command's end"))),
         None => Err(std::io::ErrorKind::UnexpectedEof.into()),
     }
 }
@@ -243,7 +266,7 @@ mod tests {
 
     #[test]
     fn the_agents_own_frames_never_share_a_tag_with_the_protocols() {
-        let own = [SIGNAL, RESIZE, NOT_FOUND, STARTED, TCP_CONNECT, TCP_CONNECTED, EGRESS_READY];
+        let own = [SIGNAL, RESIZE, NOT_FOUND, STARTED, TCP_CONNECT, TCP_CONNECTED, EGRESS_READY, END];
         let protocol = [exec::REQUEST, exec::STDIN, exec::STDIN_END, exec::STDOUT, exec::STDERR, exec::EXIT, exec::ERROR, exec::PING, exec::PONG];
         let mut all: Vec<u8> = own.iter().chain(&protocol).copied().collect();
         all.sort_unstable();
@@ -269,11 +292,11 @@ mod tests {
         let env = [("A".to_owned(), "1".to_owned())].into();
         let launch = Launch { request: Request { vm: "v".into(), argv: vec!["agy".into()], cwd: "/w".into(), env }, pty: Some(Pty { rows: 1, cols: 2 }), harness: true };
         let plain = serde_json::to_vec(&launch).unwrap();
-        assert_eq!(serde_json::to_vec(&LaunchVia { launch: launch.clone(), loopback_egress: None }).unwrap(), plain);
+        assert_eq!(serde_json::to_vec(&LaunchVia { launch: launch.clone(), ..Default::default() }).unwrap(), plain);
         // Today's node to this agent.
-        assert_eq!(serde_json::from_slice::<LaunchVia>(&plain).unwrap(), LaunchVia { launch: launch.clone(), loopback_egress: None });
+        assert_eq!(serde_json::from_slice::<LaunchVia>(&plain).unwrap(), LaunchVia { launch: launch.clone(), ..Default::default() });
         // A node that asks, to this agent and to one from before.
-        let asked = LaunchVia { launch: launch.clone(), loopback_egress: Some(LoopbackEgress { port: 7500 }) };
+        let asked = LaunchVia { launch: launch.clone(), loopback_egress: Some(LoopbackEgress { port: 7500 }), run: Some("r".into()) };
         let bytes = serde_json::to_vec(&asked).unwrap();
         assert_eq!(serde_json::from_slice::<LaunchVia>(&bytes).unwrap(), asked);
         assert_eq!(serde_json::from_slice::<Launch>(&bytes).unwrap(), launch);

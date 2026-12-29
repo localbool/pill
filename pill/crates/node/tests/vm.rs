@@ -398,6 +398,44 @@ async fn a_vm_is_never_given_the_machine_the_home_folder_or_the_nodes_data() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// A command that never reads its input ends in the guest with its caller, and
+/// what it started with it: long before the grace is over, and with no other
+/// command in its VM touched. Its caller's end is behind that input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_killed_command_that_never_read_its_input_ends_in_the_guest() {
+    use tokio::io::AsyncWriteExt;
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000000D";
+    let folder = w.folder(key);
+    let id = w.vm.assign(&isolation(key), &folder).unwrap();
+    let grace = std::time::Duration::from_secs(60);
+    let pids = async |name: &str| {
+        let at = folder.join(name);
+        let (caller, served) = start_in(&w.vm, &id, &format!("sleep 120 & echo $$ $! > {0}.new; mv {0}.new {0}; wait", at.display()), grace).await;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !at.exists() {
+            assert!(std::time::Instant::now() < until, "the command never said its pids");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let pids: Vec<i32> = std::fs::read_to_string(&at).unwrap().split_whitespace().map(|pid| pid.parse().unwrap()).collect();
+        (caller, served, pids)
+    };
+    let (_other, _served, others) = pids("other").await;
+    let (mut caller, served, killed) = pids("killed").await;
+    let input = pill_proto::vm::exec::frame(pill_proto::vm::exec::STDIN, &[b'x'; 32 * 1024]);
+    while tokio::time::timeout(std::time::Duration::from_millis(300), caller.write_all(&input)).await.is_ok() {}
+    assert!(killed.iter().all(|pid| alive(*pid)), "its caller is there");
+    drop(caller);
+    tokio::time::timeout(std::time::Duration::from_secs(15), served).await.expect("ended by the guest, not let go of").unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while killed.iter().any(|pid| alive(*pid)) && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!killed.iter().any(|pid| alive(*pid)), "the command outlived its caller");
+    assert!(others.iter().all(|pid| alive(*pid)), "another command went with it");
+}
+
 /// A command whose caller is killed (a harness's timeout) lets go of its
 /// VM: the command is ended inside it, its count goes back to none, and
 /// the VM sleeps after the idle time as if it had ended by itself.

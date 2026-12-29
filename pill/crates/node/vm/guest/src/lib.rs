@@ -13,6 +13,11 @@
 //! Then the whole group is ended, `SIGTERM` and, a moment later, `SIGKILL`,
 //! and nothing it started keeps the VM awake.
 //!
+//! A command that does not read its input leaves the connection full, and its
+//! end behind what is not read: the agent never comes to it, and a VMM may not
+//! even take it from the machine. So the node also says it on a connection of
+//! its own ([`wire::END`]), by the name it gave the command ([`Runs`]).
+//!
 //! In a VM (`Runner::as_owner`) no command runs as root: all run as the VM's
 //! one user (`Runner::default_owner`), the machine's user who owns the
 //! folders it shares, or `pill` (1000) where that owner is root. Who that is
@@ -39,6 +44,7 @@
 
 pub mod loopback;
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
@@ -47,11 +53,12 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use pill_proto::vm::exec::{self, Exit};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
 /// What the guest agent takes beyond `pill_proto::vm::exec`'s frames, and
 /// the frames themselves: `pill-vm-wire`, which every node links (Windows
@@ -130,12 +137,50 @@ pub struct Runner {
     pub gateway: loopback::Gateway,
     /// The places for TCP connections into the guest, shared by the clones.
     pub tunnels: loopback::Tunnels,
+    /// The commands that run and can be ended by name, shared by the clones.
+    pub runs: Runs,
 }
 
 impl Runner {
     /// Who runs a command in `cwd` (None: a folder the guest does not have).
     pub fn resolve_owner(&self, cwd: Option<&Path>) -> (u32, u32) {
         self.default_owner.unwrap_or_else(|| owner_of(cwd.unwrap_or(Path::new("/"))))
+    }
+}
+
+/// The commands the node gave a name ([`wire::LaunchVia::run`]), each with what
+/// says its caller is gone. Shared by every connection to one agent.
+#[derive(Clone, Debug, Default)]
+pub struct Runs(Arc<Mutex<HashMap<String, Arc<Notify>>>>);
+
+impl Runs {
+    fn named(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Notify>>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `run` can be ended, by `gone`, until what this answers is dropped.
+    fn begin(&self, run: String, gone: Arc<Notify>) -> Named {
+        self.named().insert(run.clone(), gone);
+        Named { runs: self.clone(), run }
+    }
+
+    /// The caller of `run` is gone. Kept for it if it has yet to look.
+    fn end(&self, run: &str) {
+        if let Some(gone) = self.named().get(run) {
+            gone.notify_one();
+        }
+    }
+}
+
+/// A command's place in [`Runs`].
+struct Named {
+    runs: Runs,
+    run: String,
+}
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        self.runs.named().remove(&self.run);
     }
 }
 
@@ -571,17 +616,23 @@ impl Drop for Listing {
     }
 }
 
-/// Serves one connection: a request, its command, its exit; or a TCP
-/// connection into the guest.
+/// Serves one connection: a request, its command, its exit; a TCP connection
+/// into the guest; or the end of another connection's command.
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut stream: S, runner: Runner) -> anyhow::Result<()> {
     let first = read_frame(&mut stream).await?;
     if let Some((wire::TCP_CONNECT, body)) = &first {
         return Ok(loopback::tunnel(stream, body, &runner.tunnels).await?);
     }
+    if let Some((wire::END, run)) = &first {
+        runner.runs.end(&String::from_utf8_lossy(run));
+        write_frame(&mut stream, wire::END, &[]).await?;
+        return Ok(stream.shutdown().await?);
+    }
     let (mut rx, tx) = tokio::io::split(stream);
     let (out_tx, mut out_rx) = mpsc::channel::<(u8, Vec<u8>)>(64);
-    // The caller went away: the connection ended or could not be written.
-    let gone = std::sync::Arc::new(tokio::sync::Notify::new());
+    // The caller went away: the connection ended or could not be written, or
+    // the node said so on another.
+    let gone = Arc::new(Notify::new());
     // Every frame back goes through one writer.
     let writer = {
         let gone = gone.clone();
@@ -618,16 +669,22 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(mut strea
         Some((kind, _)) => Err(anyhow::anyhow!("a frame of kind {kind} came before the request")),
         None => return Ok(()),
     };
-    let wire::LaunchVia { launch: wire::Launch { request, pty, harness }, loopback_egress } = match launch {
+    let wire::LaunchVia { launch: wire::Launch { request, pty, harness }, loopback_egress, run } = match launch {
         Ok(l) => l,
         Err(err) => {
             last(exec::ERROR, err.to_string().into_bytes(), out_tx, writer).await;
             return Ok(());
         }
     };
+    // From here on, though it waits, or its input does.
+    let _named = run.map(|run| runner.runs.begin(run, gone.clone()));
     // Held until the home is settled. What the caller sent meanwhile is read
     // first, below; one that went away has nothing run.
-    let Some(early) = runner.settling.hold(&mut rx).await else {
+    let early = tokio::select! {
+        early = runner.settling.hold(&mut rx) => early,
+        () = gone.notified() => None,
+    };
+    let Some(early) = early else {
         drop(out_tx);
         let _ = writer.await;
         return Ok(());
@@ -1092,6 +1149,49 @@ mod tests {
         }
         assert!(!alive(leader), "the command outlived its caller");
         assert!(!alive(child), "what the command started outlived its caller");
+    }
+
+    /// Says on a connection of its own that the caller of `run` is gone.
+    async fn end(runner: &Runner, run: &str) {
+        let (mut ours, theirs) = tokio::io::duplex(1 << 10);
+        tokio::spawn(serve(theirs, runner.clone()));
+        tokio::time::timeout(std::time::Duration::from_secs(5), wire::end_run(&mut ours, run)).await.expect("answered at once").unwrap();
+        assert_eq!(read_frame(&mut ours).await.unwrap(), None);
+    }
+
+    /// The connection ending is not enough where the command reads no input: the
+    /// agent waits on it, and the end is behind it. Said on another, by the
+    /// command's name, it ends that command and no other.
+    #[tokio::test]
+    async fn a_command_that_never_reads_its_input_ends_by_its_name() {
+        let runner = Runner::default();
+        let start = async |run: &str, pty: Option<wire::Pty>| {
+            let (mut ours, theirs) = tokio::net::UnixStream::pair().unwrap();
+            let served = tokio::spawn(serve(theirs, runner.clone()));
+            let via = wire::LaunchVia { launch: launch(&["/bin/sh", "-c", "echo $$; exec sleep 120"], false, pty), run: Some(run.into()), ..Default::default() };
+            write_frame(&mut ours, exec::REQUEST, &serde_json::to_vec(&via).unwrap()).await.unwrap();
+            let (_, body) = read_frame(&mut ours).await.unwrap().unwrap();
+            (ours, served, String::from_utf8(body).unwrap().trim().parse::<i32>().unwrap())
+        };
+        let (_other, _served, other) = start("other", None).await;
+        for pty in [None, Some(wire::Pty { rows: 24, cols: 80 })] {
+            let (mut ours, served, pid) = start("one", pty).await;
+            // (On a terminal it is ended as one that has nothing unread.)
+            let input = exec::frame(exec::STDIN, &[b'x'; 32 * 1024]);
+            let mut sent = 0;
+            while pty.is_none() && tokio::time::timeout(std::time::Duration::from_millis(500), ours.write_all(&input)).await.is_ok() {
+                sent += 1;
+                assert!(sent < 1000, "the input went somewhere");
+            }
+            end(&runner, "none").await;
+            assert!(alive(pid) && !served.is_finished(), "its caller is there");
+            end(&runner, "one").await;
+            tokio::time::timeout(std::time::Duration::from_secs(10), served).await.expect("the agent lets go of the command").unwrap().unwrap();
+            assert!(!alive(pid), "the command outlived its caller");
+            assert!(alive(other), "another command went with it");
+            let named: Vec<String> = runner.runs.named().keys().cloned().collect();
+            assert_eq!(named, ["other"], "its name goes with it");
+        }
     }
 
     #[test]
@@ -1834,6 +1934,26 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), served).await.expect("let go of").unwrap().unwrap();
         go.send(()).unwrap();
         assert!(!dir.join("ran").exists());
+    }
+
+    /// Nor is one whose caller's end is behind more input than is kept meanwhile,
+    /// once it is said by its name.
+    #[tokio::test]
+    async fn a_command_ended_by_its_name_while_it_waited_is_not_run() {
+        let dir = Scratch::new("held-ended");
+        let (go, runner) = unsettled(&dir);
+        let (mut ours, theirs) = tokio::io::duplex(1 << 16);
+        let served = tokio::spawn(serve(theirs, runner.clone()));
+        let via = wire::LaunchVia { launch: launch(&["sh", "-c", &format!("echo > {}/ran", dir.display())], false, None), run: Some("one".into()), ..Default::default() };
+        write_frame(&mut ours, exec::REQUEST, &serde_json::to_vec(&via).unwrap()).await.unwrap();
+        let input = exec::frame(exec::STDIN, &[b'x'; 32 * 1024]);
+        while tokio::time::timeout(std::time::Duration::from_millis(300), ours.write_all(&input)).await.is_ok() {}
+        end(&runner, "one").await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), served).await.expect("nothing waits for it").unwrap().unwrap();
+        go.send(()).unwrap();
+        // The next command finds the walk done, and nothing of that one.
+        let (out, ..) = Session::with(launch(&["echo", "later"], false, None), runner).await.end().await;
+        assert!(out == "later\n" && !dir.join("ran").exists());
     }
 
     #[tokio::test]

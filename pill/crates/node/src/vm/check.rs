@@ -25,7 +25,7 @@
 //! `vm-exec --harness`, which reaches a model's address on this machine
 //! through the egress proxy alone; and one ended outright, which must be gone
 //! from the guest too, and no longer count as running in the node (on libkrun
-//! within [`LET_GO_WITHIN`]).
+//! within [`LET_GO_WITHIN`]), whether or not it had read its input.
 //!
 //! Where the machine has `mkfs.ext4`, the VM's overlay comes formatted from
 //! the warm pool (`overlay_pooled`), so the guest must mount what this
@@ -185,6 +185,9 @@ pub struct HarnessFound {
     /// From ending it to nothing counting as running in the VM: until then the
     /// VM neither sleeps nor takes a change of its network.
     pub let_go_ms: u64,
+    /// `ended_ms` of one that had not read its input, more than anything
+    /// between holds.
+    pub ended_unread_ms: u64,
 }
 
 /// How long a VM's overlay is, and how much of the disk it takes: only what
@@ -798,33 +801,55 @@ async fn examine_harness(manager: &Arc<VmManager>, driver: VmDriverKind, program
         problems.push(format!("a harness in the VM is said to have run as {mode:?}"));
     }
     // Ended outright, as the engine ends a turn on Windows: gone from the
-    // guest too, soon (the node gives the guest `CALLER_GONE_GRACE`).
-    let mut run = stand_in_run(manager, program, data, key, folder, &model, &["--wait"])?;
-    let mut child = crate::process::with_spawn_lock(|| run.spawn())?;
-    let mut first = [0u8; 7];
-    tokio::time::timeout(std::time::Duration::from_secs(30), child.stdout.as_mut().expect("piped").read_exact(&mut first)).await??;
-    let there = "ps -e -o args= 2>/dev/null | grep -c '^sleep 98765[4]'; true";
-    let (count, _, _) = once(socket.clone(), id, folder, there.into()).await?;
-    anyhow::ensure!(count.trim() == "1", "the stand-in was not seen running in the guest ({count:?})");
-    let ending = Instant::now();
-    child.start_kill()?;
-    child.wait().await?;
-    loop {
+    // guest too, soon (the node gives the guest `CALLER_GONE_GRACE`). Then
+    // once more with input it never read, which its end must get past.
+    for unread in [false, true] {
+        let which = if unread { "a harness ended on the machine with input it had not read" } else { "a harness ended on the machine" };
+        let mut run = stand_in_run(manager, program, data, key, folder, &model, &["--wait"])?;
+        let mut child = crate::process::with_spawn_lock(|| run.spawn())?;
+        let mut first = [0u8; 7];
+        tokio::time::timeout(std::time::Duration::from_secs(30), child.stdout.as_mut().expect("piped").read_exact(&mut first)).await??;
+        let there = "ps -e -o args= 2>/dev/null | grep -c '^sleep 98765[4]'; true";
         let (count, _, _) = once(socket.clone(), id, folder, there.into()).await?;
-        if count.trim() == "0" {
+        anyhow::ensure!(count.trim() == "1", "the stand-in was not seen running in the guest ({count:?})");
+        if unread {
+            // Until nothing between takes any more.
+            let (stdin, input) = (child.stdin.as_mut().expect("piped"), [b'x'; 64 * 1024]);
+            let filling = async {
+                while let Ok(wrote) = tokio::time::timeout(std::time::Duration::from_secs(1), stdin.write(&input)).await {
+                    anyhow::ensure!(wrote? > 0, "the stand-in's input ended");
+                }
+                anyhow::Ok(())
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(60), filling).await.map_err(|_| anyhow::anyhow!("the stand-in's input went somewhere, though it reads none"))??;
+        }
+        let ending = Instant::now();
+        child.start_kill()?;
+        child.wait().await?;
+        let mut gone = false;
+        while !gone && ending.elapsed() <= exec::CALLER_GONE_GRACE + std::time::Duration::from_secs(5) {
+            let (count, _, _) = once(socket.clone(), id, folder, there.into()).await?;
+            gone = count.trim() == "0";
+            if !gone {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
+        let ended_ms = ending.elapsed().as_millis() as u64;
+        idle(manager, id).await?;
+        let let_go_ms = ending.elapsed().as_millis() as u64;
+        if unread {
+            found.ended_unread_ms = ended_ms;
+        } else {
+            (found.ended_ms, found.let_go_ms) = (ended_ms, let_go_ms);
+        }
+        // (How long it counted as running is then this wait's, not its own.)
+        if !gone {
+            problems.push(format!("{which} still ran in the guest after {ended_ms} ms"));
             break;
         }
-        if ending.elapsed() > exec::CALLER_GONE_GRACE + std::time::Duration::from_secs(5) {
-            problems.push("a harness ended on the machine still ran in the guest".into());
-            break;
+        if lets_go_late(driver, let_go_ms) {
+            problems.push(format!("{which} counted as running in the VM for {let_go_ms} ms more (gone from the guest after {ended_ms} ms)"));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    found.ended_ms = ending.elapsed().as_millis() as u64;
-    idle(manager, id).await?;
-    found.let_go_ms = ending.elapsed().as_millis() as u64;
-    if lets_go_late(driver, found.let_go_ms) {
-        problems.push(format!("a harness ended on the machine counted as running in the VM for {} ms more", found.let_go_ms));
     }
     Ok(found)
 }

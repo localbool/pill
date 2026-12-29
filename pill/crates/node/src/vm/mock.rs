@@ -123,6 +123,8 @@ struct MockVm {
     save_ms: Arc<std::sync::atomic::AtomicU64>,
     save_gate: Option<Arc<tokio::sync::Barrier>>,
     keeps_ended: Arc<std::sync::atomic::AtomicBool>,
+    /// The guest agent's, of every connection to it.
+    runs: pill_vm_guest::Runs,
 }
 
 #[async_trait::async_trait]
@@ -160,7 +162,7 @@ impl MicroVmDriver for MockDriver {
         let crash = Arc::new(Crash::default());
         self.up.lock().unwrap().push(crash.clone());
         std::fs::create_dir_all(spec.instance.join(DISK))?;
-        Ok(Box::new(MockVm { crash, id: spec.id.clone(), instance: spec.instance.clone(), at_sync: self.at_sync.clone(), programs: self.programs.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone(), keeps_ended: self.keeps_ended.clone() }))
+        Ok(Box::new(MockVm { crash, id: spec.id.clone(), instance: spec.instance.clone(), at_sync: self.at_sync.clone(), programs: self.programs.clone(), state: spec.state.clone(), restored, can_save: self.can_save, log: self.log.clone(), fail_save: self.fail_save.clone(), save_ms: self.save_ms.clone(), save_gate: self.save_gate.clone(), keeps_ended: self.keeps_ended.clone(), runs: Default::default() }))
     }
 }
 
@@ -194,7 +196,7 @@ impl Running for MockVm {
         if let Some(programs) = &self.programs {
             base_env.push(("PATH".to_owned(), format!("{}:{}", programs.display(), std::env::var("PATH").unwrap_or_default())));
         }
-        let runner = pill_vm_guest::Runner { base_env, ..pill_vm_guest::Runner::default() };
+        let runner = pill_vm_guest::Runner { base_env, runs: self.runs.clone(), ..pill_vm_guest::Runner::default() };
         let guest = tokio::spawn(pill_vm_guest::serve(theirs, runner));
         // Each way on its own: a write toward a guest that has already
         // ended (the caller's end of input coming after its exit) fails,
