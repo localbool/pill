@@ -3343,6 +3343,24 @@ mod tests {
             reg.forget("lsrq_1");
         }
         assert_eq!(call(2, Payer::told(&mine)), (mine.clone(), None));
+        // The card and the merchant known of it are that thread's too: a word
+        // that leaves them out keeps them, and another's payment has its own.
+        let names = |payer: Payer, ask: u8, shop: Option<&str>| {
+            let kept = reg.get("lsrq_1").unwrap();
+            let ask = Some(format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{ask}").parse().unwrap());
+            reg.watch("lsrq_1", Watch { payer, ask, card_label: shop.map(|shop| format!("{shop}'s card")), merchant: shop.map(str::to_owned), ..kept }).unwrap();
+            let kept = reg.get("lsrq_1").unwrap();
+            assert_eq!(kept.card_label, kept.merchant.as_ref().map(|shop| format!("{shop}'s card")));
+            kept.merchant
+        };
+        // Followed on, and followed anew for another ask.
+        for ask in [1, 2] {
+            assert_eq!(names(Payer::own(&mine, None), ask, Some("Shop A")).as_deref(), Some("Shop A"));
+            assert_eq!(names(Payer::told(&mine), ask, None).as_deref(), Some("Shop A"));
+            assert_eq!(names(Payer::own(&other, None), ask, None), None);
+            assert_eq!(names(Payer::own(&other, None), ask, Some("Shop B")).as_deref(), Some("Shop B"));
+            assert_eq!(names(Payer::own(&mine, None), 3 - ask, None), None);
+        }
     }
 
     /// A run is Link's word on the request its call named alone, printed whole
@@ -3369,7 +3387,7 @@ mod tests {
             &["retrieve", "lsrq_1", "--filter-output", "id,status", "--format", "json"],
             &["retrieve", "lsrq_1", "--filterOutput=id, status"],
             &["retrieve", "lsrq_1", "--filter-output", "id,status,merchant_name,amount,currency,expires_at,updated_at", "--format", "json"],
-            &["retrieve", "lsrq_1", "--format", "md", "--format", "json"],
+            &["retrieve", "lsrq_1", "--format", "jsonl", "-f", "json", "--format=json"],
         ] {
             assert!(word(good), "{good:?}");
         }
@@ -3407,6 +3425,11 @@ mod tests {
                 &["-f", "md"],
                 &["--format"],
                 &["--format", "json", "--format", "md"],
+                // Each one is held to it: link-cli may go by either.
+                &["--format", "md", "--format", "json"],
+                &["--format", "md", "--context", "--format=json"],
+                &["-f", "md", "-f", "json"],
+                &["-f", "md", "--format", "json"],
                 &["--merchant-url", "--", "--format", "md"],
             ] {
                 let named = [&[call, "lsrq_1"][..], bad].concat();
@@ -3447,7 +3470,16 @@ mod tests {
         ] {
             assert_eq!(spend_request(&printed).map(|r| r.status).as_deref(), Some("approved"), "{printed}");
         }
-        assert_eq!(spend_request(&json!([was("approved"), { "id": "-x", "status": "denied" }]).to_string()), None);
+        // What names itself with no id that is one is never passed over for what
+        // was before it. What has no id at all is none of a request's words.
+        for id in [json!("-x"), json!(""), json!("   "), Value::Null, json!(123), json!(["lsrq_1"])] {
+            for key in ["id", "spend_request_id"] {
+                let last = json!({ key: id, "status": "denied" });
+                for printed in [json!([was("approved"), last]).to_string(), json!({ "data": [was("approved"), last] }).to_string(), format!("{}\n{last}\n{done}", was("approved"))] {
+                    assert_eq!(spend_request(&printed), None, "{printed}");
+                }
+            }
+        }
         let methods = json!([{ "id": "csmrpd_1", "type": "card" }, { "id": "csmrpd_2", "type": "card" }]).to_string();
         let listed: Vec<Value> = wallet_methods(&methods).unwrap().into_iter().map(|m| m["id"].clone()).collect();
         assert_eq!(listed, ["csmrpd_1", "csmrpd_2"], "a wallet is in its own order");

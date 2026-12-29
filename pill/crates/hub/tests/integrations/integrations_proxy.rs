@@ -7380,6 +7380,103 @@ async fn a_link_payment_of_the_calling_threads_own_is_sent_again_as_its_own() {
     link_left_alone(&mut w, "nothing more is owed").await;
 }
 
+/// A payment owed its last word is another project's than the ask, whose own
+/// thread brings word in between that the request waits: the record refuses it
+/// that payment for good, and it is sent again all the same as the thread's
+/// whose it is, with its account and its own name for the merchant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_refused_a_link_payment_never_takes_it_from_the_one_it_is_owed_to() {
+    let mut w = link_world("integrations-proxy-link-payment-owed-refused").await;
+    let [first, second] = link_two_projects(&mut w).await;
+    let id = "lsrq_570";
+    w.thread = second.clone();
+    let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "B's own shop", "references": [id], "summary": "B's own words" })).await;
+    assert!(w.result(&recorded).await.error.is_none());
+    let own = link_payments(&mut w, id).remove(0);
+    w.thread = first.clone();
+    let (asked, look) = link_followed(&mut w, id).await;
+    assert_eq!(asked.get("pill_outward_id"), None, "{asked}");
+
+    // Final for its payment, though its ask waits on.
+    w.thread = second.clone();
+    let busy = AskBusy::action(&w, &own["id"]);
+    let told = link_call_with(&mut w, "work", "retrieve", id, json!({ "id": id, "status": "submitted", "amount": 2_500, "currency": "usd" })).await;
+    assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &own["id"]), "{told}");
+    w.thread = first;
+    let mut pending = link_pending(id, &json!(2_500), "usd");
+    pending.as_object_mut().unwrap().remove("expires_at");
+    let told = link_call(&mut w, "retrieve", id, pending).await;
+    assert_eq!((&told["pill_ask_id"], told.get("pill_outward_id")), (&asked["pill_ask_id"], None), "{told}");
+    assert_eq!(link_row(&mut w, "outward_action", &own["id"]), own, "not taken");
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["state"], "open");
+    busy.over();
+
+    // A yes found while an end is owed is asked about twice.
+    let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    link_ran(&mut w, &look, &yes).await;
+    let look = link_looks(&mut w, id, "its payment is owed its end").await;
+    link_ran(&mut w, &look, &yes).await;
+    let paid = wait("its payment", QUICK, || link_payments(&mut w, id).into_iter().find(|row| row["status"] == "resolved"));
+    assert_eq!((&paid["id"], &paid["thread"], &paid["counterparty"]), (&own["id"], &json!(second), &json!("B's own shop")), "{paid}");
+    assert!(paid["references"].to_string().contains("Link account Work"), "{paid}");
+    assert_eq!(link_payments(&mut w, id).len(), 1, "none for the thread that asked");
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+    link_left_alone(&mut w, "nothing more is owed").await;
+}
+
+/// The merchant another thread's word gives a request, printed short or whole,
+/// in the same project or another, is none for the payment it did not make:
+/// what is said of that later with no merchant goes on with its own thread's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merchant_another_threads_link_call_names_is_never_put_on_the_payment() {
+    for (id, across) in [("lsrq_571", false), ("lsrq_572", true)] {
+        let mut w = link_world(if across { "integrations-proxy-link-merchant-across" } else { "integrations-proxy-link-merchant-beside" }).await;
+        let [first, second] = if across {
+            link_two_projects(&mut w).await
+        } else {
+            let work = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Work", "slug": "work", "provider": "payments", "capability_tier": "admin" }));
+            w.hub.signed_in(&work);
+            [link_second_thread(&mut w).await, w.thread.clone()]
+        };
+        w.thread = first.clone();
+        let (asked, look) = link_followed(&mut w, id).await;
+        let before = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+        assert!(before["counterparty"] == "Example Shop" && before["references"].to_string().contains("Link account Personal"), "{before}");
+        let kept = |w: &mut World, says: &str| {
+            let action = wait(says, QUICK, || Some(link_row(w, "outward_action", &before["id"])).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains(says))));
+            assert_eq!((&action["references"], &action["counterparty"], &action["thread"]), (&before["references"], &before["counterparty"], &json!(first)), "{id}: {action}");
+        };
+        // As Link says it with no merchant.
+        let says = |status: &str| {
+            let mut printed = link_step_up(id);
+            printed["status"] = json!(status);
+            for left_out in ["merchant_name", "expires_at"] {
+                printed.as_object_mut().unwrap().remove(left_out);
+            }
+            printed
+        };
+
+        w.thread = second.clone();
+        let short = json!({ "id": id, "status": "pending_approval", "merchant_name": "Another Shop" });
+        let told = link_call_with(&mut w, "work", "retrieve", id, short).await;
+        assert_eq!(told["pill_ask_id"], asked["pill_ask_id"], "{told}");
+        link_ran(&mut w, &look, &says("requires_action")).await;
+        kept(&mut w, "requires action");
+
+        // Told whole, then by the thread whose payment it is, and by a look.
+        let look = link_looks(&mut w, id, "it is followed on").await;
+        let mut whole = says("pending_approval");
+        whole["merchant_name"] = json!("Another Shop");
+        link_call_with(&mut w, "work", "retrieve", id, whole).await;
+        kept(&mut w, "pending approval");
+        w.thread = first.clone();
+        link_call(&mut w, "retrieve", id, says("requires_action")).await;
+        kept(&mut w, "requires action");
+        link_ran(&mut w, &look, &says("expired")).await;
+        kept(&mut w, "expired");
+    }
+}
+
 /// Another thread that may write a request's payment, and pays with another
 /// account, brings word that the request waits: the payment says so, and goes
 /// on naming the account, the card and the merchant its own thread gave it.
