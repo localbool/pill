@@ -147,6 +147,14 @@ pub struct SoundPlan {
     has_key: bool,
 }
 
+#[cfg(test)]
+impl SoundPlan {
+    /// One where nothing listens.
+    pub(crate) fn nowhere() -> SoundPlan {
+        SoundPlan { root: "http://127.0.0.1:9".into(), path: "/v1/mcp/sound".into(), has_key: false }
+    }
+}
+
 impl std::fmt::Debug for SoundPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SoundPlan").field("path", &self.path).field("has_key", &self.has_key).finish_non_exhaustive()
