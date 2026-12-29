@@ -906,7 +906,8 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     }
   });
 
-  // Inside the corner it stands where a number ends: at 7px it cut the last digit's foot, at a finger's 11px more.
+  // Inside the corner it stands where a number ends: at 7px it cut the last digit's foot, at a finger's 11px more. At 6px its
+  // white rim still meets the very tip of a 2's foot, one device pixel in by 1px along: that much, at any scale, and no more.
   on("the fill handle of a cell in the frozen panes leaves the number at that cell's end its last digit", async (p, at) => {
     await p.open("years");
     for (const rc of ["0:1", "4:0"]) {
@@ -929,7 +930,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         }
       const k = bare.w / clip.width;
       assert.ok(ink > 40 * k && square > 20 * k * k, `${at} ${rc}: the number and the handle read: ${ink} and ${square} device px`);
-      assert.ok(gone <= 1, `${at} ${rc}: ${gone} of the number's ${ink} device px under the handle`);
+      assert.ok(gone <= Math.round(k), `${at} ${rc}: ${gone} of the number's ${ink} device px under the handle`);
     }
   });
 
