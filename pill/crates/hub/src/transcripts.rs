@@ -3963,14 +3963,17 @@ impl Transcripts {
     }
 
     /// Notes `link` as what runs `thread`, as its sandbox is reached, unless
-    /// the thread moved off that sandbox ([`ThreadView::moved_off_sandbox`]):
-    /// one that is to run there again is noted on it as its turn is placed.
-    /// Looked at and noted under one hold of `threads`, so a machine it is
-    /// placed on meanwhile is never left with the link beside it. Whether it
-    /// was noted.
-    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId) -> bool {
+    /// the thread moved off that sandbox ([`ThreadView::moved_off_sandbox`])
+    /// or another sandbox's link runs it, as a helper's its parent's does: one
+    /// that is to run there again is noted on it as its turn is placed.
+    /// `gone`: the link of a sandbox let go for good, which it may be on still
+    /// and `link` takes the place of. Looked at and noted under one hold of
+    /// `threads`, so a machine or a link it is placed on meanwhile is never
+    /// left with this one beside it, or in its place. Whether it was noted.
+    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId, gone: Option<&NodeId>) -> bool {
         let mut threads = self.inner.shared.threads();
-        if self.inner.shared.is_forgotten(thread) || threads.get(thread).is_some_and(|mem| mem.view.moved_off_sandbox()) {
+        let elsewhere = |view: &ThreadView| view.moved_off_sandbox() || view.link.as_ref().is_some_and(|on| on != link && Some(on) != gone);
+        if self.inner.shared.is_forgotten(thread) || threads.get(thread).is_some_and(|mem| elsewhere(&mem.view)) {
             return false;
         }
         Self::apply(&mut threads.entry(thread.clone()).or_default().view, &Meta::Link(Some(link.clone())));
@@ -3981,8 +3984,11 @@ impl Transcripts {
     /// `sent` ([`ThreadView::sent`]) before the hub restarted, wherever it
     /// last ran: only while no machine holds it and nothing else was handed
     /// since, looked at and noted as [`Transcripts::link_unless_moved_off`]
-    /// does. Whether it was noted.
+    /// does. Never for a `sent` that names no turn. Whether it was noted.
     pub fn link_as_handed(&self, thread: &ThreadId, link: &NodeId, sent: &str) -> bool {
+        if sent.is_empty() {
+            return false;
+        }
         let mut threads = self.inner.shared.threads();
         if self.inner.shared.is_forgotten(thread) {
             return false;
@@ -11940,15 +11946,38 @@ mod tests {
         store.set(&thread, Meta::LastHost(Host::Node(a.clone())));
         store.set(&thread, Meta::Sent("m-1".into()));
         let noted = || store.view(&thread).unwrap().link;
-        assert!(!store.link_as_handed(&thread, &link, "m-1") && !store.link_unless_moved_off(&thread, &link));
+        assert!(!store.link_as_handed(&thread, &link, "m-1") && !store.link_unless_moved_off(&thread, &link, None));
         assert_eq!(noted(), None, "the machine's");
         store.set(&thread, Meta::NoNode);
-        assert!(!store.link_as_handed(&thread, &link, "m-0") && !store.link_unless_moved_off(&thread, &link));
+        assert!(!store.link_as_handed(&thread, &link, "m-0") && !store.link_unless_moved_off(&thread, &link, None));
         assert_eq!(noted(), None, "another turn's");
         assert!(store.link_as_handed(&thread, &link, "m-1"));
         assert_eq!(noted(), Some(link.clone()));
-        assert!(!store.link_as_handed(&unknown, &link, ""));
+        assert!(!store.link_as_handed(&unknown, &link, "m-1"));
         assert!(store.view(&unknown).is_none(), "nothing is kept of one the hub knows nothing of");
+        store.set(&thread, Meta::Link(None));
+        store.set(&thread, Meta::Sent(String::new()));
+        assert!(!store.link_as_handed(&thread, &link, ""));
+        assert_eq!(noted(), None, "nothing was handed");
+    }
+
+    /// A sandbox reached never takes a thread another sandbox's link runs,
+    /// but one is made in place of one let go for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_link_is_noted_in_place_of_one_gone_for_good_never_of_anothers() {
+        let dir = scratch("link-in-place");
+        let mut ids = IdGen::new();
+        let (a, parents, own, other): (NodeId, NodeId, NodeId, NodeId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        let thread: ThreadId = ids.id(1);
+        let (store, _out, _marks) = store(&dir, &a);
+        let noted = || store.view(&thread).unwrap().link;
+        assert!(store.link_unless_moved_off(&thread, &parents, None), "on none yet");
+        assert!(store.link_unless_moved_off(&thread, &parents, None), "its own again");
+        assert!(!store.link_unless_moved_off(&thread, &own, None));
+        assert!(!store.link_unless_moved_off(&thread, &own, Some(&other)), "placed on another since that one was found gone");
+        assert_eq!(noted(), Some(parents.clone()));
+        assert!(store.link_unless_moved_off(&thread, &own, Some(&parents)));
+        assert_eq!(noted(), Some(own));
     }
 
     /// A piece still being written as its thread leaves the machine never

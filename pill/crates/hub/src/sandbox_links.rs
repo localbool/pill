@@ -381,6 +381,12 @@ impl Store {
         conn.query_row(&format!("SELECT {} FROM thread_sandboxes WHERE link_id = ?1 LIMIT 1", Self::COLUMNS), [link.as_str()], Self::row).optional().ok().flatten().flatten()
     }
 
+    /// Whether `link` is no thread's sandbox's any more: let go for good, as
+    /// no link comes back once its binding went. Unread: no.
+    fn link_gone(&self, link: &NodeId) -> bool {
+        self.conn().query_row("SELECT EXISTS (SELECT 1 FROM thread_sandboxes WHERE link_id = ?1)", [link.as_str()], |row| row.get::<_, bool>(0)).is_ok_and(|kept| !kept)
+    }
+
     /// The provider whose sandbox the link `link` is, by that column alone:
     /// no binding read whole (its secret key never copied).
     pub fn provider_of_link(&self, link: &NodeId) -> Option<SandboxProviderId> {
@@ -1939,7 +1945,7 @@ impl SandboxLinks {
             // One whose first turn back here was handed before the hub
             // stopped is noted as it is found
             // ([`SandboxLinks::prepare_recovering`]).
-            if transcripts.link_unless_moved_off(&b.thread, &b.link) {
+            if transcripts.link_unless_moved_off(&b.thread, &b.link, None) {
                 own.insert(b.thread);
             }
             links.insert(b.link);
@@ -2494,12 +2500,13 @@ impl SandboxLinks {
     /// ([`crate::transcripts::ThreadView::moved_off_sandbox`]), there still or
     /// waiting to be placed since: a turn of its is not in this sandbox, which
     /// is never reached again for it. One to run here is placed by its
-    /// dispatch, which reaches the sandbox itself. So is `b`'s own, where it
-    /// runs as a helper over another's link.
+    /// dispatch, which reaches the sandbox itself. So is each another
+    /// sandbox's link runs: `b`'s own, as a helper over its parent's, or one
+    /// that was a helper over `b`'s and runs in its own sandbox since.
     fn leave_out_moved_off(&self, b: &Binding, threads: &mut Vec<ThreadId>) {
         threads.retain(|thread| {
             let Some(view) = self.transcripts.view(thread) else { return true };
-            let elsewhere = view.link.as_ref().is_some_and(|link| link != &b.link && self.store.helper_link(thread).as_ref() == Some(link));
+            let elsewhere = view.link.as_ref().is_some_and(|link| link != &b.link);
             !view.moved_off_sandbox() && !elsewhere
         });
     }
@@ -2510,7 +2517,8 @@ impl SandboxLinks {
     /// turn ([`crate::transcripts::ThreadView::last_host`]), the first since
     /// it moved back. The turn may be open there, or over by now. Never while
     /// a machine holds the thread, nor for a turn that still waits to be
-    /// handed. Unread: not noted, as one that moved off.
+    /// handed. Unread: not noted, as one that moved off. Noted, it is no
+    /// helper over another's link any more: what is left of that goes.
     async fn note_handed_here(&self, b: &Binding) {
         let Some(view) = self.transcripts.view(&b.thread) else { return };
         if view.runner().is_some_and(|runner| view.node.is_some() || runner == b.link) {
@@ -2518,8 +2526,8 @@ impl SandboxLinks {
         }
         let Some((turn, message)) = last_handed(&view) else { return };
         let runs = self.thread_row(&b.thread).await.is_some_and(|row| row.turn_in_sandbox && runs_handed(&row, &turn, &message));
-        if runs {
-            self.transcripts.link_as_handed(&b.thread, &b.link, &view.sent);
+        if runs && self.transcripts.link_as_handed(&b.thread, &b.link, &view.sent) {
+            self.store.remove_helper(&b.thread);
         }
     }
 
@@ -5644,9 +5652,13 @@ impl SandboxLinks {
         // Before the dial: the welcome names what the hub holds of it, and
         // its pieces are taken as the link's. Not of a thread that moved off:
         // reached for a helper of its, a terminal or a transfer, its sandbox
-        // neither speaks for it nor has its turn elsewhere cut. One moving
-        // back is noted on the link as its turn is placed.
-        self.transcripts.link_unless_moved_off(&b.thread, &b.link);
+        // neither speaks for it nor has its turn elsewhere cut. Nor of one
+        // that runs as a helper over another's link. One moving back is noted
+        // on the link as its turn is placed. A thread is left on the link of
+        // a sandbox let go ([`SandboxLinks::forget_expired`]): this one, made
+        // in its place, takes it over.
+        let gone = self.transcripts.view(&b.thread).and_then(|view| view.link).filter(|on| on != &b.link && self.store.link_gone(on));
+        self.transcripts.link_unless_moved_off(&b.thread, &b.link, gone.as_ref());
         if start == Start::Bootstrap {
             let (started, older) = self.bootstrap(b, provider, &secret, &release, tried).await?;
             release = started;
@@ -6470,24 +6482,27 @@ impl SandboxLinks {
     /// be reached again, each thread marked ([`SandboxLinks::is_recovering`])
     /// as it is found, from the hub's own record alone. A thread moved back
     /// from a machine whose turn was handed over its link is known as that
-    /// link's again ([`SandboxLinks::note_handed_here`]). Nothing else is
-    /// changed, and nothing reached or told, yet: dropped before it is started
-    /// ([`SandboxLinks::start_recovering`]), it only lets its marks go.
+    /// link's again ([`SandboxLinks::note_handed_here`]), and no helper over
+    /// another's. Nothing else is changed, and nothing reached or told, yet:
+    /// dropped before it is started ([`SandboxLinks::start_recovering`]), it
+    /// only lets its marks go.
     /// Whatever starts after it (the sweep of the jobs a stopped hub left,
     /// the reaper: [`SandboxLinks::reaping`]) never has one put to sleep
     /// before it is reached, however long it was idle.
     pub async fn prepare_recovering(&self) -> PreparedRecovery {
+        let bindings: Vec<Binding> = self.store.all().into_iter().filter(|b| !b.sandbox_id.is_empty() && !matches!(b.state, BindingState::Destroying | BindingState::Expired)).collect();
+        // All of them before any is looked at: a thread noted on its own link
+        // here may have been taken for a helper over another's until then.
+        for b in &bindings {
+            self.note_handed_here(b).await;
+        }
         // Read once for them all, not again for each.
         let mut helpers: HashMap<NodeId, Vec<ThreadId>> = HashMap::new();
         for (helper, link) in self.store.helpers() {
             helpers.entry(link).or_default().push(helper);
         }
         let mut found = Vec::new();
-        for b in self.store.all() {
-            if b.sandbox_id.is_empty() || matches!(b.state, BindingState::Destroying | BindingState::Expired) {
-                continue;
-            }
-            self.note_handed_here(&b).await;
+        for b in bindings {
             // As [`SandboxLinks::link_threads`] has them.
             let mut threads = vec![b.thread.clone()];
             threads.extend(helpers.get(&b.link).into_iter().flatten().cloned());
