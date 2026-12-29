@@ -92,6 +92,8 @@ export function secretRefusal(
     if (ctx.picked) return { ...base, words: t("asks.no.nameOther", { name }), unpick: true, block: true };
     return { ...base, words: t("asks.no.nameWork", { name, who: ctx.who }), keep: false, block: true };
   }
+  // A login over a locked login: refused the same until it is changed in Settings, and still there to pick.
+  if (r.includes("locked by the vault password")) return { ...base, words: t("asks.no.nameLocked", { name }), keep: false };
   if (r.includes("could not be read")) return { ...base, words: t("asks.no.nameUnread", { name, who: ctx.who }), keep: false };
   if (/at most \d+ kib/.test(r)) return { ...base, words: t("asks.secret.tooBig") };
   if (r.includes("messaging channel")) return { ...base, words: t("asks.no.chatApp", { who: ctx.who }), keep: false };

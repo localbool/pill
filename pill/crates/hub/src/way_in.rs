@@ -1172,7 +1172,9 @@ impl WayIn {
         let mut same_key = Some(self.vault_writing().await?);
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
-        // it is picked by its name, or written over, with nothing opened.
+        // it is picked by its name, or written over, with nothing opened;
+        // but never a login over a login, whose notes and TOTP key would go
+        // unseen (`unshown_kept`).
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
             Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),

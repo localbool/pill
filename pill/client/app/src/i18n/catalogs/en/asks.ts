@@ -931,6 +931,7 @@ export const asks = english("asks", {
   "no.nameHub": "Your hub keeps {name} for itself, so an ask cannot save or use it. {who} has to ask for another name.",
   "no.nameOther": "{name} is kept for work this ask cannot reach. Pick another, or paste a new one.",
   "no.nameWork": "Your hub keeps {name} for other work, so this ask cannot save it. {who} has to ask for another name.",
+  "no.nameLocked": "{name} is locked by the Vault password, so an ask cannot replace it. Change it in Settings, Vault, then pick it here.",
   "no.nameUnread": "Your hub could not read the secret saved as {name}, so it was left as it is. {who} has to ask for another name.",
   "secret.tooBig": "That is more than a secret holds here (64 KB). Check what was pasted.",
   "no.chatApp": "A secret is never asked for in a chat app. {who} has to ask in a Pill thread.",

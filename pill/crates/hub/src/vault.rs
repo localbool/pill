@@ -1771,7 +1771,7 @@ impl WayIn {
         }
         let Some(prior) = prior else {
             return Err(Rejected::not_allowed(format!(
-                "`{name}` is a login locked by the Vault password: its notes and TOTP key could not be read, so it is not written over here; change it in Settings, Vault, then pick it as saved"
+                "`{name}` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
             )));
         };
         if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {

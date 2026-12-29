@@ -331,6 +331,18 @@ test("every secret refusal says what happened and what becomes of the value", ()
   const gone = at("no secret is kept under `x`: paste it instead");
   assert.equal(gone.missing, true);
   assert.equal(gone.block, false);
+  // A login the Vault password locks, in the hub's own words (`unshown_kept`, crates/hub/src/vault.rs): emptied, as it
+  // would be refused the same again, and never blocked, as it is still there to pick.
+  const lockedLogin = "`BANK` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved";
+  const hubSays = readFileSync(new URL("../../../crates/hub/src/vault.rs", import.meta.url), "utf8");
+  assert.ok(hubSays.includes(lockedLogin.replace("`BANK`", "`{name}`")), "the hub still says it so");
+  r = at(lockedLogin, { why: "not_allowed" }, { ...ctx, name: "BANK", exists: true });
+  assert.equal(r.words, "BANK is locked by the Vault password, so an ask cannot replace it. Change it in Settings, Vault, then pick it here.");
+  assert.ok(!r.keep && !r.block && !r.missing && !r.replace);
+  // One that could not be read keeps its own words.
+  r = at("the secret kept under `BANK` could not be read, so it is never written over or handed to an ask: keep this one under a new name", null, { ...ctx, name: "BANK" });
+  assert.equal(r.keep, false);
+  assert.notEqual(r.words, at(lockedLogin, null, { ...ctx, name: "BANK" }).words);
   // One the hub keeps for itself blocks the name for this part.
   assert.equal(at("`signin:x` is a secret the hub keeps for itself: it is never handed to an ask").block, true);
   assert.equal(at("connection lost").words, "Not sent: no connection to the hub. Try again.");

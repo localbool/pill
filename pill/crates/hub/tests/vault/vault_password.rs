@@ -2397,10 +2397,52 @@ async fn an_answer_never_writes_over_a_locked_login() {
     h.enable().await;
     assert!(h.hub.keys.test_secret("BANK").is_none(), "the premise: locked");
     let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
-    let refused = h.refused("ask.answer", written_over(&ask, &form_login("me", "never-0123"))).await;
-    assert!(refused.contains("locked by the Vault password") && refused.contains("could not be read"), "{refused}");
+    let refused = h.send("ask.answer", written_over(&ask, &form_login("me", "never-0123"))).await.expect_err("never written over unseen");
+    // The app tells it by these words (`client/app/src/asks/refusal.ts`),
+    // apart from a secret that could not be read.
+    let said = why(&refused);
+    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && said.contains("locked by the Vault password") && !said.contains("could not be read"), "{refused:?}");
     assert_eq!(h.client().ask_row(&ask)["state"], "open");
     h.send("ask.answer", json!({ "ask": ask, "part": "k", "value": { "kind": "given", "saved": "BANK" }, "through": "web" })).await.expect("picked by its name");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "BANK"), ["me", "first-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
+/// Only a login over a login is refused while locked: one answered over a
+/// locked key, which has no notes or TOTP key to lose, is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_writes_a_login_over_a_locked_key() {
+    let h = start_hub("vp-ask-locked-key").await;
+    let (_, thread) = h.project_and_thread();
+    h.send("secret.save", json!({ "name": "OPS", "kind": "api_key", "value": API_KEY })).await.expect("kept");
+    h.enable().await;
+    assert!(h.hub.keys.test_secret("OPS").is_none(), "the premise: locked");
+    let ask = raise(&mut h.thread(&thread), secret_part("OPS", "password")).unwrap();
+    h.send("ask.answer", written_over(&ask, &form_login("me", "ops-0123"))).await.expect("written over");
+    assert!(h.hub.keys.test_secret("OPS").is_none(), "locked still");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "OPS"), ["me", "ops-0123", "", ""]);
+    h.hub.stop().await;
+}
+
+/// A locked secret whose kind cannot be read may be a login: refused as
+/// failed, to be tried again, never written over as another kind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_never_writes_over_a_locked_secret_whose_kind_cannot_be_read() {
+    let h = start_hub("vp-ask-locked-unread").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = bank_kept(&h).await;
+    h.enable().await;
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let noted: String = db.query_row("SELECT meta_json FROM secret_meta WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = x'00' WHERE name = 'BANK'", []).unwrap(), 1);
+    let refused = h.send("ask.answer", written_over(&ask, &form_login("me", "never-0123"))).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("could not be kept") && error.contains("keys.db")), "{refused:?}");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]).unwrap(), 1);
     h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
     assert_eq!(login_kept(&h, "BANK"), ["me", "first-0123", totp.as_str(), "PIN hint: the old house"]);
     h.hub.stop().await;

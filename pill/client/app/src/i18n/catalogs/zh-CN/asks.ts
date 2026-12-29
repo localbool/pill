@@ -932,6 +932,7 @@ export const asks: Translated<typeof en> = {
   "no.nameHub": "{name}由中枢自用，请求无法保存或使用它。{who}需要换一个名称。",
   "no.nameOther": "{name}仅供此请求无法访问的工作使用。请选择其他机密，或粘贴新的。",
   "no.nameWork": "{name}供其他工作使用，此请求无法保存它。{who}需要换一个名称。",
+  "no.nameLocked": "{name}已被保险库密码锁定，请求无法替换它。请先在设置的保险库中更改，再回到这里选择它。",
   "no.nameUnread": "中枢无法读取以{name}保存的机密，因此保持原样。{who}需要换一个名称。",
   "secret.tooBig": "超出单个机密的上限（64 KB）。请检查粘贴的内容。",
   "no.chatApp": "不会在聊天应用中索取机密。{who}需要在 Pill 会话中提出。",
