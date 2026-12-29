@@ -2021,6 +2021,35 @@ impl Runner {
         self.read_for_orphan_handoffs(node, conn, held, 0);
     }
 
+    /// `node` said for the first time in this run of the hub how far it
+    /// wrote `thread` ([`Runner::node_seq`]). A hub just started hears that
+    /// only after the `NodeUp` its threads are swept from, and until then
+    /// takes each as whole ([`Runner::holds_all`]): one passed over, or found
+    /// with none open, may have a handoff's entry on its way, or come since.
+    /// Where it wrote past what was swept, the thread is looked at again, by
+    /// the sweep under way (as often as if that began now) or one of its own.
+    pub(super) fn first_word_of(&mut self, node: &NodeId, thread: &ThreadId) {
+        let Some(view) = self.transcripts.view(thread).filter(|view| view.held_by(node)) else { return };
+        // Swept through all of it: nothing to look for, now or on its way.
+        if HandoffLook::of(thread, &view).is_none() && self.holds_all(thread, &view) {
+            return;
+        }
+        // One not idle is its turn's end to sweep.
+        if !sweeps_as_idle(&view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)) {
+            return;
+        }
+        let Some(conn) = self.outbox.connection(node) else { return };
+        match self.chunked.orphan_sweeps.get_mut(node).filter(|sweep| sweep.conn == conn) {
+            // Judged by this word as its read is taken.
+            Some(sweep) if sweep.reading.contains(thread) => {}
+            Some(sweep) => {
+                sweep.moved.push(thread.clone());
+                sweep.late = true;
+            }
+            None => self.read_for_orphan_handoffs(node, conn, vec![(thread.clone(), view)], 0),
+        }
+    }
+
     /// Reads those of `held` that are idle and written to since they were
     /// last swept, off the loop, for a sweep of `node` on `conn`: its first
     /// read (`again` 0), or its `again`th more of those that moved while
@@ -2055,6 +2084,7 @@ impl Runner {
         // What was used last is what someone is likeliest to look at.
         idle.sort_by_key(|(last_at, _)| std::cmp::Reverse(*last_at));
         let looks: Vec<HandoffLook> = idle.into_iter().map(|(_, look)| look).collect();
+        let reading = looks.iter().map(|look| look.thread.clone()).collect();
         let generation = self.next_generation();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (transcripts, tx, reader, stopped, on) = (self.transcripts.clone(), self.tx.clone(), self.chunked.orphan_reader.clone(), stop.clone(), node.clone());
@@ -2088,7 +2118,7 @@ impl Runner {
                 }
             }
         });
-        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, moved: behind, again, stop, task: task.abort_handle() });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, reading, moved: behind, late: false, again, stop, task: task.abort_handle() });
     }
 
     /// Where what a sweep finds left running in a thread is said: the
@@ -2112,6 +2142,8 @@ impl Runner {
     /// whatever was found: the handoff itself may be still to come. At most
     /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
     /// nothing: it is left to its turn's end, or its node's next connection.
+    /// Counted anew where its node first spoke of a thread meanwhile
+    /// ([`Runner::first_word_of`]), which it does once of each in a run.
     pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
         if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
             return;
@@ -2122,6 +2154,9 @@ impl Runner {
         }
         let mut moved = Vec::new();
         for HandoffLooked { thread, through, open } in looked {
+            if let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) {
+                sweep.reading.remove(&thread);
+            }
             let Some(view) = self.transcripts.view(&thread).filter(|view| view.held_by(node)) else { continue };
             if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
                 continue;
@@ -2133,6 +2168,11 @@ impl Runner {
             let Some((on, link)) = self.orphans_said_on(&view) else { continue };
             if open.is_empty() {
                 self.transcripts.set(&thread, Meta::HandoffSwept(through));
+                // Its node has yet to say how far it wrote: not done with in
+                // this run before that word ([`Runner::first_word_of`]).
+                if !self.node_seq.contains_key(&thread) {
+                    continue;
+                }
             }
             self.put_back_orphaned(&thread, &open);
             self.settle_orphan_handoffs(&thread, &on, link, false, open);
@@ -2142,7 +2182,8 @@ impl Runner {
         if !last {
             return;
         }
-        let (moved, again) = (std::mem::take(&mut sweep.moved), sweep.again + 1);
+        // Those its node first spoke of meanwhile are given their full time.
+        let (moved, again) = (std::mem::take(&mut sweep.moved), if sweep.late { 1 } else { sweep.again + 1 });
         self.chunked.orphan_sweeps.remove(node);
         if again <= ORPHAN_AGAIN_MOST {
             let held = moved.into_iter().filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view))).collect();
@@ -5067,9 +5108,14 @@ const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
 pub(crate) struct OrphanSweep {
     pub generation: u64,
     pub conn: u64,
+    /// The threads whose read has not been taken yet.
+    pub reading: std::collections::HashSet<ThreadId>,
     /// The threads it read that were written to since, or are still to be,
     /// and those it had nothing of to read yet: read again after.
     pub moved: Vec<ThreadId>,
+    /// Whether its node first spoke of any of those while it was under way
+    /// ([`Runner::first_word_of`]).
+    pub late: bool,
     /// How many times such threads were read again before this read.
     pub again: u32,
     stop: Arc<std::sync::atomic::AtomicBool>,

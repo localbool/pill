@@ -3953,6 +3953,9 @@ impl Runner {
             eprintln!("pill-hub: warning: thread {thread}'s node never sent all it said it wrote; its turn starts from what came");
             return false;
         }
+        if behind == 1 {
+            eprintln!("pill-hub: thread {thread}'s turn waits for what its node wrote and has still to send, which may say its last handoff got somewhere");
+        }
         let wait = signin_wait(behind, PIECES_WAIT_LEAST, PIECES_WAIT_MOST);
         let held = LeaseHold { hold: HoldFor::Pieces, behind, ..held_while_asked(before, message, now, now + wait.as_millis() as Millis) };
         self.signin_held.insert(thread.clone(), held);

@@ -905,7 +905,9 @@ pub(crate) struct Runner {
     /// failed its last turn.
     pub handoff_refused: std::collections::HashSet<ThreadId>,
     /// Threads whose transcript was swept for handoff entries left running
-    /// by an earlier run of the hub ([`Runner::handoff_turn_ended`]).
+    /// by an earlier run of the hub ([`Runner::handoff_turn_ended`]). Not
+    /// one a node's sweep found with none open before that node said how far
+    /// it wrote it ([`Runner::first_word_of`]).
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// Compaction turns handed and not yet ended, by thread
     /// ([`compaction`]): the thread's message waits behind each.
@@ -2212,12 +2214,16 @@ impl Runner {
                 Msg::State { node, frame } => {
                     let known = self.transcripts.view(&frame.thread);
                     let holder = known.as_ref().is_some_and(|view| view.held_by(&node));
+                    let first_word = holder && !self.node_seq.contains_key(&frame.thread);
                     if holder {
                         let seq = self.node_seq.entry(frame.thread.clone()).or_default();
                         *seq = (*seq).max(frame.last_seq);
                     }
                     if holder && known.as_ref().is_some_and(|view| view.live != Some(frame.state)) {
                         self.transcripts.set(&frame.thread, Meta::Live(frame.state));
+                    }
+                    if first_word {
+                        self.first_word_of(&node, &frame.thread);
                     }
                     // A turn its node runs, or work its harness holds in the
                     // background (subagents, commands that wake it), asks
