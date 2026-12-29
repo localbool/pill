@@ -8607,7 +8607,9 @@ impl Tools {
                 while kept.order.len() > KEEP {
                     if let Some(oldest) = kept.order.pop_front() {
                         // Never sent again: what it was to let go stays to
-                        // be told, and what it took goes back to the runner.
+                        // be told, and what it took goes back: a peer's
+                        // answer to the runner, a consult's outcome to the
+                        // consult.
                         self.ops.answer_dropped(&oldest.0, &oldest.1);
                         kept.answers.remove(&oldest);
                     }

@@ -1704,6 +1704,45 @@ async fn an_outcome_refused_to_one_wait_goes_to_another_still_waiting() {
     w.node.none_delivered(&thread, &first, Duration::from_secs(2)).await;
 }
 
+/// 11. An `op_cancel` that lost to the consult's own outcome answers with
+/// it, held until its node has that answer. The `op_wait` that answered
+/// with it first is refused, and the thread is told nothing while the
+/// cancel's answer holds it. That refused too, the consult says it, once;
+/// had, it is never said again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_cancel_that_lost_to_the_outcome_is_told_again_only_where_its_answer_was_refused() {
+    for had in [false, true] {
+        let mut w = World::open(&format!("consult-op-cancel-lost-{had}"), DETACHING).await;
+        w.run("Plan the locking").await;
+        let thread = w.thread.clone();
+        let (id, job) = w.running("Which lock first?").await;
+        let wait = w.tool("op_wait", json!({ "id": id, "wait_ms": 60000 })).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        w.node.answer(&job, Some("Outer first."), None).await;
+        let waited = w.node.result_unsaid(&wait, QUICK).await;
+
+        let cancel = w.tool("op_cancel", json!({ "id": id })).await;
+        let lost = w.node.result_unsaid(&cancel, QUICK).await;
+        let said: Value = serde_json::from_str(&lost.content).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_settled"].as_bool()), (Some("done"), Some("Outer first."), Some(true)), "had {had}: {said}");
+
+        w.node.refuses(&waited).await;
+        w.node.none_delivered(&thread, &id, Duration::from_secs(1)).await;
+        if had {
+            w.node.stand().applied(&lost.id).await;
+        } else {
+            w.node.refuses(&lost).await;
+            let steer = w.node.steer_of(&thread, "Outer first.").await;
+            assert!(steer.message.text.contains(&id), "{}", steer.message.text);
+            w.node.stand().applied(&steer.id).await;
+            w.node.refuses(&lost).await;
+        }
+        w.node.none_delivered(&thread, &id, Duration::from_secs(1)).await;
+        w.end().await;
+        w.node.none_delivered(&thread, &id, Duration::from_secs(2)).await;
+    }
+}
+
 /// 11. `op_wait` on several: `any` is back as the first settles, `all`
 /// once every one has or its wait runs out, each still running said as it
 /// stands.

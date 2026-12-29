@@ -1104,7 +1104,14 @@ impl Waiter {
     pub fn take(&self) -> Option<(Value, bool)> {
         let mut state = self.op.state();
         let outcome = state.outcome.clone()?;
+        let held = matches!(state.delivery, Delivery::Held { .. });
         let first = state.had();
+        drop(state);
+        // An answer held it: the settled consult waiting on that hold looks
+        // again now, not only once this waiter lets go.
+        if held {
+            self.op.idle.notify_one();
+        }
         Some((outcome, !first))
     }
 
@@ -3898,6 +3905,24 @@ mod tests {
         assert_eq!(waiter.take().map(|(_, already)| already), Some(true));
         drop((held, waiter));
         assert!(!certain.delivers_itself().await, "had by the call");
+    }
+
+    /// An outcome an answer holds, taken for certain by a waiter that stays
+    /// attached: the consult waiting to say it is told by the take itself,
+    /// with neither the waiter nor the answer let go yet.
+    #[tokio::test]
+    async fn an_outcome_taken_while_it_is_held_tells_the_consult_at_once() {
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let op = op("cst_1", &a, false);
+        op.publish(json!({ "status": "done" }));
+        let waiter = op.attach();
+        let held = waiter.take_held().expect("settled");
+        let mut delivering = Box::pin(op.delivers_itself());
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut delivering).await.is_err(), "held: it waits");
+        assert_eq!(waiter.take().map(|(_, already)| already), Some(true));
+        let says = tokio::time::timeout(Duration::from_secs(5), delivering).await.expect("told by the take");
+        assert!(!says, "had by the waiter: never said into the thread too");
+        drop((held, waiter));
     }
 
     /// A wait still attached as an outcome held is given back is woken for
