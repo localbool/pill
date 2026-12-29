@@ -360,6 +360,10 @@ impl AgentAccountsConfig {
     fn usage_cache_file(&self) -> PathBuf {
         self.root_dir().join("usage-cache.json")
     }
+
+    fn skipped_claude_file(&self) -> PathBuf {
+        self.root_dir().join("skipped-claude-login.json")
+    }
 }
 
 /// Where Claude Code keeps its login. Looked up once for what reads or
@@ -1071,6 +1075,27 @@ struct CachedClaudeCredentials {
     at: Instant,
 }
 
+/// A live Claude login that wasn't saved, as it is another slot's than the one
+/// its identity names ([`AgentAccounts::snapshot_detected`]). Kept, on disk
+/// too, for once that slot is gone or has a newer login: nothing else then
+/// tells whose this one is. Never the token itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SkippedClaudeLogin {
+    /// The slot it isn't to be saved in.
+    slot: String,
+    refresh_sha256: String,
+}
+
+impl SkippedClaudeLogin {
+    fn new(slot: &str, refresh_token: &str) -> Self {
+        Self {
+            slot: slot.to_owned(),
+            refresh_sha256: crate::repos::hex(&Sha256::digest(refresh_token.as_bytes())),
+        }
+    }
+}
+
 struct Inner {
     config: AgentAccountsConfig,
     http: reqwest::Client,
@@ -1090,6 +1115,8 @@ struct Inner {
     /// (commonly single-use) refresh token would revoke the family.
     inflight_refreshes: Mutex<std::collections::HashSet<String>>,
     claude_credentials: Mutex<Option<CachedClaudeCredentials>>,
+    /// Mirrored to disk.
+    skipped_claude: Mutex<Option<SkippedClaudeLogin>>,
     /// Callback ports of logins run for another device (see module docs).
     callback_routes: zeron_preview::login::CallbackRoutes,
     /// Who an opaque live token belongs to (Pi's Claude login, a Copilot
@@ -1189,6 +1216,9 @@ impl AgentAccounts {
             .and_then(|raw| serde_json::from_str::<UsageCacheFile>(&raw).ok())
             .map(|file| file.entries)
             .unwrap_or_default();
+        let skipped_claude = std::fs::read_to_string(config.skipped_claude_file())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok());
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -1200,6 +1230,7 @@ impl AgentAccounts {
                 inflight_probes: Mutex::new(std::collections::HashSet::new()),
                 inflight_refreshes: Mutex::new(std::collections::HashSet::new()),
                 claude_credentials: Mutex::new(None),
+                skipped_claude: Mutex::new(skipped_claude),
                 callback_routes,
                 identities: Mutex::new(HashMap::new()),
                 cli_overrides: Mutex::new(HashMap::new()),
@@ -1296,8 +1327,9 @@ impl AgentAccounts {
         // agents, one per model provider for OpenCode / Pi.
         let mut active_keys: HashMap<HarnessId, std::collections::HashSet<String>> = HashMap::new();
         // Live logins listed where they have no slot: credentials unreadable
-        // (Keychain denied) or another account's, or identity unresolvable (an
-        // opaque token whose profile call failed). Active, never switchable.
+        // (Keychain denied), a Claude login that is another saved slot's (or
+        // was), or identity unresolvable (an opaque token whose profile call
+        // failed). Active, never switchable.
         let mut unreadable: Vec<(HarnessId, Detected)> = Vec::new();
         let mut live = |harness: HarnessId, detected: &Detected| {
             active_keys
@@ -1496,8 +1528,9 @@ impl AgentAccounts {
                     provider: provider_group(harness, slot.store_key.as_deref()),
                 });
             }
-            // A live login whose credentials we couldn't read has no slot — still
-            // show it (active, but not re-activatable until the Keychain relents).
+            // A live login whose credentials we couldn't read, or whose are
+            // another saved Claude slot's, may have no slot — still show it
+            // (active, but not re-activatable until it has one).
             for (_, u) in unreadable.iter().filter(|(h, _)| *h == harness) {
                 if slots.iter().any(|s| s.account_key == u.account_key) {
                     continue;
@@ -3148,7 +3181,11 @@ impl AgentAccounts {
             store_key: None,
         };
         let _ops = self.inner.ops.lock().await;
+        let replaced = self.read_slot(HarnessId::ClaudeCode, &slot.id);
         self.write_slot(&slot)?;
+        if let Some(replaced) = &replaced {
+            self.skip_replaced_claude_login(replaced);
+        }
         self.adopt_if_live(&slot).await
     }
 
@@ -3475,6 +3512,10 @@ impl AgentAccounts {
             .unwrap_or_else(|| self.inner.config.claude_store());
         let cfg = read_json(&store.config_file);
         let Some(oauth) = cfg.as_ref().and_then(|c| c.get("oauthAccount")).cloned() else {
+            // One that is there but can't be read may name an account still.
+            if cfg.is_some() || !store.config_file.exists() {
+                self.forget_skipped_claude_login(&store);
+            }
             return (None, None);
         };
         let Some(email) = str_field(&oauth, "emailAddress") else {
@@ -3493,6 +3534,9 @@ impl AgentAccounts {
         // Credentials without a login are none to save either.
         let is_live = matches!(warning, None | Some(KeychainWarning::OtherUser));
         let credentials = credentials.filter(|live| is_live && has_claude_login(live));
+        if is_live && credentials.is_none() {
+            self.forget_skipped_claude_login(&store);
+        }
         let user_id = cfg.as_ref().and_then(|c| c.get("userID")).cloned();
         let mut claude_config = serde_json::json!({ "oauthAccount": oauth });
         if let (Some(uid), Some(map)) = (user_id, claude_config.as_object_mut())
@@ -3597,16 +3641,34 @@ impl AgentAccounts {
         // Another account's login under this one's name: the credentials file's
         // from before a switch, once the Keychain's item is gone, or one that a
         // switch which was undone couldn't take away again. A refresh token is
-        // one login's alone, so its own slot says whose it is.
-        if harness == HarnessId::ClaudeCode
-            && let Some(refresh) = claude_refresh_token(credentials)
-            && let Some(other) = self.read_slots(harness).into_iter().find(|other| {
+        // one login's alone, so its own slot says whose it is, and that is
+        // remembered until another login is live: the slot may be removed, or
+        // signed in to again, while this one stays.
+        if harness == HarnessId::ClaudeCode {
+            let refresh = claude_refresh_token(credentials);
+            let live = refresh
+                .as_deref()
+                .map(|refresh| SkippedClaudeLogin::new(&id, refresh));
+            if live.is_some() && *lock(&self.inner.skipped_claude) == live {
+                tracing::warn!(slot = %id, "live Claude login was another slot's; not saved");
+                return Ok(());
+            }
+            let other = self.read_slots(harness).into_iter().find(|other| {
                 other.id != id
-                    && claude_refresh_token(&other.credentials).as_ref() == Some(&refresh)
-            })
-        {
-            tracing::warn!(slot = %id, other = %other.id, "live Claude login is another slot's; not saved");
-            return Ok(());
+                    && refresh.is_some()
+                    && claude_refresh_token(&other.credentials) == refresh
+            });
+            // One account may have two slots, by its email address and by its
+            // id. Its login is its own once the other slot is gone.
+            let same_account = other.as_ref().is_some_and(|other| {
+                other.account_key == d.profile.email || other.profile.email == d.account_key
+            });
+            let skipped = live.filter(|_| other.is_some() && !same_account);
+            self.set_skipped_claude_login(skipped);
+            if let Some(other) = other {
+                tracing::warn!(slot = %id, other = %other.id, "live Claude login is another slot's; not saved");
+                return Ok(());
+            }
         }
         if harness == HarnessId::ClaudeCode
             && let Some(existing) = self.read_slot(harness, &id)
@@ -3639,6 +3701,67 @@ impl AgentAccounts {
             created_at: None,
             store_key: d.store_key.clone(),
         })
+    }
+
+    /// Remember `skipped` in place of what was, here and on disk.
+    fn set_skipped_claude_login(&self, skipped: Option<SkippedClaudeLogin>) {
+        let mut remembered = lock(&self.inner.skipped_claude);
+        if *remembered == skipped {
+            return;
+        }
+        let file = self.inner.config.skipped_claude_file();
+        let kept = match &skipped {
+            Some(skipped) => serde_json::to_vec_pretty(skipped)
+                .map_err(|e| EngineError::Other(e.to_string()))
+                .and_then(|json| {
+                    self.inner.config.private_root()?;
+                    write_file_atomic(&file, &json, true)
+                }),
+            None => remove_if_exists(&file),
+        };
+        if let Err(err) = kept {
+            tracing::warn!(error = %err, "skipped Claude login not kept on disk");
+        }
+        *remembered = skipped;
+    }
+
+    /// No Claude login is live in `store`: forget the one that was skipped,
+    /// unless the credentials file still has it, or can't be read. It would be
+    /// live again as soon as an account is named.
+    fn forget_skipped_claude_login(&self, store: &ClaudeStore) {
+        let Some(skipped) = lock(&self.inner.skipped_claude).clone() else {
+            return;
+        };
+        let file = store.creds_file();
+        let left = match read_json(&file) {
+            Some(credentials) => claude_refresh_token(&credentials)
+                .is_some_and(|refresh| SkippedClaudeLogin::new(&skipped.slot, &refresh) == skipped),
+            None => file.exists(),
+        };
+        if !left {
+            self.set_skipped_claude_login(None);
+        }
+    }
+
+    /// A new sign-in took the place of `replaced`'s login, which may be live
+    /// under another account's name, with no list since to tell. Whether it is
+    /// isn't asked, as the Keychain might ask the user in turn: it is skipped
+    /// there if so, and forgotten by the next list if not. One remembered for
+    /// that account before is kept instead, as it may have been seen live.
+    fn skip_replaced_claude_login(&self, replaced: &Slot) {
+        let Some(live) = self.inner.config.claude_store().account_key() else {
+            return;
+        };
+        let live = slot_id_for(HarnessId::ClaudeCode, &live);
+        let known = lock(&self.inner.skipped_claude)
+            .as_ref()
+            .is_some_and(|skipped| skipped.slot == live);
+        if live != replaced.id
+            && !known
+            && let Some(refresh) = claude_refresh_token(&replaced.credentials)
+        {
+            self.set_skipped_claude_login(Some(SkippedClaudeLogin::new(&live, &refresh)));
+        }
     }
 
     /// One saved slot by id (`None` when missing or unparseable).
@@ -4262,14 +4385,9 @@ impl AgentAccounts {
         if live.is_none() && warning.is_some() {
             return false;
         }
-        let refresh = |creds: &serde_json::Value| {
-            creds
-                .get("claudeAiOauth")
-                .and_then(|oauth| str_field(oauth, "refreshToken"))
-        };
         live.as_ref()
-            .and_then(refresh)
-            .is_none_or(|live| Some(live) != refresh(&slot.credentials))
+            .and_then(claude_refresh_token)
+            .is_none_or(|live| Some(live) != claude_refresh_token(&slot.credentials))
     }
 
     /// Refresh a saved Claude slot's expired access token so its usage stays
@@ -7327,6 +7445,60 @@ mod tests {
         assert_eq!(held(&slot), Some(slot.credentials));
     }
 
+    /// A login that was skipped stays so while the Keychain gives none, and
+    /// once the slot it is of is gone, until the account has its own.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_skipped_login_is_not_forgotten_while_the_keychain_shows_none() {
+        let fake = FakeKeychain::new().await;
+        let (_, other) = fake.live_beside_saved();
+        fake.set_unusable("other");
+        fake.write_file(&other.credentials);
+        let own = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+        let skipped = Some(SkippedClaudeLogin::new(&own, "rt-b"));
+        let remembered = || lock(&fake.accounts.inner.skipped_claude).clone();
+        let saved = || fake.accounts.read_slot(HarnessId::ClaudeCode, &own);
+        let relist = async || {
+            *lock(&fake.accounts.inner.claude_credentials) = None;
+            fake.accounts.list(false).await.unwrap()
+        };
+        relist().await;
+        assert_eq!(remembered(), skipped);
+        fake.unset("other");
+
+        for state in ["silent", "denied", "cut off"] {
+            match state {
+                "cut off" => fake.set_unusable(state),
+                _ => fake.set("item", keychain_login("rt-a")),
+            }
+            if state != "cut off" {
+                fake.set(state, "");
+            }
+            // Without the file's login, which would keep it by itself.
+            fake.write_file(&serde_json::json!({}));
+            let listed = relist().await;
+            assert_eq!(listed.warnings.len(), 1, "{state}");
+            assert_eq!(remembered(), skipped, "{state}");
+            fake.unset("item");
+            if state != "cut off" {
+                fake.unset(state);
+            }
+        }
+
+        fake.write_file(&other.credentials);
+        *lock(&fake.accounts.inner.claude_credentials) = None;
+        let removed = fake.accounts.forget(HarnessId::ClaudeCode, &other.id).await;
+        let removed = removed.unwrap();
+        let row = removed.accounts.iter().find(|row| row.id == own).unwrap();
+        assert!(row.active && !row.switchable && row.saved_at.is_none());
+        assert!(saved().is_none());
+
+        fake.set("item", keychain_login("rt-a"));
+        relist().await;
+        assert_eq!(saved().unwrap().credentials, keychain_login("rt-a"));
+        assert_eq!(remembered(), None);
+    }
+
     /// The file goes though the Keychain won't delete its item, which is said.
     #[cfg(target_os = "macos")]
     #[tokio::test]
@@ -8443,6 +8615,214 @@ mod login_tests {
             assert_eq!(row(&own), Some((true, saved)));
             assert_eq!(row(&other), Some((false, true)));
         }
+    }
+
+    /// `acct-b` live by the identity file, with the login of `acct-a`'s slot in
+    /// the credentials file, and a slot of its own if `saved`: the two slots,
+    /// that of `acct-a` first.
+    fn write_mixed_claude(root: &Path, saved: bool) -> [Slot; 2] {
+        let accounts = AgentAccounts::new(config(root));
+        write_live_claude(root, "acct-b", "b@example.com", "live");
+        let other = claude_slot("acct-a", "a@example.com", "rt-a", now_ms() + 7_200_000);
+        let own = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&other).unwrap();
+        if saved {
+            accounts.write_slot(&own).unwrap();
+        }
+        let live = other.credentials.to_string();
+        write(&config(root).claude_creds_file(), &live);
+        [other, own]
+    }
+
+    fn saved_claude(accounts: &AgentAccounts, slot: &Slot) -> Option<serde_json::Value> {
+        let slot = accounts.read_slot(HarnessId::ClaudeCode, &slot.id);
+        slot.map(|slot| slot.credentials)
+    }
+
+    /// A login that was another slot's isn't saved for the account the identity
+    /// names once that slot is removed, nor by an engine started since. What is
+    /// kept to know it by is for its user alone, and isn't the token.
+    #[tokio::test]
+    async fn a_login_of_a_removed_claude_slot_is_not_saved() {
+        for saved in [true, false] {
+            for restarted in [true, false] {
+                let case = format!("saved: {saved}, restarted: {restarted}");
+                let tmp = tempfile::tempdir().unwrap();
+                let [other, own] = write_mixed_claude(tmp.path(), saved);
+                let mut accounts = AgentAccounts::new(config(tmp.path()));
+                let removed = accounts.forget(HarnessId::ClaudeCode, &other.id).await;
+                let mut listed = removed.expect(&case);
+                if restarted {
+                    accounts = AgentAccounts::new(config(tmp.path()));
+                    listed = accounts.list(false).await.unwrap();
+                }
+
+                let kept = saved.then(|| own.credentials.clone());
+                assert_eq!(saved_claude(&accounts, &own), kept, "{case}");
+                assert_eq!(saved_claude(&accounts, &other), None, "{case}");
+                let rows: Vec<_> = listed
+                    .accounts
+                    .iter()
+                    .filter(|row| row.harness == HarnessId::ClaudeCode)
+                    .collect();
+                assert_eq!(rows.len(), 1, "{case}");
+                assert_eq!(rows[0].id, own.id, "{case}");
+                assert!(rows[0].active, "{case}");
+                assert_eq!(rows[0].switchable, saved, "{case}");
+                assert_eq!(rows[0].saved_at.is_some(), saved, "{case}");
+
+                let file = config(tmp.path()).skipped_claude_file();
+                let raw = std::fs::read_to_string(&file).unwrap();
+                assert!(!raw.contains("rt-a"), "{raw}");
+                let skipped = Some(SkippedClaudeLogin::new(&own.id, "rt-a"));
+                assert_eq!(serde_json::from_str(&raw).ok(), skipped, "{case}");
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+                    assert_eq!(mode & 0o777, 0o600);
+                }
+            }
+        }
+    }
+
+    /// Nor once the other slot is signed in to again, though nothing was listed
+    /// since its login became the live one, or it is done twice.
+    #[tokio::test]
+    async fn a_login_of_before_a_claude_slot_was_signed_in_to_again_is_not_saved() {
+        for listed in [true, false] {
+            for saved in [true, false] {
+                let case = format!("listed: {listed}, saved: {saved}");
+                let tmp = tempfile::tempdir().unwrap();
+                let [_, own] = write_mixed_claude(tmp.path(), saved);
+                let (token_url, _server) = token_server().await;
+                let accounts = loopback_accounts(tmp.path(), token_url);
+                let other = claude_slot("acct-new", "new@example.com", "rt-a", i64::MAX);
+                accounts.write_slot(&other).unwrap();
+                let a = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+                let a = accounts
+                    .slots_dir(HarnessId::ClaudeCode)
+                    .unwrap()
+                    .join(format!("{a}.json"));
+                std::fs::remove_file(a).unwrap();
+                if listed {
+                    accounts.list(false).await.unwrap();
+                }
+
+                let kept = saved.then(|| own.credentials.clone());
+                for _ in 0..2 {
+                    sign_in_new_account(&accounts).await;
+                }
+                for _ in 0..2 {
+                    accounts.list(false).await.unwrap();
+                    assert_eq!(saved_claude(&accounts, &own), kept, "{case}");
+                }
+                let again = saved_claude(&accounts, &other).unwrap();
+                assert_eq!(again["claudeAiOauth"]["refreshToken"], "refresh", "{case}");
+            }
+        }
+    }
+
+    /// A login that a new sign-in replaced says nothing of another account's
+    /// that is live with its own.
+    #[tokio::test]
+    async fn a_claude_sign_in_does_not_keep_the_live_login_from_being_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (token_url, _server) = token_server().await;
+        let accounts = loopback_accounts(tmp.path(), token_url);
+        write_live_claude(tmp.path(), "acct-b", "b@example.com", "live");
+        let other = claude_slot("acct-new", "new@example.com", "rt-a", 0);
+        accounts.write_slot(&other).unwrap();
+        sign_in_new_account(&accounts).await;
+        assert!(lock(&accounts.inner.skipped_claude).is_some());
+
+        accounts.list(false).await.unwrap();
+        let own = claude_slot("acct-b", "b@example.com", "", 0);
+        let own = saved_claude(&accounts, &own).unwrap();
+        assert_eq!(own["claudeAiOauth"]["refreshToken"], "rt-live");
+        assert_eq!(*lock(&accounts.inner.skipped_claude), None);
+    }
+
+    /// What was skipped is forgotten once the account has a login of its own,
+    /// which is saved, or is signed out; and not by another agent's login, or
+    /// while the credentials file still has it or can't be read.
+    #[tokio::test]
+    async fn a_skipped_claude_login_is_forgotten_with_another_one_live() {
+        for signed_out in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = config(tmp.path());
+            let [other, own] = write_mixed_claude(tmp.path(), true);
+            let accounts = AgentAccounts::new(config.clone());
+            let skipped = Some(SkippedClaudeLogin::new(&own.id, "rt-a"));
+            let remembered = || lock(&accounts.inner.skipped_claude).clone();
+            let relist = async || {
+                *lock(&accounts.inner.claude_credentials) = None;
+                accounts.list(false).await.unwrap();
+            };
+            relist().await;
+            assert_eq!(remembered(), skipped);
+
+            let cursor = serde_json::json!({ "apiKey": "key" });
+            let cursor = Detected::known("c".into(), own.profile.clone(), cursor);
+            accounts
+                .snapshot_detected(HarnessId::Cursor, &cursor)
+                .unwrap();
+            assert_eq!(remembered(), skipped);
+
+            let identity = std::fs::read_to_string(&config.claude_config_file).unwrap();
+            for (named, live) in [
+                ("{", "{}".into()),
+                ("{}", other.credentials.to_string()),
+                (identity.as_str(), "{".into()),
+            ] {
+                write(&config.claude_config_file, named);
+                write(&config.claude_creds_file(), &live);
+                relist().await;
+                assert_eq!(remembered(), skipped, "{named}, {live}");
+            }
+            write(&config.claude_creds_file(), &other.credentials.to_string());
+            accounts
+                .forget(HarnessId::ClaudeCode, &other.id)
+                .await
+                .unwrap();
+            assert_eq!(saved_claude(&accounts, &own), Some(own.credentials.clone()));
+
+            if signed_out {
+                accounts
+                    .forget(HarnessId::ClaudeCode, &own.id)
+                    .await
+                    .unwrap();
+                assert_eq!(saved_claude(&accounts, &own), None);
+            } else {
+                let new = claude_slot("acct-b", "b@example.com", "rt-new", i64::MAX);
+                write(&config.claude_creds_file(), &new.credentials.to_string());
+                relist().await;
+                assert_eq!(saved_claude(&accounts, &own), Some(new.credentials));
+            }
+            assert_eq!(remembered(), None);
+            assert!(!config.skipped_claude_file().exists());
+        }
+    }
+
+    /// An account with a slot by its email address and one by its id has one
+    /// login, which is saved by its id once the other slot is removed.
+    #[tokio::test]
+    async fn a_login_of_the_same_claude_account_is_saved_once_its_other_slot_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(config(tmp.path()));
+        write_live_claude(tmp.path(), "acct-b", "b@example.com", "live");
+        let by_email = claude_slot("b@example.com", "b@example.com", "rt-live", 1);
+        let by_id = claude_slot("acct-b", "b@example.com", "", 0);
+        accounts.write_slot(&by_email).unwrap();
+        accounts.list(false).await.unwrap();
+        assert_eq!(saved_claude(&accounts, &by_id), None);
+
+        accounts
+            .forget(HarnessId::ClaudeCode, &by_email.id)
+            .await
+            .unwrap();
+        let saved = saved_claude(&accounts, &by_id).unwrap();
+        assert_eq!(saved["claudeAiOauth"]["refreshToken"], "rt-live");
     }
 
     /// Its own slot's login is saved again, with what else is new in it, and so
