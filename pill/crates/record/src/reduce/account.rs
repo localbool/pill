@@ -190,8 +190,11 @@ pub(crate) fn model_accounts_changed(ctx: &mut Ctx, model: &Model, served_by: &[
         // One more than a provider may serve is never turned on: its next
         // listing would be refused.
         let full = row.api.is_some() && !row.catalog.models.get(name).is_some_and(|entry| entry.enabled) && row.catalog.enabled().len() >= pill_proto::api::API_MODELS_MOST;
+        // Nor one more named by hand than there may be, one kept only for
+        // its refusal made the member's among them.
+        let custom_full = row.catalog.custom_count() >= pill_proto::catalog::CATALOG_MOST;
         match row.catalog.models.get_mut(name) {
-            Some(_) if given && full => continue,
+            Some(entry) if given && (full || (entry.source == ModelSource::Custom && entry.learned_hidden && custom_full)) => continue,
             Some(entry) if given => {
                 entry.enabled = true;
                 entry.refused = None;
@@ -206,7 +209,7 @@ pub(crate) fn model_accounts_changed(ctx: &mut Ctx, model: &Model, served_by: &[
             }
             Some(entry) => entry.enabled = false,
             None if given => {
-                if full || row.catalog.custom_count() >= pill_proto::catalog::CATALOG_MOST || no_hand_added(before, [name]).is_err() {
+                if full || custom_full || no_hand_added(before, [name]).is_err() {
                     continue;
                 }
                 let by_hand: BTreeMap<String, String> = [(name.to_owned(), named)].into();
@@ -3566,7 +3569,9 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
             }
             // A sign-in's subscription lists what it serves (on); an API
             // provider or key account only offers (off).
-            let stats = catalog.merge_counted(&found, row.kind == AccountKind::SignIn && row.api.is_none(), &format);
+            let subscription = row.kind == AccountKind::SignIn && row.api.is_none();
+            let keep = harness_selected_models(ctx, &row)?;
+            let stats = catalog.merge_counted_keeping(&found, subscription, &format, &keep);
             let mut hidden: Vec<String> = a
                 .hidden
                 .iter()
@@ -4468,6 +4473,35 @@ fn wanted_by_harnesses(routing: &Routing, accounts: &[Account], row: &Account, c
     wanted
 }
 
+/// The models any harness turned on for itself at `row`
+/// ([`Routing::harness_models`]), whether it runs on `row` now or not: its
+/// choice is kept while it is elsewhere, so a listing keeps what it names.
+/// No account is read while no harness has a choice kept.
+fn harness_selected_models(ctx: &Ctx, row: &Account) -> R<BTreeSet<String>> {
+    if row.serves.own_turns() {
+        return Ok(BTreeSet::new());
+    }
+    let chosen = ctx.get::<Workspace>(WORKSPACE_KEY)?.map(|ws| ws.routing.harness_models).unwrap_or_default();
+    if chosen.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let (source, accounts) = match row.kind {
+        AccountKind::Key => (pill_proto::api::api_source_key(&row.name), Vec::new()),
+        AccountKind::SignIn => (pill_proto::api::SOURCE_ACCOUNT.to_owned(), ctx.list::<Account>("1", &[])?.into_iter().filter(|a| !a.serves.own_turns()).collect()),
+    };
+    // A sign-in's source is named the same for every harness: only those
+    // whose own sign-in this is chose of its models.
+    let of_row = |harness: &str| row.kind == AccountKind::Key || source_account(harness, &source, &accounts).is_some_and(|a| a.name == row.name);
+    Ok(chosen
+        .into_iter()
+        .filter(|(harness, _)| of_row(harness))
+        .filter_map(|(_, mut sources)| sources.remove(&source))
+        .flatten()
+        .filter(|(_, on)| *on)
+        .map(|(model, _)| model)
+        .collect())
+}
+
 /// Runs `change`, then puts every account's models back in line with what
 /// each harness wants ([`resync_all_catalog_accounts`]) where it changed
 /// something: adding, removing, switching or changing an account or a
@@ -4752,8 +4786,17 @@ fn set_harness_models(ctx: &mut Ctx, harness: &str, source: Option<&str>, models
     };
     let mut tried_again: Vec<String> = Vec::new();
     if let Some(row) = row.as_mut() {
+        let mut custom = row.catalog.custom_count();
         for (model, _) in checked.iter().filter(|(_, on)| **on == Some(true)) {
             if let Some(entry) = row.catalog.models.get_mut(model).filter(|m| m.refused.is_some()) {
+                // One kept only for its refusal is the member's from then,
+                // so it counts among those named by hand.
+                if entry.source == ModelSource::Custom && entry.learned_hidden {
+                    if custom >= pill_proto::catalog::CATALOG_MOST {
+                        return invalid(format!("an account has at most {} custom models", pill_proto::catalog::CATALOG_MOST));
+                    }
+                    custom += 1;
+                }
                 entry.refused = None;
                 entry.refused_off = false;
                 entry.learned_hidden = false;

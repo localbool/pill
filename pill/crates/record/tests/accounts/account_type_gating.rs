@@ -688,3 +688,95 @@ fn a_learned_hidden_refusal_is_not_made_a_members_past_as_many_as_there_may_be()
     let entry = &account(&w, "Codex").catalog.models["gpt-6.1-terra"];
     assert!(entry.enabled && !entry.learned_hidden, "{entry:?}");
 }
+
+/// Codex signed in with `hidden` each kept only for its refusal, and
+/// `by_hand` models named by hand beside them.
+fn learned_beside(w: &mut World, hidden: &[&str], by_hand: usize) {
+    for model in hidden {
+        w.ok(
+            w.member(),
+            Command::ModelAdd(ModelAdd {
+                name: (*model).into(),
+                names: ModelNames { harnesses: vec![HarnessName { harness: "codex".into(), name: (*model).into() }], providers: Vec::new() },
+                efforts: Vec::new(),
+                accounts: Vec::new(),
+            }),
+        );
+    }
+    router(w);
+    // Each served by the router too, so a turn on it starts.
+    for model in hidden {
+        w.send(w.member(), Command::ApiProviderSetModel(ApiProviderSetModel { name: "pill-router-codex".into(), model: (*model).into(), id: String::new(), caps: None })).unwrap();
+    }
+    codex_sign_in(w, &["gpt-6-sol"]);
+    discovered_hiding(w, &["gpt-6-sol"], hidden);
+    for model in hidden {
+        let on_it: ThreadId = made(&thread_with(w, model, Some("codex")).unwrap());
+        fails(w, &on_it, &REFUSED.replace("gpt-6.1-terra", model));
+    }
+    // Its models cannot be listed now, so they are named by hand.
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "Codex".into(), models: Vec::new(), error: Some("no answer".into()), hidden: Vec::new() })).unwrap();
+    let names: Vec<String> = (0..by_hand).map(|n| format!("by-hand-{n:03}")).collect();
+    models_set(w, &names.iter().map(String::as_str).chain(["gpt-6-sol"]).collect::<Vec<_>>());
+    let catalog = account(w, "Codex").catalog;
+    assert_eq!(catalog.custom_count(), by_hand);
+    assert!(hidden.iter().all(|model| catalog.models[*model].learned_hidden));
+}
+
+fn remove_by_hand(w: &mut World, n: usize) {
+    w.ok(w.member(), Command::AccountRemoveModel(AccountRemoveModel { account: "Codex".into(), model: format!("by-hand-{n:03}") }));
+}
+
+/// [`a_learned_hidden_refusal_is_not_made_a_members_past_as_many_as_there_may_be`],
+/// by the model's own row naming the account.
+#[test]
+fn a_model_given_the_account_never_makes_its_refusal_a_members_past_as_many_as_there_may_be() {
+    use pill_proto::catalog::CATALOG_MOST;
+    let mut w = world();
+    learned_beside(&mut w, &["gpt-6.1-terra"], CATALOG_MOST);
+    let served_by = |w: &mut World, accounts: &[&str]| {
+        w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: "gpt-6.1-terra".into(), names: None, efforts: None, accounts: Some(accounts.iter().map(|a| (*a).to_owned()).collect()) }));
+    };
+    let was = account(&w, "Codex").catalog;
+    served_by(&mut w, &["pill-router-codex", "Codex"]);
+    let now = account(&w, "Codex").catalog;
+    assert_eq!((now.custom_count(), now.models["gpt-6.1-terra"].learned_hidden), (CATALOG_MOST, true));
+    assert_eq!(now, was);
+    // One fewer: it is the member's from then.
+    served_by(&mut w, &["pill-router-codex"]);
+    remove_by_hand(&mut w, 0);
+    served_by(&mut w, &["pill-router-codex", "Codex"]);
+    let now = account(&w, "Codex").catalog;
+    let entry = &now.models["gpt-6.1-terra"];
+    assert!(entry.enabled && entry.refused.is_none() && !entry.learned_hidden, "{entry:?}");
+    assert_eq!(now.custom_count(), CATALOG_MOST);
+}
+
+/// The same, by a harness turning it on for itself: refused, and nothing
+/// of what was asked is kept, however many of them there was room for.
+#[test]
+fn a_harness_never_makes_refusals_a_members_past_as_many_as_there_may_be() {
+    use pill_proto::catalog::CATALOG_MOST;
+    let mut w = world();
+    let both = ["gpt-6.1-luna", "gpt-6.1-terra"];
+    learned_beside(&mut w, &both, CATALOG_MOST);
+    let turn_on = |models: &[&str]| Command::HarnessSetModels(HarnessSetModels { harness: "codex".into(), source: None, models: models.iter().map(|m| ((*m).to_owned(), Some(true))).collect() });
+    let kept = |w: &World| (w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().routing.harness_models, account(w, "Codex").catalog, account(w, "Codex").models);
+    let too_many = Rejected::Invalid { reason: "an account has at most 400 custom models".into() };
+    let was = kept(&w);
+    assert!(was.0.is_empty());
+    assert_eq!(w.refused(w.member(), turn_on(&["gpt-6.1-terra"])), too_many);
+    assert_eq!(kept(&w), was);
+    // Room for one of the two: neither.
+    remove_by_hand(&mut w, 0);
+    let was = kept(&w);
+    assert_eq!(was.1.custom_count(), CATALOG_MOST - 1);
+    assert_eq!(w.refused(w.member(), turn_on(&both)), too_many);
+    assert_eq!(kept(&w), was);
+    // Room for both.
+    remove_by_hand(&mut w, 1);
+    w.ok(w.member(), turn_on(&both));
+    let (chosen, catalog, _) = kept(&w);
+    assert!(both.iter().all(|m| chosen["codex"]["account"][*m] && !catalog.models[*m].learned_hidden && catalog.models[*m].refused.is_none()), "{chosen:?}");
+    assert_eq!(catalog.custom_count(), CATALOG_MOST);
+}

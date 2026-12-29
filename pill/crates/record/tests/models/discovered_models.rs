@@ -761,6 +761,71 @@ fn a_provider_past_the_bound_still_takes_models_named_by_hand() {
     w.ok(w.member(), account_set("Huge", "by-hand-005", true));
 }
 
+/// `list` with each of `last` moved to the end, past the bound.
+fn put_last(list: &[FoundModel], last: &[&str]) -> Vec<FoundModel> {
+    let is_last = |f: &&FoundModel| last.contains(&f.name.as_str());
+    list.iter().filter(|f| !is_last(f)).chain(list.iter().filter(is_last)).cloned().collect()
+}
+
+/// A provider that lists more than a catalog keeps, and then the same in
+/// another order: a model turned on, one turned on for a harness alone and
+/// one whose caps a member set stay, wherever they are listed.
+#[test]
+fn a_model_in_use_stays_when_its_provider_lists_it_past_the_bound() {
+    use pill_proto::catalog::{ModelSource, DISCOVERED_MOST};
+    let mut w = World::new();
+    every_harness(&mut w);
+    w.ok(w.member(), api_provider("Huge", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &[]));
+    let found = listing(DISCOVERED_MOST + 150);
+    lists(&mut w, "Huge", &found);
+    w.ok(w.member(), account_set("Huge", "model-0001", true));
+    w.ok(w.member(), harness_set("opencode", &["model-0002"]));
+    let caps = ModelCapsPatch { context_window: Some(64_000), ..Default::default() };
+    w.ok(w.member(), Command::AccountSetModel(AccountSetModel { account: "Huge".into(), model: "model-0003".into(), id: None, enabled: None, caps: Some(caps), display_name: None }));
+    let served = ["model-0001", "model-0002"];
+    assert_eq!(account(&w, "Huge").models.keys().map(String::as_str).collect::<Vec<_>>(), served);
+
+    let mut moved = put_last(&found, &["model-0001", "model-0002", "model-0003"]);
+    // Among those past the bound, not at the very end.
+    moved[1_050..].rotate_right(40);
+    let at = |name: &str| moved.iter().position(|f| f.name == name).unwrap();
+    assert!(["model-0001", "model-0002", "model-0003"].iter().all(|name| (1_050..1_120).contains(&at(name))));
+    lists(&mut w, "Huge", &moved);
+    let row = account(&w, "Huge");
+    let on = |name: &str| (row.catalog.models[name].source, row.catalog.models[name].enabled, row.catalog.models[name].caps.context_window);
+    assert_eq!(on("model-0001"), (ModelSource::Discovered, true, Some(200_000)));
+    assert_eq!(on("model-0002"), (ModelSource::Discovered, false, Some(200_000)));
+    assert_eq!(on("model-0003"), (ModelSource::Discovered, false, Some(64_000)));
+    assert_eq!(row.models.keys().map(String::as_str).collect::<Vec<_>>(), served);
+    assert_eq!(row.catalog.discovered_count(), DISCOVERED_MOST);
+    let discovery = row.catalog.discovery.as_ref().unwrap();
+    assert_eq!((discovery.found, discovery.total), (DISCOVERED_MOST as u32, Some(DISCOVERED_MOST as u32 + 150)));
+}
+
+/// The same of a sign-in's subscription: what the harness signed in with it
+/// turned on for itself stays, one only on as it was found does not.
+#[test]
+fn a_model_a_harness_chose_on_its_sign_in_stays_when_listed_past_the_bound() {
+    use pill_proto::catalog::DISCOVERED_MOST;
+    let mut w = World::new();
+    every_harness(&mut w);
+    w.ok(w.member(), sign_in("Codex", "codex", &["gpt-6-0001"]));
+    let found: Vec<FoundModel> = (0..DISCOVERED_MOST).map(|n| FoundModel { name: format!("gpt-6-{n:04}"), ..Default::default() }).collect();
+    lists(&mut w, "Codex", &found);
+    // Off for the rest, on for Codex alone.
+    w.ok(w.member(), account_set("Codex", "gpt-6-0002", false));
+    w.ok(w.member(), harness_set("codex", &["gpt-6-0002"]));
+    assert!(account(&w, "Codex").models.contains_key("gpt-6-0002"));
+    let new = (0..50).map(|n| FoundModel { name: format!("gpt-7-{n:04}"), ..Default::default() });
+    let moved: Vec<FoundModel> = new.chain(put_last(&found, &["gpt-6-0002", "gpt-6-0003"])).collect();
+    lists(&mut w, "Codex", &moved);
+    let row = account(&w, "Codex");
+    assert!(row.catalog.models.contains_key("gpt-6-0002") && row.models.contains_key("gpt-6-0002"));
+    assert!(!row.catalog.models.contains_key("gpt-6-0003"), "on as any found there is: listed past the bound, it goes");
+    assert!((0..50).all(|n| row.models.contains_key(&format!("gpt-7-{n:04}"))), "each new one is taken");
+    assert_eq!(row.catalog.discovered_count(), DISCOVERED_MOST);
+}
+
 /// [`a_models_switch_on_a_400_model_provider_is_quick`], of as many found
 /// models as a catalog holds.
 #[test]
