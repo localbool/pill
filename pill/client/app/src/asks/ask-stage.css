@@ -92,6 +92,8 @@
   .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>*{grid-column:2;margin-bottom:24px}
   .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>:last-child{margin-bottom:0}
   .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin.akpin{display:flex;flex-direction:column;position:sticky;top:12px;align-self:start;gap:8px;height:max(360px,calc(var(--app-h,100dvh) - 236px))}
+  /* A finger's rows are taller, and an iPad keeps its own room above and below them: the file still ends clear of the foot. */
+  @media (pointer:coarse){.bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin.akpin{height:max(360px,calc(var(--app-h,100dvh) - 262px - var(--u-safe-t,0px) - max(12px,var(--u-safe-b,0px))))}}
   .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>.akpin.akpin{grid-column:1;grid-row:1/span 8;margin:0}
   .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin>.akp-slot{display:flex;flex:1 1 0;flex-direction:column;min-height:0}
   .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin>.akp-slot>.akn-file{display:flex;flex:1 1 0;flex-direction:column;min-height:0}
