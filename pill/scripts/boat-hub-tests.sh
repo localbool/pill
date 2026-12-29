@@ -3,7 +3,9 @@
 # pill-hub bin, and every integration test binary) in one command on one Linux build sandbox, with the
 # disk it takes bounded: in a job_start sandbox of size xlarge (16 CPUs,
 # 32 GB), `sandbox: { size: "xlarge" }`, or for --tests alone one of size
-# large (8 CPUs, 16 GB), `sandbox: { size: "large" }`.
+# large (8 CPUs, 16 GB), `sandbox: { size: "large" }`. Their disks: on Home
+# Sandbox Heavy 1 and 2, 112 GiB (large) and 128 GiB (xlarge, some 126
+# usable); on boat.dev, 147 GB (large).
 #
 #   bash pill/scripts/boat-rust-tools.sh && sh pill/scripts/boat-hub-tests.sh
 #

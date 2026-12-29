@@ -1249,8 +1249,10 @@ test("P1-2 the app step gets Chrome, CI's env and no tokens; e2e: build runs bef
   });
   Object.assign(process.env, { CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_THREAD_TOKEN: "tok_SECRET", PILL_HUB_RELEASE_CHECK_MS: "60000", LANG: "en_US.UTF-8" });
   const env = suiteEnv(process.env, { tip: "abc", lastGreen: "def" });
-  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_TEST_DEBUG: "line-tables-only", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
+  for (const [k, v] of Object.entries({ CHROME: "/opt/chrome/chrome", PILL_CHROME_BIN: "/opt/chrome/chrome", PILL_HUB_RELEASE_CHECK_MS: "0", LANG: "C.UTF-8", LC_ALL: "C.UTF-8", RUST_BACKTRACE: "1", CARGO_PROFILE_DEV_DEBUG: "line-tables-only", CI: "1", PILL_GREEN_MAIN_TIP: "abc", PILL_GREEN_MAIN_LAST_GREEN: "def" })) assert.equal(env[k], v, k);
   assert.equal(env.PILL_THREAD_TOKEN, undefined);
+  delete process.env.CARGO_PROFILE_TEST_DEBUG;
+  assert.ok(!("CARGO_PROFILE_TEST_DEBUG" in suiteEnv(process.env)), "left to boat-rust-env.sh, which keeps one already set");
   delete process.env.CHROME;
   delete process.env.PILL_CHROME_BIN;
   assert.equal(suiteEnv(process.env).CHROME, undefined, "unset: the app step finds Chrome itself");
@@ -1755,6 +1757,50 @@ test("Minor #2: CI parity: the hub's gateway end-to-end test and pill-node's doc
   assert.deepEqual(fullSuite(has(["pill/Cargo.toml", "pill/crates/hub/tests/gateway.rs"]), { suite: ["rust-node"] }), [], "--suite picks");
   for (const s of steps) assert.equal(slugOf(s.name), s.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""), "built-in: plain slugs");
   assert.deepEqual([...needsOf([{ name: "a" }, { name: "b", needs: ["a"] }, { name: "c", needs: ["b"] }], "c")], ["b", "a"]);
+});
+
+test("rust-pill: pill-hub runs apart, in boat-hub-tests.sh's pruned batches; a tree without the script runs the workspace whole", (t) => {
+  const has = (paths) => ({ exists: (p) => paths.includes(p) });
+  const base = ["pill/Cargo.toml", "pill/.config/nextest.toml"];
+  const workspace = "rust: pill workspace nextest";
+  const hub = "rust: pill-hub nextest";
+  const steps = fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]));
+  assert.deepEqual(steps.map((s) => s.name), [workspace, hub, "rust: pill workspace doc tests"]);
+  assert.ok(steps.every((s) => s.suite === "rust-pill" && s.cwd === "pill" && !s.needs), "one suite, each judged on its own");
+  assert.match(steps[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast --workspace --exclude pill-hub$/);
+  assert.match(steps[1].cmd, /^bash scripts\/boat-rust-tools\.sh .* && sh scripts\/boat-hub-tests\.sh$/);
+  assert.deepEqual(stepsFor(steps, hub).map((s) => s.name), [hub], "a bisect probe runs it alone");
+  assert.equal(slugOf(hub), "rust-pill-hub-nextest", "built-in: plain slug");
+  assert.deepEqual(fullSuite(has([...base, "pill/scripts/boat-hub-tests.sh"]), { suite: ["rust-node"] }), [], "--suite picks");
+
+  const whole = fullSuite(has(base));
+  assert.deepEqual(whole.map((s) => s.name), [workspace, "rust: pill workspace doc tests"]);
+  assert.match(whole[0].cmd, / && cargo nextest run --locked --profile boat --no-fail-fast$/, "no script: pill-hub is not left out");
+
+  // The hub step as sh runs it, its Rust setup and runner faked: the runner gets no preset debug info and the setup's own
+  // reaches it, the workspace's JUnit is kept beside the batches', and the step's exit is the runner's.
+  const dir = mkdtempSync(join(tmpdir(), "green-main-hub-step-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts/boat-rust-tools.sh"), "");
+  writeFileSync(join(dir, "scripts/boat-rust-env.sh"), 'if [ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]; then export CARGO_PROFILE_TEST_DEBUG=0; fi\n');
+  writeFileSync(join(dir, "scripts/boat-hub-tests.sh"), 'echo "debug=$CARGO_PROFILE_TEST_DEBUG"\nexit "$FAKE_EXIT"\n');
+  const { CARGO_PROFILE_TEST_DEBUG: _debug, ...clean } = process.env;
+  const step = (extra) => spawnSync("sh", ["-c", steps[1].cmd], { cwd: dir, env: { ...suiteEnv(clean), HOME: dir, ...extra }, encoding: "utf8" });
+  for (const target of ["target", "elsewhere"]) {
+    const env = target === "target" ? {} : { CARGO_TARGET_DIR: join(dir, target) };
+    delete clean.CARGO_TARGET_DIR;
+    const reports = join(dir, target, "nextest/boat");
+    const none = step({ ...env, FAKE_EXIT: "0" });
+    assert.equal(none.status, 0, `no JUnit yet: ${none.stderr}`);
+    mkdirSync(reports, { recursive: true });
+    writeFileSync(join(reports, "junit.xml"), "<workspace/>");
+    const red = step({ ...env, FAKE_EXIT: "1" });
+    assert.equal(red.status, 1, "a failing batch is a red step");
+    assert.equal(red.stdout, "debug=0\n");
+    assert.deepEqual(readdirSync(reports), ["junit-workspace.xml"]);
+    assert.equal(readFileSync(join(reports, "junit-workspace.xml"), "utf8"), "<workspace/>");
+  }
 });
 
 test("windows-msvc: CI's Windows ratchet is in the default suite; a red one is bisected alone and files its incident", (t) => {
