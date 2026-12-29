@@ -77,8 +77,11 @@ if what == "sign":
         n = int(open(left).read())
         if n:
             open(left, "w").write(str(n - 1))
-            # Half done, as a tool that signs and then timestamps leaves it.
-            open(file, "ab").write(b"half a signature")
+            # Half done, as a tool that signs and then timestamps leaves it; or gone.
+            if env("TAKES_COPY"):
+                os.remove(file)
+            else:
+                open(file, "ab").write(b"half a signature")
             sys.exit("SignTool Error: The specified timestamp server either could not be reached or returned an invalid response.")
     if env("FAIL_FOR") and env("FAIL_FOR") in name:
         sys.exit("SignTool Error: No certificates were found that met all the given criteria.")
@@ -100,6 +103,8 @@ else:
 PY
 cat >"$fake/sign" <<'SH2'
 #!/bin/sh
+# What may be done to what is still to be signed, while the first program is.
+case "$1" in *cua-driver.exe) [ -z "$BEFOREHAND" ] || (cd "$TMPDIR"/pws-* && eval "$BEFOREHAND") ;; esac
 # What a scanner may do to what is made already, while the last file is signed.
 case "$1" in *install.ps1) [ -z "$MEANWHILE" ] || (cd "$DIST"/.signing-* && eval "$MEANWHILE") ;; esac
 exec python3 -IS "$FAKE/signature.py" sign "$@"
@@ -145,6 +150,10 @@ cat >"$tools/CodeSignTool" <<'SH2'
 #!/usr/bin/env bash
 printf '%s\n' "${0##*/}" "$@" >"$FAKE/args"; env >"$FAKE/env"
 for a in "$@"; do case "$a" in -input_file_path=*) from="${a#*=}" ;; -output_dir_path=*) to="${a#*=}" ;; esac; done
+# As SSL.com's own launchers: from CODE_SIGN_TOOL_PATH, which they do not quote, else from where it is run.
+rm -f "$FAKE/conf"
+for at in ${CODE_SIGN_TOOL_PATH:-.}; do [ -d "$at" ] || { echo "Error: Could not find or load main class"; exit 1; }; done
+[ ! -f "$at/conf/code_sign_tool.properties" ] || cp "$at/conf/code_sign_tool.properties" "$FAKE/conf"
 [ -z "${SAYS_DONE:-}" ] || { echo "Error: invalid otp"; exit 0; }
 cp "$from" "$to/" && exec python3 -IS "$FAKE/signature.py" sign "$to/${from##*/}" x
 SH2
@@ -345,11 +354,20 @@ one "  ... whose own timestamp server is not the one asked for" 1 "${ssl[@]}" PI
 says "  ... said" "CodeSignTool timestamps by its own configuration"
 mkdir -p "$tmp/cst/conf"; cp "$tools/CodeSignTool" "$tmp/cst/CodeSignTool.bat"; printf 'CLIENT_ID=x\nTSA_URL=http\\://timestamp.digicert.com\n' >"$tmp/cst/conf/code_sign_tool.properties"
 one "  ... and is, by its configuration" 0 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
-holds "  ... which it is told to read" grep -qxF "CODE_SIGN_TOOL_PATH=$tmp/cst" "$fake/env"
+holds "  ... which is the one it reads" cmp -s "$tmp/cst/conf/code_sign_tool.properties" "$fake/conf"
 fresh
+mkdir -p "$tmp/elsewhere/conf"; printf 'TSA_URL=http\\://elsewhere.example\n' >"$tmp/elsewhere/conf/code_sign_tool.properties"
 one "  ... whatever other one is named" 0 "${ssl[@]}" CODE_SIGN_TOOL_PATH="$tmp/elsewhere" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
-holds "  ... told so again" grep -qxF "CODE_SIGN_TOOL_PATH=$tmp/cst" "$fake/env"
+holds "  ... still the one it reads" cmp -s "$tmp/cst/conf/code_sign_tool.properties" "$fake/conf"
 fresh
+cp -R "$tmp/cst" "$tmp/Code Sign Tool"
+for set in "" "$tmp/Code Sign Tool"; do
+  one "  ... in a folder with spaces, CODE_SIGN_TOOL_PATH '${set##*/}'" 0 "${ssl[@]}" CODE_SIGN_TOOL_PATH="$set" PILL_WIN_CODESIGNTOOL="$tmp/Code Sign Tool/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
+  holds "  ... signed" valid "$f"
+  holds "  ... by its own configuration" cmp -s "$tmp/cst/conf/code_sign_tool.properties" "$fake/conf"
+  lacks "  ... the variable not passed on" grep -q '^CODE_SIGN_TOOL_PATH=' "$fake/env"
+  fresh
+done
 mkdir -p "$tmp/cst0/conf"; cp "$tools/CodeSignTool" "$tmp/cst0/"; printf 'CLIENT_ID=x\nTSA_URL=\n' >"$tmp/cst0/conf/code_sign_tool.properties"
 one "  ... and one that names none is not taken for the usual" 1 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst0/CodeSignTool" -- "$f"
 says "  ... said" "names an empty TSA_URL"
@@ -375,6 +393,14 @@ echo 2 >"$fake/transient"
 one "a timestamp server that answers the third time" 0 "${test_signer[@]}" -- "$f"
 holds "  ... asked three times" test "$(wc -l <"$fake/signed" | tr -d ' ')" = 3
 holds "  ... and the file signed once, from as it was" valid "$f"
+fresh; echo 2 >"$fake/transient"
+one "  ... though the tool took its copy with it each time" 0 "${test_signer[@]}" TAKES_COPY=1 -- "$f"
+holds "  ... asked three times too" test "$(wc -l <"$fake/signed" | tr -d ' ')" = 3
+holds "  ... and the file signed" valid "$f"
+fresh; echo 9 >"$fake/transient"
+one "  ... and never answers" 1 "${test_signer[@]}" TAKES_COPY=1 -- "$f"
+says "  ... said as any other" "did not answer in 3 tries"
+untouched
 fresh; echo 9 >"$fake/transient"
 one "one that never does" 1 "${test_signer[@]}" -- "$f"
 says "  ... said" "did not answer in 3 tries"
@@ -679,6 +705,11 @@ fails "  ... and a signer that says it was" "install.ps1: command said it signed
 fails "one program no signature could be put on" "libkrunfw.dll: command failed" FAIL_FOR=libkrunfw
 fails "one somebody else signed" "signed by another than the rest" OTHER_SIGNER=pill-shim
 fails "a plugin that needs the C runtime's DLLs" "needs the C runtime's DLLs (VCRUNTIME140.dll)" CHANGE='[ ! -d "\$PLUGINSDIR" ] || { python3 -I "$FAKE_PE" "\$PLUGINSDIR/crt.dll" VCRUNTIME140.dll; "$FAKE/sign" "\$PLUGINSDIR/crt.dll" x; }'
+# Between its hash, in unsigned.sha256, and its turn to be signed.
+for at in bin/pill.exe bin/libkrunfw.dll shell/Pill.exe; do
+  fails "$at changed since it was hashed" "${at##*/} has changed since its SHA-256 was taken" BEFOREHAND="printf x >>$at"
+  lacks "  ... and not signed" grep -q "^${at##*/} " "$fake/signed"
+done
 # Between its check and the end, with no scan asked for.
 for n in "$app.msi" "$app.exe" "$cli.tar.gz" "$cli-unsigned.sha256"; do
   fails "$n gone since it was checked" "holds no $n, which was made and checked" MEANWHILE="rm '$n'"
