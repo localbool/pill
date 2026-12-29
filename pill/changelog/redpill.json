@@ -3,6 +3,115 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.2",
+      "released_at": "2026-12-29T03:22:00Z",
+      "title": "Linked Device & Machine Activity, Instant Model Picker, and Reliable Claude Code Switching",
+      "summary": "Links paired devices to the Machines they run on so Active now and Last active stay accurate across apps and Machines, opens the Model Picker instantly from cached models, and hardens Claude Code account switching where sign-in folders are custom or read-only. Also cleans up removed integration profiles thoroughly, sharpens Xero and Bigcapital pre-flight checks, protects Vault unlocks and Hub moves, and strengthens Isolated VM session persistence and helper confinement.",
+      "highlights": [
+        {
+          "id": "linked-device-and-machine-activity",
+          "title": "Linked Device and Machine activity in Settings",
+          "description": "Links paired devices to the Machine they run on — automatically for Desktop and anytime from a device's page in Settings → Devices — so Active now and Last active reflect whichever of the app or its linked Machine was active most recently. Activity updates live as Machines connect or disconnect, retries cleanly if a status write hiccups, and unlinks automatically when a Machine is revoked."
+        },
+        {
+          "id": "instant-model-picker-loading",
+          "title": "Instant Model Picker loading and cleaner fallback",
+          "description": "Displays your cached models immediately when you open the Model Picker and refreshes once on first connect instead of waiting on an empty list, with cleaner fallback handling whenever a previously selected harness is no longer available."
+        },
+        {
+          "id": "reliable-claude-code-account-switching",
+          "title": "Reliable Claude Code account switching and sign-in handling",
+          "description": "Reads, switches, and replaces Claude Code sign-ins in the exact folder and Keychain entry Claude Code uses — including custom or administrator-configured folders. Updates credentials and account identity together with automatic rollback on write failures, and switches accounts reliably even when a sign-in folder or its parent directory cannot be locked."
+        }
+      ],
+      "sections": [
+        {
+          "id": "integrations-browser-and-approvals",
+          "title": "Integrations, Your Browser & Approvals",
+          "items": [
+            {
+              "id": "complete-integration-profile-removal-cleanup",
+              "title": "Complete integration profile removal and Git account wipes",
+              "description": "Stops every running command, trigger stream, check, and MCP session belonging to a removed integration profile before wiping its local folder, refusing new calls while removal is in progress so nothing can write credentials back. Also wipes local sign-in data across every Machine immediately when a Git account is removed, fails closed on sign-in permission changes, and lets older Macs sign out of Telegram cleanly."
+            },
+            {
+              "id": "steadier-hosted-mcp-and-your-browser-pairing",
+              "title": "Steadier hosted MCP discovery and accurate Your Browser pairing",
+              "description": "Retries brief connection hiccups during hosted MCP session startup and tool discovery, stops resending immediately once an account is disconnected or a session drops so calls never stall until timeout, and reconnects cleanly when a server expires a session. Fixes Your Browser pairing checks so unreadable browser lists are never mistaken for zero pairings and wrapped browser lists count active sessions accurately before restarts."
+            },
+            {
+              "id": "stricter-xero-bigcapital-and-link-checks",
+              "title": "Stricter Xero, Bigcapital, and Stripe Link spend protections",
+              "description": "Binds tax settings, discounts, currencies, and contact IDs across Xero and Bigcapital pre-flight checks, reads full Bigcapital documents, and refuses priced Xero lines or provider-calculated taxes that are not stated clearly up front. Keeps Stripe Link payment requests tracked even after short status replies, keeps denied or cancelled payments from reopening on late responses, and verifies late confirmations with Link before settling."
+            }
+          ]
+        },
+        {
+          "id": "vault-assistant-and-settings",
+          "title": "Vault, Assistant & Settings",
+          "items": [
+            {
+              "id": "safer-vault-unlocks-saves-and-deletes",
+              "title": "Safer Vault unlock retries, login saves, and delete hygiene",
+              "description": "Asks you to retry on the same unlock link without burning an attempt when a temporary storage read fails instead of claiming the item is missing, and refuses to overwrite a saved login when its existing type cannot be read so notes and TOTP keys are never lost. Keeps deleted password-manager items from returning on partial disconnects and preserves your copy cleanly if you choose to keep it during a sync conflict."
+            },
+            {
+              "id": "cleaner-assistant-not-them-and-undo",
+              "title": "Cleaner Assistant Not them handling and partial-approval Undo",
+              "description": "Keeps partial-approval Undo working even after an earlier standing match changes or is withdrawn, prevents Undo from overriding a newer Not them choice, and omits already-matched contact addresses from duplicate match lists while keeping sealed-project contacts private when Not them is refused."
+            },
+            {
+              "id": "steady-settings-during-reconnects",
+              "title": "Steady General Settings while reconnecting",
+              "description": "Keeps the General Settings screen rendered cleanly if your connection drops while tasks are loading without a Hub immediately available to reconnect to."
+            }
+          ]
+        },
+        {
+          "id": "hub-agents-and-reliability",
+          "title": "Hub, Agents & Reliability",
+          "items": [
+            {
+              "id": "snappier-hub-commands-and-reliable-waits",
+              "title": "More responsive Hub commands and reliable operation waits",
+              "description": "Catches up internal record queues without stalling your own interactive commands behind background work, and waits for a Machine to confirm receipt before releasing finished job or peer-answer results so dropped links never lose an answer. Also reports the real refusal reason from a Machine when an approved call cannot run."
+            },
+            {
+              "id": "gateway-port-recovery-and-update-stability",
+              "title": "Faster gateway recovery and clearer update rollback warnings",
+              "description": "Stops a hung previous gateway cleanly when its listen address changes, recovers automatically if another program takes a gateway port at runtime, and clears transient startup trouble as soon as a replacement gateway connects so healthy updates do not roll back unnecessarily. If an update rollback cannot restore every database, Pill now reports what was not restored and where the recovery snapshot is kept instead of failing silently."
+            },
+            {
+              "id": "routine-handoffs-turn-guards-and-sandbox-snapshots",
+              "title": "Cleaner routine handoffs, turn replay guards, and optional sandbox snapshots",
+              "description": "Hands routine worker follow-ups cleanly to the project's check-in only when the check-in will actually pick them up, while keeping test or paused routine runs isolated from normal project check-ins. Scopes late cut-turn, dropped-run, and lost-compaction completions to their exact turn so newer turns never get disrupted, and lets kept cloud sandboxes disable automatic background snapshots when they are not needed."
+            }
+          ]
+        },
+        {
+          "id": "security-and-isolation",
+          "title": "Security & Isolation",
+          "items": [
+            {
+              "id": "isolated-vm-metadata-and-session-preservation",
+              "title": "Tamper-resistant Isolated VM metadata and upgrade session preservation",
+              "description": "Stores Isolated VM ownership, folder, and network metadata outside each VM's writable directory so a confined VM cannot alter its own configuration, removes stale or half-created VMs safely, and preserves existing harness sessions across node updates."
+            },
+            {
+              "id": "strict-vm-helper-confinement-and-sandbox-tunnels",
+              "title": "Stricter Isolated VM helper confinement and fail-closed sandbox tunnels",
+              "description": "Keeps running helper threads confined inside their Isolated VM even if their parent thread moves back to the host Machine or another Machine's VM, failing closed whenever a helper's host VM is ambiguous. Also keeps sandbox gateway tunnels closed until the loopback listener is confirmed bound."
+            },
+            {
+              "id": "hub-move-key-locks-view-privacy-and-purge-hygiene",
+              "title": "Locked key writes during Hub moves, stricter View privacy, and cleaner purges",
+              "description": "Blocks writes to local keys, single-use approvals, and quota counters while a Hub is being copied or moved so approvals and counts can never be spent twice. Strips Machine identifiers from View rows, ask gates, standing approvals, and pending routine event payloads, rejects secret-lease requests for unknown integrations or unreachable hosts up front, and blanks lingering last-message previews on kept chat rows after retention purges."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.1",
       "released_at": "2026-12-28T22:30:00Z",
       "title": "Structured Breadcrumbs, Antigravity Verification Card, Project Menu Terminal, and Smoother Typing",
