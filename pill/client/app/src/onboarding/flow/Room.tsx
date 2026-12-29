@@ -5,6 +5,7 @@ import { Show, createEffect, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { announce } from "../../shell/Announcer";
+import { focusAdrift } from "../../shell/focusBack";
 import { mode, setTheme } from "../../theme";
 import { LOCKUP } from "../../ui";
 import { I, openOnboarding } from "../parts";
@@ -50,7 +51,7 @@ export function Room(props: { take: Take; step: string; shown: Accessor<string |
           requestAnimationFrame(() => {
             if (over) return;
             const a = document.activeElement;
-            if (!a || a === document.body || !frame()?.closest(".onb")?.contains(a)) toHeading();
+            if (focusAdrift(frame()) || !frame()?.closest(".onb")?.contains(a)) toHeading();
           });
         }),
       );

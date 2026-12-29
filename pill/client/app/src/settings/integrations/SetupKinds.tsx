@@ -1896,7 +1896,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     // the member has moved to.
     requestAnimationFrame(() => {
       const at = document.activeElement;
-      if (!at || at === document.body) toField();
+      // The sheet's own box counts as dropped: the sheet takes the focus there as the field is held.
+      if (!at || at === document.body || at === document.querySelector(".um-int-sheet")) toField();
     });
   };
   // As PasteKind's: the address is pasted at once, and a phone's keyboard is not raised over the page it leaves for.

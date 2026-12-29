@@ -37,6 +37,16 @@ export const raisesKeyboard = (el: HTMLElement, byKey = keyLast): boolean => !by
 export const focusLost = (): boolean => !document.activeElement || document.activeElement === document.body;
 
 /**
+ * Whether the focus is on nothing a person put it on: lost, or on the box of the window `place` stands in. An open
+ * dialog or sheet takes the focus on its own box a moment after the control that held it goes (ui-sdk), so a check made
+ * a frame later finds that box, not the page.
+ */
+export const focusAdrift = (place: Element | null | undefined): boolean => {
+  const at = document.activeElement;
+  return focusLost() || !at!.isConnected || (!!place && at === place.closest("[role=dialog], [role=alertdialog]"));
+};
+
+/**
  * Whether `el` may take the focus back at once, within the press that closed what was over it: nothing else has it and
  * its page has let it go. Not where that would open something by itself, which iOS does for a focus given within a tap:
  * the software keyboard for a field, its menu for a `<select>`. Those wait for the next frame.

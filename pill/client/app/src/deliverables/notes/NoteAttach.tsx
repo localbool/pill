@@ -17,6 +17,7 @@ import { viewRefOffered } from "../../attach/viewRef";
 import { captureGhostFilePaste, settledFiles } from "../../attach/webkitImagePaste";
 import { sizeWords } from "../../asks/fileWords";
 import { openKind } from "../../asks/noteWords";
+import { focusAdrift } from "../../shell/focusBack";
 import type { NoteResolvedRef, NoteStoredFile } from "../types";
 import {
   addNoteFiles,
@@ -204,9 +205,8 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
   const any = () => held().files.length > 0 || going().length > 0 || held().refs.length > 0;
   /** After a chip's own button took it away: the focus back in the field, once redrawn. */
   const back = () => requestAnimationFrame(() => {
-    const now = document.activeElement;
-    if (now && now !== document.body) return;
-    props.back?.()?.focus({ preventScroll: true });
+    const to = props.back?.();
+    if (focusAdrift(to)) to?.focus({ preventScroll: true });
   });
   return (
     <Show when={any() || props.said}>

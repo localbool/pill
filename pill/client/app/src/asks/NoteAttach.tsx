@@ -21,6 +21,7 @@ import { openEntity, rememberTitle, titleNow } from "../attach/entities";
 import { heldFromNote } from "../attach/refScope";
 import { filesOf, pastedFiles } from "../attach/pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "../attach/webkitImagePaste";
+import { focusAdrift } from "../shell/focusBack";
 import { heldOf } from "./held";
 import { cancelUpload, dismissUpload, onUploadLanded, retryUpload, uploadsOf } from "./fileUploads";
 import { AnsweredFiles, Mark } from "./FileUpload";
@@ -223,9 +224,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
   const afterFrame = (from: Element, then: () => void) =>
     requestAnimationFrame(() => {
       if (gone || from.isConnected) return;
-      const now = document.activeElement;
-      if (now && now !== document.body) return;
-      then();
+      if (focusAdrift(root?.isConnected ? root : props.back?.())) then();
     });
   /** `el` when it can take the focus: on the page and not held back. */
   const usable = (el: HTMLElement | null | undefined) => (el?.isConnected && !(el as HTMLButtonElement).disabled ? el : null);

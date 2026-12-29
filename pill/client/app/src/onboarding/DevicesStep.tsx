@@ -9,6 +9,7 @@ import type { Row } from "@pill/sync";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { focusAdrift } from "../shell/focusBack";
 import { str } from "../ui";
 import { useAct } from "../settings/Form";
 import { hubWords } from "../settings/AttachPlugin";
@@ -118,8 +119,7 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
       if (!gone) return;
       held = null;
       // Only into a page that lost it: focus the person moved elsewhere meanwhile stays where they put it.
-      const at = document.activeElement;
-      if (el.isConnected && (!at || at === document.body || !at.isConnected)) el.focus();
+      if (el.isConnected && focusAdrift(el)) el.focus();
     });
   };
   const doMove = () => {
