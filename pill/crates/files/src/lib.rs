@@ -128,11 +128,16 @@ impl Places {
         self.inside_under(path).map(|(_, resolved)| resolved)
     }
 
+    fn inside_under(&self, path: &str) -> Result<(PathBuf, PathBuf), String> {
+        self.inside_beside(path, &Beside::now())
+    }
+
     /// As [`Places::inside`], with the place (resolved) it lies inside: the
     /// outermost one that holds it. A file is then opened a folder at a time
     /// ([`open_file_under`]), so nothing swapped along the way since it was
     /// resolved leads anywhere else.
-    fn inside_under(&self, path: &str) -> Result<(PathBuf, PathBuf), String> {
+    fn inside_beside(&self, path: &str, look: &Beside) -> Result<(PathBuf, PathBuf), String> {
+        look.looked(path)?;
         let expanded = expand(path);
         // On Windows, held to what Windows opens as written before it
         // resolves it: resolving drops a `::$DATA` or a trailing dot unseen.
@@ -141,7 +146,7 @@ impl Places {
             return Err(format!("{path} is not inside a place this request may read"));
         }
         let resolved = std::fs::canonicalize(&expanded).map_err(|err| os_failed(path, err))?;
-        if let Some(secret) = self.in_own(&resolved) {
+        if let Some(secret) = self.in_own_beside(&resolved, look) {
             if secret {
                 return Err(format!("{path} holds keys or logins, and is never read"));
             }
@@ -154,7 +159,7 @@ impl Places {
         let Some(root) = self.roots.iter().filter(|root| resolved.starts_with(root)).min_by_key(|root| root.components().count()) else {
             return Err(format!("{path} is not inside a place this request may read"));
         };
-        if denied(&resolved) {
+        if denied(&resolved) || look.shut(&resolved, None) {
             return Err(format!("{path} holds keys, logins or Pill's own state, and is never read"));
         }
         Ok((root.clone(), resolved))
@@ -162,29 +167,43 @@ impl Places {
 
     /// Whether `path` (resolved, or a name in a resolved folder) lies inside
     /// one of the places inside a thread's own folder, and if so whether it
-    /// holds secrets there.
+    /// holds secrets there: by its path alone.
     fn in_own(&self, path: &Path) -> Option<bool> {
+        self.own_of(path).map(|(_, secret)| secret)
+    }
+
+    fn own_of(&self, path: &Path) -> Option<(&Path, bool)> {
         let (_, own) = self.owns.iter().find(|(place, _)| path.starts_with(place))?;
         let rest = path.strip_prefix(own).ok()?;
-        Some(pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")))
+        Some((own, pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/"))))
+    }
+
+    /// [`Places::in_own`], and whether it is something never read that is
+    /// mounted there.
+    fn in_own_beside(&self, path: &Path, look: &Beside) -> Option<bool> {
+        self.own_of(path).map(|(own, secret)| secret || look.shut(path, Some(own)))
     }
 
     /// Whether `resolved` (links followed) lies inside one of the places
     /// and is not one that is never read, as [`Places::inside`] takes it.
     pub fn holds(&self, resolved: &Path) -> bool {
-        match self.in_own(resolved) {
+        self.holds_beside(resolved, &Beside::now())
+    }
+
+    fn holds_beside(&self, resolved: &Path, look: &Beside) -> bool {
+        match self.in_own_beside(resolved, look) {
             Some(secret) => !secret,
-            None => self.roots.iter().any(|root| resolved.starts_with(root)) && !denied(resolved),
+            None => self.roots.iter().any(|root| resolved.starts_with(root)) && !denied(resolved) && !look.shut(resolved, None),
         }
     }
 
     /// Whether a name in a folder this read may list is left out: as
     /// [`denied`] says, or inside a thread's own folder, only one that holds
     /// secrets there.
-    fn hides(&self, path: &Path) -> bool {
-        match self.in_own(path) {
+    fn hides(&self, path: &Path, look: &Beside) -> bool {
+        match self.in_own_beside(path, look) {
             Some(secret) => secret,
-            None => denied(path),
+            None => denied(path) || look.shut(path, None),
         }
     }
 }
@@ -380,7 +399,12 @@ pub fn leads_to_secret(path: &Path) -> bool {
 /// look does not answer in time, or for which no thread could be made, is
 /// left out, as one that may lead to a secret.
 pub fn leads_to_secret_in(link: &Path, own: Option<&Path>) -> bool {
-    leads_to_secret_via(link, own, link_looks(), LINK_WAIT, Arc::new(canonical))
+    leads_to_secret_beside(link, own, &Beside::now())
+}
+
+/// [`leads_to_secret_in`], for a link of a walk that looks at many.
+fn leads_to_secret_beside(link: &Path, own: Option<&Path>, look: &Beside) -> bool {
+    leads_to_secret_via(link, own, look, link_looks(), LINK_WAIT, Arc::new(canonical))
 }
 
 /// How where a link leads is resolved, links followed: [`canonical`].
@@ -394,7 +418,7 @@ fn link_looks() -> &'static Arc<volumes::Inflight> {
 
 /// [`leads_to_secret_in`], with the looks, the wait and the resolving given
 /// (for a test, one that never answers).
-fn leads_to_secret_via(link: &Path, own: Option<&Path>, looks: &Arc<volumes::Inflight>, wait: std::time::Duration, resolve: Resolve) -> bool {
+fn leads_to_secret_via(link: &Path, own: Option<&Path>, look: &Beside, looks: &Arc<volumes::Inflight>, wait: std::time::Duration, resolve: Resolve) -> bool {
     // The thread's own folder, resolved first and as named when that is
     // another path: the node's own, so never on a drive that does not
     // answer. Both are needed where it is reached through a link (`/var` to
@@ -409,7 +433,7 @@ fn leads_to_secret_via(link: &Path, own: Option<&Path>, looks: &Arc<volumes::Inf
             owns.push(own.to_path_buf());
         }
     }
-    leads_via(link, &owns, looks, wait, resolve, &|to| leads_into_secret(to, &owns))
+    leads_via(link, &owns, looks, wait, resolve, &|to| leads_into_secret(to, &owns, look))
 }
 
 /// Whether `link` leads somewhere `secret` says is one, as it is named or
@@ -465,14 +489,15 @@ fn leads_via(link: &Path, owns: &[PathBuf], looks: &Arc<volumes::Inflight>, wait
 /// Whether a link that leads to `to` leads somewhere never read: a name
 /// that holds secrets, or inside the thread's own folder (one of `owns`, as
 /// named or resolved) a folder or file that holds secrets there, or
-/// anywhere else what [`denied`] says.
-fn leads_into_secret(to: &Path, owns: &[PathBuf]) -> bool {
+/// anywhere else what [`denied`] says, by any other path too
+/// ([`Beside::shut`]).
+fn leads_into_secret(to: &Path, owns: &[PathBuf], look: &Beside) -> bool {
     if to.file_name().is_some_and(|name| recent::secret_name(&name.to_string_lossy())) {
         return true;
     }
-    match owns.iter().find_map(|own| to.strip_prefix(own).ok()) {
-        Some(rest) => pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")),
-        None => denied(to),
+    match owns.iter().find_map(|own| Some((own, to.strip_prefix(own).ok()?))) {
+        Some((own, rest)) => pill_proto::path_is_secret(&rest.to_string_lossy().replace('\\', "/")) || look.shut(to, Some(own)),
+        None => denied(to) || look.shut(to, None),
     }
 }
 
@@ -642,10 +667,19 @@ type FolderId = (u64, u64);
 #[cfg(target_os = "linux")]
 type Lies = (String, PathBuf);
 
-/// What is looked up once for places looked at beside each other.
+/// What is looked up once for places looked at beside each other: all those of
+/// one read, listing or index walk, or of one thread of a search's.
+#[derive(Default)]
 struct Beside {
     #[cfg(target_os = "linux")]
     mounts: Mounts,
+    /// What the walls these places are held to keep, by where it lies: of one
+    /// [`Walls`] alone ([`Sight::of`]).
+    #[cfg(target_os = "linux")]
+    walled: std::cell::OnceCell<Held>,
+    /// [`never_read`], by where each lies.
+    #[cfg(target_os = "linux")]
+    never: std::cell::OnceCell<Held>,
     /// The folders places are held to, by the path each is named by.
     #[cfg(unix)]
     roots: std::cell::RefCell<std::collections::HashMap<PathBuf, Rc<Root>>>,
@@ -661,12 +695,99 @@ struct Root {
 
 impl Beside {
     fn now() -> Beside {
-        Beside {
-            #[cfg(target_os = "linux")]
-            mounts: Mounts::now(),
-            #[cfg(unix)]
-            roots: std::cell::RefCell::default(),
+        #[cfg(target_os = "linux")]
+        {
+            Beside { mounts: Mounts::now(), ..Beside::default() }
         }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Beside::default()
+        }
+    }
+
+    /// What the system said when what is mounted could not be looked up, if it
+    /// could not: then no place is known not to be one that is held, and each is
+    /// taken for one.
+    fn unread(&self) -> Option<i32> {
+        #[cfg(target_os = "linux")]
+        {
+            // (With the layers, which are asked of nearly every place.)
+            if self.mounts.unread.is_none() {
+                self.mounts.layers();
+            }
+            self.mounts.unread.or(self.mounts.spent.get())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Refused, in the system's own words, where what is mounted could not be
+    /// looked up ([`Beside::unread`]): so of any path alike, asked for as
+    /// `shown`.
+    fn looked(&self, shown: &str) -> Result<(), String> {
+        self.unread().map_or(Ok(()), |code| Err(os_failed(shown, std::io::Error::from_raw_os_error(code))))
+    }
+
+    /// Whether `path` (resolved, or a name in a resolved folder) is never read
+    /// for where it lies, by another path than its own: in a folder that is
+    /// never read, by a mount or an overlay's layer, or in what is mounted in
+    /// one. With `own`, the thread's own folder it is in by its path, only by
+    /// what is mounted below that one: that folder may lie in `~/.pill`. What
+    /// its path says is [`denied`]'s.
+    ///
+    /// A project mounted in a thread's own folder is no more shut for it where
+    /// it is from ([`in_a_threads_folder`]).
+    fn shut(&self, path: &Path, own: Option<&Path>) -> bool {
+        if self.unread().is_some() {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = &self.mounts;
+            if mounts.once(path) {
+                return false;
+            }
+            let held = self.never.get_or_init(|| Held::of(mounts, never_read().iter().map(|never| (never.as_path(), Keeps::Never))));
+            let own_lies = own.and_then(|own| mounts.lies(own));
+            let kept = |lies: &Lies| !own_lies.as_ref().is_some_and(|(disk, at)| *disk == lies.0 && lies.1.starts_with(at)) && held.at(lies).next().is_some();
+            let way = mounts.way(path);
+            let stays_in_own = own.zip(own_lies.as_ref()).is_some_and(|(own, own_lies)| way.first().is_some_and(|(at, lies)| at == path && stays(path, lies, own, own_lies)));
+            if way.iter().filter(|(above, lies)| passes(above, lies, own, own_lies.as_ref())).any(|(above, lies)| mounts.placed(path, above, lies).iter().any(&kept)) {
+                return true;
+            }
+            let carried = |way: &Way| stays_in_own && own.is_some_and(|own| only_with(path, own, &way.on, &way.other));
+            mounts.ways_to(path).iter().filter(|way| !carried(way) && !in_a_threads_folder(&way.on) && !mounts.wide(way)).any(|way| denied(&way.other) || mounts.placed_above(way).iter().any(kept))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (path, own);
+            false
+        }
+    }
+
+    /// `path`, and each other path that leads there by which it has another device
+    /// and inode: a file has one in an overlay, and another in the layer that
+    /// keeps it, where a hard link to it has that one.
+    fn each_number(&self, path: &Path) -> Vec<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !self.mounts.once(&resolved) {
+                let id = |path: &Path| std::fs::symlink_metadata(path).ok().map(|meta| identity(&meta));
+                let mut seen: Vec<(u64, u64)> = id(&resolved).into_iter().collect();
+                let mut all = vec![path.to_path_buf()];
+                for (_, other) in self.mounts.others(&resolved) {
+                    if let Some(id) = id(&other).filter(|id| !seen.contains(id)) {
+                        seen.push(id);
+                        all.push(other);
+                    }
+                }
+                return all;
+            }
+        }
+        vec![path.to_path_buf()]
     }
 
     #[cfg(unix)]
@@ -705,6 +826,13 @@ impl Whereabouts {
             by_mounts: look.mounts.of(path),
             look,
         }
+    }
+
+    /// Refused, in the system's own words, where what is mounted could not be
+    /// looked up: by what other names any place goes is then not known, and none
+    /// is changed or told of. Said of the path asked for (`shown`).
+    pub fn looked(&self, shown: &str) -> Result<(), String> {
+        self.look.looked(shown)
     }
 
     /// The place, as it was given.
@@ -791,7 +919,7 @@ impl Whereabouts {
     /// nothing mounted between.
     #[cfg(target_os = "linux")]
     fn carried_with(&self, own: &Path, on: &Path, other: &Path) -> bool {
-        self.path.strip_prefix(own).ok().and_then(|rest| before(other, rest)).is_some_and(|own| own != on && own.starts_with(on))
+        only_with(&self.path, own, on, other)
     }
 
     /// Where the folder `own` is found too, for a place in it with nothing
@@ -820,18 +948,36 @@ impl Whereabouts {
     /// there). So what is below it on the way says no more than `own`'s own path
     /// does. `there` itself, where `own` alone is mounted there, or where it is
     /// not known what the folder above is.
+    ///
+    /// By a layer that only may be one ([`Mounts::layers_looked_for`]), no higher
+    /// than where the disk `there` is on is mounted, and only where `there` is
+    /// `own` itself in a layer of the overlay that is on, or the other way round:
+    /// each folder up to that is then `own`'s too. What is mounted at `there` from
+    /// elsewhere is lifted out of no folder by it.
     pub fn found_with(&self, there: &Path, own: &Path) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
             let mounts = &self.look.mounts;
-            let lies = |path: &Path| mounts.lies(path).map(|lies| mounts.aliases(&lies)).unwrap_or_default();
+            let lies = |path: &Path| mounts.lies(path).map(|lies| mounts.aliases_for_certain(&lies)).unwrap_or_default();
             let same = |one: &Path, other: &Path| {
                 let (one, other) = (lies(one), lies(other));
                 one.first().is_some_and(|at| other.contains(at)) || other.first().is_some_and(|at| one.contains(at))
             };
+            let all = &mounts.layers().all;
+            let copy = |one: &Lies, of: &Lies| one != of && (all.made_from(of).contains(one) || all.made_from(one).contains(of));
+            let top = mounts.passed(there).last().map(|(at, _)| *at);
+            let mut copied = mounts.lies(there).zip(mounts.lies(own)).filter(|(there, own)| copy(there, own));
             let (mut there, mut own) = (there, own);
             while let (Some(above), Some(own_above)) = (there.parent(), own.parent()) {
-                if there.file_name() != own.file_name() || !same(above, own_above) {
+                if there.file_name() != own.file_name() {
+                    break;
+                }
+                // One folder up on both disks, with nothing mounted between.
+                let up = |lies: Lies| Some((lies.0, lies.1.parent()?.to_path_buf()));
+                copied = copied
+                    .and_then(|(there, own)| up(there).zip(up(own)))
+                    .filter(|(there, own)| top.is_some_and(|top| above.starts_with(top)) && mounts.lies(above).as_ref() == Some(there) && mounts.lies(own_above).as_ref() == Some(own));
+                if copied.is_none() && !same(above, own_above) {
                     break;
                 }
                 (there, own) = (above, own_above);
@@ -843,6 +989,30 @@ impl Whereabouts {
             let _ = own;
             there.to_path_buf()
         }
+    }
+
+    /// What of this place is below each of `roots` that it is in
+    /// ([`Whereabouts::every_below`]), by its own path and by every other one
+    /// that leads here: so where a disk mounted in one is mounted elsewhere too.
+    pub fn below_by_any_path(&self, roots: &[PathBuf]) -> Vec<PathBuf> {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut all: Vec<PathBuf> = roots.iter().flat_map(|root| self.every_below(root, None)).collect();
+        #[cfg(target_os = "linux")]
+        if !self.look.mounts.once(&self.path) {
+            let mounts = &self.look.mounts;
+            let kept: Vec<Lies> = roots.iter().filter_map(|root| self.look.root(root).lies.clone()).collect();
+            let others = mounts.ways_to(&self.path).into_iter().flat_map(|way| mounts.placed_above(&way)).collect::<Vec<_>>();
+            all.extend(others.iter().flat_map(|(disk, at)| kept.iter().filter(move |(theirs, _)| theirs == disk).filter_map(move |(_, root)| Some(at.strip_prefix(root).ok()?.to_path_buf()))));
+        }
+        all
+    }
+
+    /// What the file here is on disk, a link to it followed: its device and
+    /// inode, and those it has in each layer it is kept in. Empty when none is
+    /// here.
+    #[cfg(unix)]
+    pub fn numbers(&self) -> Vec<(u64, u64)> {
+        self.look.each_number(&self.path).iter().filter_map(|path| std::fs::metadata(path).ok()).map(|meta| identity(&meta)).collect()
     }
 
     /// Whether `inner` is this place or lies inside it, by any name, mounted
@@ -1001,7 +1171,7 @@ impl Whereabouts {
 
     /// [`denied`], by any name.
     pub fn denied(&self) -> bool {
-        denied(&self.path) || never_read().iter().any(|never| self.below_on_disk(never, None).is_some())
+        denied(&self.path) || self.look.unread().is_some() || never_read().iter().any(|never| self.below_on_disk(never, None).is_some())
     }
 
     /// [`holds_denied`], by any name, mounted in it from elsewhere too.
@@ -1030,7 +1200,7 @@ impl Whereabouts {
     /// [`holds_denied`], by any name, for what lies in this folder itself: not
     /// for what is only mounted in it.
     pub fn keeps_denied(&self) -> bool {
-        let named = holds_denied(&self.path);
+        let named = holds_denied(&self.path) || self.look.unread().is_some();
         #[cfg(unix)]
         {
             named || self.keeps_denied_on_disk()
@@ -1057,7 +1227,7 @@ impl Whereabouts {
 
     /// [`Whereabouts::leaves_for`] a folder that is never read ([`denied`]).
     pub fn leaves_for_denied(&self, own: &Path) -> bool {
-        !self.stays_in(own) && never_read().iter().any(|never| self.below_on_disk(never, Some(own)).is_some())
+        self.look.unread().is_some() || !self.stays_in(own) && never_read().iter().any(|never| self.below_on_disk(never, Some(own)).is_some())
     }
 
     /// What this place itself is on disk, when it is a folder.
@@ -1136,6 +1306,66 @@ impl Whereabouts {
     }
 }
 
+/// Whether `other`, a path that leads to `path` by what is mounted at `on`,
+/// does only as what is mounted there holds `own`, which `path` is in.
+#[cfg(target_os = "linux")]
+fn only_with(path: &Path, own: &Path, on: &Path, other: &Path) -> bool {
+    path.strip_prefix(own).ok().and_then(|rest| before(other, rest)).is_some_and(|own| own != on && own.starts_with(on))
+}
+
+/// Whether `on`, where something is mounted, lies in a thread's own folder
+/// (`threads/<thread>/...`), by its path: a project the thread works in, not
+/// what its harnesses' homes are ([`THREAD_OVERLAYS`]), nor what holds secrets
+/// there (`proj/.aws`).
+#[cfg(target_os = "linux")]
+fn in_a_threads_folder(on: &Path) -> bool {
+    let parts: Vec<_> = on.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+    // The outermost: what is a secret's in there is so however it goes on.
+    let first = (0..parts.len().saturating_sub(2)).find(|at| THREADS_FOLDERS.contains(&parts[*at].as_ref()) && pill_proto::ThreadId::parse(&parts[*at + 1]).is_ok());
+    first.is_some_and(|at| !parts[at + 2].eq_ignore_ascii_case(THREAD_OVERLAYS) && !pill_proto::path_is_secret(&parts[at + 2..].join("/")))
+}
+
+/// Why a folder or file is held ([`Held`]).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeps {
+    /// Pill's data, or the folders of its threads' own.
+    Pills,
+    /// A file of Pill's kept elsewhere: its key.
+    Secret,
+    /// The keys and logins of the machine's user.
+    Vault,
+    /// What is never read ([`never_read`]).
+    Never,
+}
+
+/// Folders and files places are held to, by the disk each lies on and where on
+/// it: found for a place by the folders above it alone, however many there are.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Held(std::collections::HashMap<String, std::collections::HashMap<PathBuf, Vec<(PathBuf, Keeps)>>>);
+
+#[cfg(target_os = "linux")]
+impl Held {
+    /// Each of `all` (resolved), there or not.
+    fn of<'a>(mounts: &Mounts, all: impl Iterator<Item = (&'a Path, Keeps)>) -> Held {
+        let mut held = Held::default();
+        for (path, why) in all {
+            if let Some((disk, at)) = mounts.lies(path) {
+                held.0.entry(disk).or_default().entry(at).or_default().push((path.to_path_buf(), why));
+            }
+        }
+        held
+    }
+
+    /// Each of them that what lies at `lies` is, or is in: the place, by its
+    /// path from that one, and why it is held.
+    fn at<'a>(&'a self, (disk, at): &'a Lies) -> impl Iterator<Item = (PathBuf, Keeps)> + 'a {
+        let on = self.0.get(disk);
+        at.ancestors().filter_map(move |above| Some((on?.get(above)?, at.strip_prefix(above).ok()?))).flat_map(|(held, rest)| held.iter().map(move |(path, why)| (joined(path, rest), *why)))
+    }
+}
+
 /// `rest` in `folder`: `folder` itself, with no `/` after it, when there is
 /// none.
 #[cfg(target_os = "linux")]
@@ -1202,30 +1432,51 @@ fn folder_id(meta: std::io::Result<std::fs::Metadata>) -> Option<FolderId> {
 }
 
 /// What is mounted where, as this process sees it (`/proc/self/mountinfo`):
-/// which folder of which disk each path really is. None known where it cannot
-/// be read.
+/// which folder of which disk each path really is. Where it cannot be read,
+/// nothing is known of any path, and none is let through
+/// ([`Beside::unread`]).
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Mounts {
-    on: std::collections::HashMap<PathBuf, Vec<Mount>>,
-    /// [`Mounts::seen`], once asked for.
-    seen: std::cell::OnceCell<Seen>,
+    known: Arc<Known>,
+    /// What the system said when `mountinfo` could not be read.
+    unread: Option<i32>,
+    /// What it said when it had nothing left to look for a layer with
+    /// ([`spent`]).
+    spent: std::cell::Cell<Option<i32>>,
     /// [`Mounts::layers`], once asked for.
-    layers: std::cell::OnceCell<Layers>,
+    layers: std::cell::OnceCell<Arc<Layers>>,
+    /// The folder [`Mounts::once`] was last asked of a name in, and what it says
+    /// of every name there: none where that is not the same of each.
+    once: std::cell::RefCell<Option<(PathBuf, Option<bool>)>>,
     /// Where the folders something is mounted in lie, once asked for: most
     /// often hundreds are mounted in one.
     parents: std::cell::RefCell<std::collections::HashMap<PathBuf, Option<Lies>>>,
+    /// [`Mounts::keeps_machine`], by the folder asked of, what of its disk it was
+    /// looked for in, and where that is mounted: the same for all in the folder.
+    keeps: std::cell::RefCell<std::collections::HashMap<(PathBuf, Lies, PathBuf), bool>>,
     /// [`Mounts::carried`], by where it was asked of.
     carried: std::cell::RefCell<std::collections::HashMap<PathBuf, bool>>,
     /// [`Mounts::of`], by the path.
     of: std::cell::RefCell<std::collections::HashMap<PathBuf, Rc<ByMounts>>>,
-    /// Where the layers overlays name were found ([`Mounts::found`]).
-    found: std::sync::Arc<Found>,
 }
 
-/// Where each folder named as an overlay's layer was found, links followed.
+/// What one `mountinfo` says, and what was looked up of it: kept for every
+/// order while it says the same ([`Mounts::now`]).
 #[cfg(target_os = "linux")]
-type Found = std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>;
+#[derive(Default)]
+struct Known {
+    on: std::collections::HashMap<PathBuf, Vec<Mount>>,
+    /// Where each folder named as an overlay's layer was found, links followed,
+    /// and whether it is there ([`Mounts::found`]). Held only to look in it, never
+    /// while the disk is looked at.
+    found: std::sync::Mutex<std::collections::HashMap<PathBuf, (PathBuf, bool)>>,
+    /// [`Mounts::layers`], once each layer was looked for and answered.
+    layers: std::sync::OnceLock<Arc<Layers>>,
+    /// [`Mounts::seen`], once asked for, and those of its paths that are in
+    /// nothing mounted but `/`.
+    seen: std::sync::OnceLock<(Seen, std::collections::HashSet<PathBuf>)>,
+}
 
 /// Where something lies, by an overlay's layers or by the overlays made of it,
 /// and the folder on the layer's own disk that says so.
@@ -1262,168 +1513,36 @@ type Seen = std::collections::HashMap<String, Vec<(PathBuf, PathBuf)>>;
 #[cfg(target_os = "linux")]
 #[derive(Default)]
 struct Layers {
+    /// Every one that may be: by these a place is held.
+    all: Links,
+    /// Those that are for certain ([`Mounts::layers_looked_for`]): by these
+    /// alone is anything let through.
+    sure: Links,
+}
+
+/// Overlays and layers, each by the other.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Links {
     /// By an overlay's disk: its layers.
     of: std::collections::HashMap<String, Vec<Lies>>,
     /// By the disk a layer lies on, and where on it: the overlays made of it.
     on: std::collections::HashMap<String, std::collections::HashMap<PathBuf, Vec<String>>>,
 }
 
-/// How many overlays, each a layer of the next, a place is followed through:
-/// Linux stacks two.
 #[cfg(target_os = "linux")]
-const OVERLAYS_DEEP: usize = 8;
-
-/// One mount: the folder (or file) `root` of the disk `disk`, on `parent`.
-#[cfg(target_os = "linux")]
-struct Mount {
-    id: u64,
-    parent: u64,
-    /// None where what is mounted does not say which folder of it is.
-    disk: Option<String>,
-    root: PathBuf,
-    /// An overlay's layers, as it was given them ([`layers_named`]).
-    layers: Vec<PathBuf>,
-    /// Another machine's, over a network: a look at it may never end.
-    far: bool,
-}
-
-/// The kinds of disk that are another machine's ([`Mount::far`]).
-#[cfg(target_os = "linux")]
-const FAR: [&[u8]; 7] = [b"nfs", b"nfs4", b"cifs", b"smb3", b"smbfs", b"ceph", b"afs"];
-
-#[cfg(target_os = "linux")]
-impl Mounts {
-    fn now() -> Mounts {
-        // While nothing is mounted or taken off, an overlay's layers are where
-        // they were found: a layer is the folder it was as the overlay was made,
-        // whatever a link to it leads to since.
-        static LAST: std::sync::Mutex<Option<(Vec<u8>, std::sync::Arc<Found>)>> = std::sync::Mutex::new(None);
-        let Ok(text) = std::fs::read("/proc/self/mountinfo") else { return Mounts::default() };
-        let mut mounts = Mounts::read(&text);
-        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match last.as_ref().filter(|(known, _)| *known == text) {
-            Some((_, found)) => mounts.found = found.clone(),
-            None => *last = Some((text, mounts.found.clone())),
+impl Links {
+    fn add(&mut self, overlay: &str, layers: Vec<Lies>) {
+        for (disk, at) in &layers {
+            self.on.entry(disk.clone()).or_default().entry(at.clone()).or_default().push(overlay.to_owned());
         }
-        mounts
-    }
-
-    /// The mounts `mountinfo` (proc(5)) names: `36 35 98:0 /root /at rw master:1 - ext4 /dev/sda rw`.
-    fn read(mountinfo: &[u8]) -> Mounts {
-        let mut mounts = Mounts::default();
-        for line in mountinfo.split(|byte| *byte == b'\n') {
-            let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
-            let [id, parent, disk, root, at, rest @ ..] = fields.as_slice() else { continue };
-            let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
-            let (Some(id), Some(parent)) = (number(id), number(parent)) else { continue };
-            let dash = rest.iter().position(|field| *field == b"-");
-            let after = |nth: usize| dash.and_then(|dash| rest.get(dash + nth)).copied().unwrap_or_default();
-            let (kind, disk, root) = (after(1), String::from_utf8_lossy(disk).into_owned(), unescaped(root));
-            let (disk, root) = match kind.starts_with(b"nfs").then(|| nfs_folder(&disk, after(2), &root)) {
-                Some(Some((server, folder))) => (Some(server), folder),
-                Some(None) => (None, root),
-                None => (Some(disk), root),
-            };
-            let layers = if kind == b"overlay" { layers_named(after(3)) } else { Vec::new() };
-            mounts.on.entry(unescaped(at)).or_default().push(Mount { id, parent, disk, root, layers, far: FAR.contains(&kind) });
-        }
-        mounts
-    }
-
-    /// Each path something is mounted on, and where what is found there lies:
-    /// none another mount hides.
-    fn seen(&self) -> &Seen {
-        self.seen.get_or_init(|| {
-            let mut seen = Seen::new();
-            for on in self.on.keys() {
-                let mut passed = self.passed(on);
-                let Some((_, mount)) = passed.pop().filter(|(at, _)| *at == on) else { continue };
-                if passed.iter().all(|(at, _)| at.parent().is_none()) {
-                    self.carried.borrow_mut().insert(on.clone(), false);
-                }
-                if let Some(disk) = &mount.disk {
-                    seen.entry(disk.clone()).or_default().push((on.clone(), mount.root.clone()));
-                }
-            }
-            seen
-        })
-    }
-
-    /// The overlays mounted, by where their layers lie. A layer is named as it
-    /// was where the overlay was made. One that lies on the overlay's own disk
-    /// by that name here is none that can be reached: in a container, the host's
-    /// path of a layer leads nowhere but into the container's own `/`.
-    fn layers(&self) -> &Layers {
-        self.layers.get_or_init(|| {
-            let mut layers = Layers::default();
-            for mount in self.on.values().flatten().filter(|mount| !mount.layers.is_empty()) {
-                let Some(overlay) = mount.disk.as_ref().filter(|disk| !layers.of.contains_key(*disk)) else { continue };
-                let lies = mount.layers.iter().filter_map(|layer| self.lies(&self.found(layer)));
-                let lies: Vec<Lies> = lies.filter(|(disk, _)| disk != overlay).collect();
-                for (disk, at) in &lies {
-                    layers.on.entry(disk.clone()).or_default().entry(at.clone()).or_default().push(overlay.clone());
-                }
-                layers.of.insert(overlay.clone(), lies);
-            }
-            layers
-        })
-    }
-
-    /// The folder a layer named `layer` is, links followed: looked for once
-    /// ([`Mounts::now`]), and as it is named where it cannot be (a container is
-    /// told its layers by the host's paths), or where it is another machine's,
-    /// which may never answer.
-    fn found(&self, layer: &Path) -> PathBuf {
-        let named = without_dots(layer);
-        if self.passed(&named).last().is_some_and(|(_, mount)| mount.far) {
-            return named;
-        }
-        let mut found = self.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(known) = found.get(layer) {
-            return known.clone();
-        }
-        let real = std::fs::canonicalize(layer).unwrap_or(named);
-        found.insert(layer.to_path_buf(), real.clone());
-        real
-    }
-
-    /// What the mounts say of `path`.
-    fn of(&self, path: &Path) -> Rc<ByMounts> {
-        if let Some(known) = self.of.borrow().get(path) {
-            return known.clone();
-        }
-        let way = self.way(path).into_iter().map(|(above, lies)| (above, self.aliases(&lies))).collect();
-        let of = Rc::new(ByMounts { way, others: Default::default(), apart: Default::default(), mounted: Default::default() });
-        self.of.borrow_mut().insert(path.to_path_buf(), of.clone());
-        of
-    }
-
-    /// Where what lies at `lies` lies, itself first, by the layers overlays are
-    /// made of: what is in an overlay is in its layers, and what is in a layer
-    /// is in each overlay made of it. There or not: what is made in a layer is
-    /// found in the overlay from then on. But never from one layer up to an
-    /// overlay and down into another: what is in a project's folder is not in
-    /// the folder that takes the changes made over it.
-    fn aliases(&self, lies: &Lies) -> Vec<Lies> {
-        each_once(self.told(lies).into_iter().map(|(lies, _)| lies))
-    }
-
-    /// [`Mounts::aliases`], each with the layer's own folder that says so: more
-    /// than once, where more than one does.
-    fn told(&self, lies: &Lies) -> Vec<Told> {
-        self.made_of(self.made_from(lies), false)
-    }
-
-    /// Where all that is in the folder that lies at `lies` lies: that folder
-    /// ([`Mounts::told`]), and each overlay with a layer in it, whole.
-    fn holds(&self, lies: &Lies) -> Vec<Told> {
-        self.made_of(self.made_from(lies), true)
+        self.of.insert(overlay.to_owned(), layers);
     }
 
     /// Where what lies at `lies` lies, itself first, and in each layer of the
     /// overlay it is in.
     fn made_from(&self, lies: &Lies) -> Vec<Lies> {
-        let of = &self.layers().of;
+        let of = &self.of;
         let mut all = vec![lies.clone()];
         let mut from = 0;
         for _ in 0..OVERLAYS_DEEP {
@@ -1449,7 +1568,7 @@ impl Mounts {
     /// in; with `holding`, those with a layer in it too, whole. Each with the
     /// folder, in one of `folders`, that is found there.
     fn made_of(&self, folders: Vec<Lies>, holding: bool) -> Vec<Told> {
-        let on = &self.layers().on;
+        let on = &self.on;
         let mut all: Vec<Told> = folders.into_iter().map(|lies| (lies.clone(), lies)).collect();
         if on.is_empty() {
             return all;
@@ -1476,6 +1595,442 @@ impl Mounts {
             from = to;
         }
         all
+    }
+}
+
+/// A layer as an overlay was given it, and what is at that name here.
+#[cfg(target_os = "linux")]
+struct Given {
+    name: PathBuf,
+    /// Where what is there lies: none for the overlay's own disk.
+    here: Option<Lies>,
+    /// It may be where the first `/` was moved to ([`Mounts::moved`]), whatever is
+    /// at its name here.
+    moved: bool,
+    /// Nothing is there, or a link.
+    gone: bool,
+    /// It is there by that very name, and no link.
+    sure: bool,
+}
+
+/// How many overlays, each a layer of the next, a place is followed through:
+/// Linux stacks two.
+#[cfg(target_os = "linux")]
+const OVERLAYS_DEEP: usize = 8;
+
+/// One mount: the folder (or file) `root` of the disk `disk`, on `parent`.
+#[cfg(target_os = "linux")]
+struct Mount {
+    id: u64,
+    parent: u64,
+    /// None where what is mounted does not say which folder of it is.
+    disk: Option<String>,
+    root: PathBuf,
+    /// An overlay's layers, as it was given them ([`layers_named`]).
+    layers: Vec<PathBuf>,
+    /// Another machine's, over a network: a look at it may never end.
+    far: bool,
+    /// A program's, which anyone may be let mount in a folder of his own.
+    fuse: bool,
+}
+
+/// The kinds of disk that are another machine's ([`Mount::far`]). A virtual
+/// machine's share of its host's disk (`virtiofs`, `9p`) is none, nor is a
+/// program's view of this machine's own (`fuse.overlayfs`, `fuseblk`).
+#[cfg(target_os = "linux")]
+const FAR: &[&[u8]] = &[
+    b"nfs",
+    b"nfs4",
+    b"cifs",
+    b"smb3",
+    b"smbfs",
+    b"ceph",
+    b"afs",
+    b"glusterfs",
+    b"davfs",
+    b"fuse.sshfs",
+    b"fuse.rclone",
+    b"fuse.s3fs",
+    b"fuse.gcsfuse",
+    b"fuse.goofys",
+    b"fuse.davfs",
+    b"fuse.curlftpfs",
+    b"fuse.glusterfs",
+    b"fuse.gvfsd-fuse",
+    b"fuse.mount-s3",
+    b"fuse.s3ql",
+];
+
+/// What the system said, where it had nothing left to look with (too many files
+/// open, no memory): that says nothing of what was looked for, and a layer not
+/// found for it would be open.
+#[cfg(target_os = "linux")]
+fn spent(err: &std::io::Error) -> Option<i32> {
+    err.raw_os_error().filter(|code| [libc::EMFILE, libc::ENFILE, libc::ENOMEM].contains(code))
+}
+
+#[cfg(target_os = "linux")]
+impl Mounts {
+    fn now() -> Mounts {
+        Mounts::of_text(std::fs::read("/proc/self/mountinfo"))
+    }
+
+    /// [`Mounts::now`], of what reading `mountinfo` gave.
+    fn of_text(text: std::io::Result<Vec<u8>>) -> Mounts {
+        // While nothing is mounted or taken off, all of this is as it was: an
+        // overlay's layer is the folder it was as the overlay was made, whatever
+        // a link to it leads to since.
+        static LAST: std::sync::Mutex<Option<(Vec<u8>, Arc<Known>)>> = std::sync::Mutex::new(None);
+        let unread = |code: i32| Mounts { unread: Some(code), ..Mounts::default() };
+        let text = match text {
+            Ok(text) => text,
+            Err(err) => return unread(err.raw_os_error().unwrap_or(libc::EIO)),
+        };
+        let last = || LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(known) = last().as_ref().filter(|(was, _)| *was == text).map(|(_, known)| known.clone()) {
+            return Mounts { known, ..Mounts::default() };
+        }
+        let mounts = Mounts::read(&text);
+        // (At least what this was read from is mounted. In a plain `chroot` the
+        // disk `/` is on is not named, as it is mounted at no path there: the
+        // rest is, and goes by that, but a folder of that disk bound elsewhere in
+        // there is known by its device and inode alone.)
+        if mounts.known.on.is_empty() {
+            return unread(libc::EIO);
+        }
+        *last() = Some((text, mounts.known.clone()));
+        mounts
+    }
+
+    /// These mounts, for another thread of the same search.
+    fn shared(&self) -> (Arc<Known>, Arc<Layers>) {
+        (self.known.clone(), self.layers().clone())
+    }
+
+    /// The mounts `mountinfo` (proc(5)) names: `36 35 98:0 /root /at rw master:1 - ext4 /dev/sda rw`.
+    fn read(mountinfo: &[u8]) -> Mounts {
+        let mut known = Known::default();
+        for line in mountinfo.split(|byte| *byte == b'\n') {
+            let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
+            let [id, parent, disk, root, at, rest @ ..] = fields.as_slice() else { continue };
+            let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
+            let (Some(id), Some(parent)) = (number(id), number(parent)) else { continue };
+            let dash = rest.iter().position(|field| *field == b"-");
+            let after = |nth: usize| dash.and_then(|dash| rest.get(dash + nth)).copied().unwrap_or_default();
+            let (kind, disk, root) = (after(1), String::from_utf8_lossy(disk).into_owned(), unescaped(root));
+            let (disk, root) = match kind.starts_with(b"nfs").then(|| nfs_folder(&disk, after(2), &root)) {
+                Some(Some((server, folder))) => (Some(server), folder),
+                Some(None) => (None, root),
+                None => (Some(disk), root),
+            };
+            let layers = if kind == b"overlay" { layers_named(after(3)) } else { Vec::new() };
+            known.on.entry(unescaped(at)).or_default().push(Mount { id, parent, disk, root, layers, far: FAR.contains(&kind), fuse: kind.starts_with(b"fuse") });
+        }
+        Mounts { known: Arc::new(known), ..Mounts::default() }
+    }
+
+    /// Each path something is mounted on, and where what is found there lies:
+    /// none another mount hides.
+    fn seen(&self) -> &Seen {
+        &self.known.seen.get_or_init(|| {
+            let (mut seen, mut on_top) = (Seen::new(), std::collections::HashSet::new());
+            for on in self.known.on.keys() {
+                let mut passed = self.passed(on);
+                let Some((_, mount)) = passed.pop().filter(|(at, _)| *at == on) else { continue };
+                if passed.iter().all(|(at, _)| at.parent().is_none()) {
+                    on_top.insert(on.clone());
+                }
+                if let Some(disk) = &mount.disk {
+                    seen.entry(disk.clone()).or_default().push((on.clone(), mount.root.clone()));
+                }
+            }
+            (seen, on_top)
+        }).0
+    }
+
+    /// The overlays mounted, by where their layers lie. A layer is named as it
+    /// was where the overlay was made. One that lies on the overlay's own disk
+    /// by that name here is none that can be reached: in a container, the host's
+    /// path of a layer leads nowhere but into the container's own `/`. But for
+    /// those found where the machine's first `/` was moved to ([`Mounts::moved`]).
+    fn layers(&self) -> &Arc<Layers> {
+        self.layers.get_or_init(|| {
+            if let Some(known) = self.known.layers.get() {
+                return known.clone();
+            }
+            let (layers, answered) = self.layers_looked_for(|path| canonical(path).inspect_err(|err| self.spent.set(self.spent.get().or(spent(err)))));
+            let layers = Arc::new(layers);
+            // (Where a look failed for now, it is made again by the next order.)
+            if answered { self.known.layers.get_or_init(|| layers).clone() } else { layers }
+        })
+    }
+
+    /// [`Mounts::layers`], each found by `resolve`, and whether every look was
+    /// answered.
+    ///
+    /// Each place that may be a layer is one, however many answer to a name:
+    /// what is in it is held as what is in the overlay, and one more holds only
+    /// more. But only one that is at the very name the overlay was given, and
+    /// nowhere else, is `sure`, and lets anything through ([`Mounts::spans`]): a
+    /// folder in the `/` that was moved, or what a link leads to, may be of
+    /// anyone's making.
+    fn layers_looked_for(&self, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Layers, bool) {
+        let (mut layers, mut answered) = (Layers::default(), true);
+        let below = std::cell::OnceCell::new();
+        for mount in self.known.on.values().flatten().filter(|mount| !mount.layers.is_empty()) {
+            let Some(overlay) = mount.disk.as_ref().filter(|disk| !layers.all.of.contains_key(*disk)) else { continue };
+            let mut named: Vec<Given> = Vec::new();
+            for layer in &mount.layers {
+                let (layer, sure) = self.given(layer, overlay, &resolve);
+                answered &= sure;
+                named.push(layer);
+            }
+            let moved: Vec<&Path> = named.iter().filter(|layer| layer.moved).map(|layer| layer.name.as_path()).collect();
+            let (first, sure) = if moved.is_empty() { (Vec::new(), true) } else { self.moved(&moved, overlay, below.get_or_init(|| self.mounted_below()), &resolve) };
+            answered &= sure;
+            let (mut all, mut certain): (Vec<Lies>, Vec<Lies>) = (Vec::new(), Vec::new());
+            for layer in &named {
+                let before = all.len();
+                for old in &first {
+                    let (at, sure) = self.lies_there(old, &layer.name, overlay, &resolve);
+                    answered &= sure;
+                    all.extend(at);
+                }
+                let (Some(here), there) = (&layer.here, all.len() > before) else { continue };
+                // Nothing is at its name here, and it is where it was.
+                if layer.gone && there {
+                    continue;
+                }
+                all.push(here.clone());
+                // (What the name leads to in the first `/`, where that is mounted
+                // now, may be anything there.)
+                if layer.sure && !there && !first.iter().any(|old| layer.name.starts_with(old)) {
+                    certain.push(here.clone());
+                }
+            }
+            layers.all.add(overlay, each_once(all));
+            layers.sure.add(overlay, each_once(certain));
+        }
+        (layers, answered)
+    }
+
+    /// The layer of `overlay` it was given as `layer`, and what is at that name
+    /// here; and whether the look was answered.
+    fn given(&self, layer: &Path, overlay: &String, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Given, bool) {
+        let name = without_dots(layer);
+        let passed = self.passed(&name);
+        let far = passed.last().is_some_and(|(_, mount)| mount.far);
+        let through = passed.iter().any(|(_, mount)| mount.disk.as_ref() == Some(overlay));
+        // Where the first `/` was moved to the very path of a layer in it, that
+        // one is mounted in there.
+        let twice = name.strip_prefix("/").ok().filter(|rest| !rest.as_os_str().is_empty()).map(|rest| name.join(rest));
+        let inside = twice.is_some_and(|twice| self.known.on.contains_key(&twice) && self.is_another(&twice, overlay));
+        if !through {
+            let ((found, there), answered) = self.found(layer, resolve);
+            let here = self.lies(&found);
+            return (Given { here, moved: inside, gone: false, sure: there && !inside && found == name, name }, answered);
+        }
+        // A name that goes through the overlay itself is read as it is written: a
+        // link there is one that whoever may write in the overlay may have made.
+        let here = self.lies(&name).filter(|(disk, _)| disk != overlay);
+        let (there, answered) = match &here {
+            // On a disk mounted there, only if it is there: that may have been
+            // mounted since (a new `/run`).
+            Some(_) if !far => match resolve(&name) {
+                Ok(real) => (real == name, true),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, true),
+                // (Not for this user to look at: taken for there.)
+                Err(err) => (true, err.kind() == std::io::ErrorKind::PermissionDenied),
+            },
+            _ => (true, true),
+        };
+        (Given { here, moved: true, gone: !there, sure: there && !inside, name }, answered)
+    }
+
+    /// The folder a layer named `layer` is, links followed, with whether it is
+    /// there, and whether that was answered: looked for once ([`Mounts::now`]), and as it is named where it
+    /// is not there (a container is told its layers by the host's paths), or
+    /// where it is another machine's, which may never answer. A look that failed
+    /// for any other reason may not the next time: it is not kept. (What was not
+    /// looked at, or not for this user to, is taken for there.)
+    fn found(&self, layer: &Path, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> ((PathBuf, bool), bool) {
+        let named = without_dots(layer);
+        if self.passed(&named).last().is_some_and(|(_, mount)| mount.far) {
+            return ((named, true), true);
+        }
+        let known = || self.known.found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(found) = known().get(layer) {
+            return (found.clone(), true);
+        }
+        let real = match resolve(layer) {
+            Ok(real) => (real, true),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (named, false),
+            Err(_) => return ((named, true), false),
+        };
+        (known().entry(layer.to_path_buf()).or_insert(real).clone(), true)
+    }
+
+    /// Each mount in another that is not at `/`, by its path from that one (as
+    /// if that were `/`), and where those are. Not a program's
+    /// ([`Mount::fuse`]): anyone may be let make one, wherever he likes.
+    fn mounted_below(&self) -> std::collections::HashMap<PathBuf, Vec<PathBuf>> {
+        let mut below: std::collections::HashMap<PathBuf, Vec<PathBuf>> = std::collections::HashMap::new();
+        for on in self.known.on.keys() {
+            let mut passed = self.passed(on);
+            if !passed.pop().is_some_and(|(at, mount)| at == on && !mount.fuse) {
+                continue;
+            }
+            let holders = passed.iter().filter(|(at, mount)| *at != on && at.parent().is_some() && !mount.fuse);
+            for at in each_once(holders.map(|(at, _)| at.to_path_buf())) {
+                if let Ok(rest) = on.strip_prefix(&at) {
+                    below.entry(Path::new("/").join(rest)).or_default().push(at);
+                }
+            }
+        }
+        below
+    }
+
+    /// Where the `/` that `overlay` was made in is now, when a `pivot_root` made
+    /// the overlay `/` and moved the first to a folder (`/rom`, `/oldroot`), and
+    /// whether each look was answered: where one of `layers`, as it was given
+    /// them, is found by its name from there, on a disk that is mounted there
+    /// just as it was, whatever is at that name here (`below`,
+    /// [`Mounts::mounted_below`]). A mount is what tells: a plain folder of the
+    /// layer's name anyone may make, wherever he may write. One in a disk that is
+    /// mounted so may be of his making too: so each place that answers is one,
+    /// every layer is looked for in each ([`Mounts::lies_there`]), and none is
+    /// for certain.
+    ///
+    /// So these layers are not found, and what they keep is open by their paths:
+    ///
+    /// - of a first `/` with none of them on a disk mounted in it: all plain
+    ///   folders of its own, or that disk moved out of it since;
+    /// - in a container given the host's `/` (`-v /:/host`), those that are on
+    ///   the host's root disk: nothing is mounted at them there, and by name
+    ///   `/host/var/lib/docker/...` is any folder;
+    /// - those named by way of a link, in the first `/` or in the overlay.
+    fn moved(&self, layers: &[&Path], overlay: &str, below: &std::collections::HashMap<PathBuf, Vec<PathBuf>>, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Vec<PathBuf>, bool) {
+        let (mut first, mut answered) = (Vec::new(), true);
+        for (name, mounted) in layers.iter().flat_map(|name| name.ancestors().filter(|above| above.parent().is_some()).map(move |above| (name, above))) {
+            for old in below.get(mounted).into_iter().flatten() {
+                let on = old.join(mounted.strip_prefix("/").unwrap_or(mounted));
+                if !self.is_another(old, overlay) || !self.is_another(&on, overlay) {
+                    continue;
+                }
+                let (at, sure) = self.lies_there(old, name, overlay, &resolve);
+                answered &= sure;
+                first.extend(at.map(|_| old.clone()));
+            }
+        }
+        (each_once(first), answered)
+    }
+
+    /// Whether `path` lies on a disk that is not `overlay`, nor a program's, nor
+    /// another machine's.
+    fn is_another(&self, path: &Path, overlay: &str) -> bool {
+        self.passed(path).last().is_some_and(|(_, mount)| !mount.far && !mount.fuse && mount.disk.as_deref().is_some_and(|disk| disk != overlay))
+    }
+
+    /// Where the layer of `overlay` named `name` in the `/` that is at `old` now
+    /// lies, and whether the look was answered: none where it is not there, or is
+    /// only by way of a link. That may lead up to the top of its disk, and all of
+    /// it would then pass for the layer.
+    fn lies_there(&self, old: &Path, name: &Path, overlay: &str, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> (Option<Lies>, bool) {
+        let there = joined(old, name.strip_prefix("/").unwrap_or(name));
+        if !self.is_another(&there, overlay) {
+            return (None, true);
+        }
+        match resolve(&there) {
+            Ok(real) => (self.lies(&there).filter(|_| real == there), true),
+            Err(err) => (None, err.kind() == std::io::ErrorKind::NotFound),
+        }
+    }
+
+    /// Whether `path` is found by no other path, by what is mounted, nor in an
+    /// overlay's layer, nor is a folder on the way there: so is most of most
+    /// machines, and nothing more is then looked at. Most often the same of every
+    /// name in one folder: remembered for the last.
+    fn once(&self, path: &Path) -> bool {
+        if self.unread.is_some() || self.spent.get().is_some() {
+            return false;
+        }
+        let Some(folder) = path.parent().filter(|_| !self.known.on.contains_key(path)) else { return !self.twice(path).0 };
+        let known = self.once.borrow().as_ref().filter(|(last, _)| last == folder).map(|(_, once)| *once);
+        let all = known.unwrap_or_else(|| {
+            let all = match self.twice(folder) {
+                (true, _) => Some(false),
+                (false, true) => None,
+                (false, false) => Some(true),
+            };
+            *self.once.borrow_mut() = Some((folder.to_path_buf(), all));
+            all
+        });
+        all.unwrap_or_else(|| !self.twice(path).0)
+    }
+
+    /// Whether `path`, or a folder on the way there, is found by another path or
+    /// is in an overlay's layer or an overlay made of any; and whether something
+    /// in it may be, though it is not.
+    fn twice(&self, path: &Path) -> (bool, bool) {
+        let layers = &self.layers().all;
+        let mut inside = false;
+        for (above, (disk, at)) in self.way(path) {
+            let on = layers.on.get(&disk);
+            if layers.of.get(&disk).is_some_and(|layers| !layers.is_empty()) || on.is_some_and(|on| at.ancestors().any(|at| on.contains_key(at))) {
+                return (true, true);
+            }
+            let here = above == path;
+            inside |= here && on.is_some_and(|on| on.keys().any(|layer| layer.starts_with(&at)));
+            for (on, root) in self.seen().get(&disk).into_iter().flatten() {
+                match at.strip_prefix(root) {
+                    Ok(rest) if joined(on, rest) != above => return (true, true),
+                    Ok(_) => {}
+                    Err(_) => inside |= here && root.starts_with(&at),
+                }
+            }
+        }
+        (false, inside)
+    }
+
+    /// What the mounts say of `path`.
+    fn of(&self, path: &Path) -> Rc<ByMounts> {
+        if let Some(known) = self.of.borrow().get(path) {
+            return known.clone();
+        }
+        let way = self.way(path).into_iter().map(|(above, lies)| (above, self.aliases(&lies))).collect();
+        let of = Rc::new(ByMounts { way, others: Default::default(), apart: Default::default(), mounted: Default::default() });
+        self.of.borrow_mut().insert(path.to_path_buf(), of.clone());
+        of
+    }
+
+    /// Where what lies at `lies` lies, itself first, by the layers overlays are
+    /// made of: what is in an overlay is in its layers, and what is in a layer
+    /// is in each overlay made of it. There or not: what is made in a layer is
+    /// found in the overlay from then on. But never from one layer up to an
+    /// overlay and down into another: what is in a project's folder is not in
+    /// the folder that takes the changes made over it.
+    fn aliases(&self, lies: &Lies) -> Vec<Lies> {
+        each_once(self.told(lies).into_iter().map(|(lies, _)| lies))
+    }
+
+    /// [`Mounts::aliases`], each with the layer's own folder that says so: more
+    /// than once, where more than one does.
+    fn told(&self, lies: &Lies) -> Vec<Told> {
+        let layers = &self.layers().all;
+        layers.made_of(layers.made_from(lies), false)
+    }
+
+    /// [`Mounts::aliases`], by the layers that are for certain alone.
+    fn aliases_for_certain(&self, lies: &Lies) -> Vec<Lies> {
+        let layers = &self.layers().sure;
+        each_once(layers.made_of(layers.made_from(lies), false).into_iter().map(|(lies, _)| lies))
+    }
+
+    /// Where all that is in the folder that lies at `lies` lies: that folder
+    /// ([`Mounts::told`]), and each overlay with a layer in it, whole.
+    fn holds(&self, lies: &Lies) -> Vec<Told> {
+        let layers = &self.layers().all;
+        layers.made_of(layers.made_from(lies), true)
     }
 
     /// Every other path that leads where `path` (resolved) does, there or not,
@@ -1509,8 +2064,31 @@ impl Mounts {
     /// found through: that may be made over the whole machine as well.
     fn wide(&self, way: &Way) -> bool {
         let Some(whole) = &way.whole else { return self.carried(&way.on) };
-        let layer = || self.layers().on.contains_key(&whole.0) && way.from.1.ancestors().take_while(|folder| **folder != whole.1 && folder.starts_with(&whole.1)).any(|folder| self.spans(&(whole.0.clone(), folder.to_path_buf()), &way.on));
-        self.says_nothing(whole, &way.on) || layer()
+        self.says_nothing(whole, &way.on) || (self.layers().sure.on.contains_key(&whole.0) && self.keeps_machine(&way.from.1, whole, &way.on))
+    }
+
+    /// Whether `folder` (of the disk `whole` is of), or one it is in below
+    /// `whole`, is a layer of the machine, or of what the folder `on` is in:
+    /// [`Mounts::spans`], as mounted at `on`.
+    fn keeps_machine(&self, folder: &Path, whole: &Lies, on: &Path) -> bool {
+        if folder == whole.1 || !folder.starts_with(&whole.1) {
+            return false;
+        }
+        let above = folder.parent().is_some_and(|above| {
+            let key = (above.to_path_buf(), whole.clone(), on.to_path_buf());
+            if let Some(known) = self.keeps.borrow().get(&key) {
+                return *known;
+            }
+            let keeps = self.keeps_machine(above, whole, on);
+            let mut known = self.keeps.borrow_mut();
+            // (A walk of a whole disk goes through no few folders.)
+            if known.len() >= 4096 {
+                known.clear();
+            }
+            known.insert(key, keeps);
+            keeps
+        });
+        above || self.spans(&(whole.0.clone(), folder.to_path_buf()), on)
     }
 
     /// [`Mounts::wide`], of the folder that lies at `whole` alone.
@@ -1522,17 +2100,21 @@ impl Mounts {
     /// machine, holds it (the top of a disk that `/` is a folder of), or holds
     /// the folder `on` is in: itself, or as a layer those are made of. (What is
     /// at `/` is mounted in nothing.) Never by the layers `whole` is made of
-    /// itself: a folder is not all an overlay with it is made over.
+    /// itself: a folder is not all an overlay with it is made over. Nor by one
+    /// that only may be a layer.
     fn spans(&self, whole: &Lies, on: &Path) -> bool {
         let Some(parent) = on.parent() else { return false };
         let held = [self.lies_kept(Path::new("/")), self.lies_kept(parent)];
-        self.made_of(vec![whole.clone()], false).iter().any(|((disk, whole), _)| held.iter().flatten().any(|(theirs, at)| theirs == disk && at.starts_with(whole)))
+        self.layers().sure.made_of(vec![whole.clone()], false).iter().any(|((disk, whole), _)| held.iter().flatten().any(|(theirs, at)| theirs == disk && at.starts_with(whole)))
     }
 
     /// Whether what is mounted at `on` is so only with a folder it is in, by
     /// one that [`Mounts::spans`]: it is mounted at that folder's own path too
     /// (`mount --rbind / /mnt/host` puts `/work`'s disk at `/mnt/host/work`).
     fn carried(&self, on: &Path) -> bool {
+        if self.known.seen.get().is_some_and(|(_, on_top)| on_top.contains(on)) {
+            return false;
+        }
         if let Some(known) = self.carried.borrow().get(on) {
             return *known;
         }
@@ -1583,6 +2165,20 @@ impl Mounts {
         way
     }
 
+    /// Where `path` lies, as `above`, a folder on the way there, does at `lies`
+    /// ([`Mounts::way`]), by an overlay's layers too.
+    fn placed(&self, path: &Path, above: &Path, lies: &Lies) -> Vec<Lies> {
+        let rest = path.strip_prefix(above).unwrap_or(Path::new(""));
+        self.aliases(lies).into_iter().map(|(disk, at)| (disk, joined(&at, rest))).collect()
+    }
+
+    /// Where the other path of `way` lies by the folders it goes through before
+    /// what is mounted there: in whose folder that is mounted.
+    fn placed_above(&self, way: &Way) -> Vec<Lies> {
+        let above = self.way(&way.other).into_iter().filter(|(above, _)| *above != way.on && way.on.starts_with(above));
+        above.flat_map(|(above, lies)| self.placed(&way.other, &above, &lies)).collect()
+    }
+
     /// The mounts passed on the way to `path`, each by where it is: walked
     /// from `/` as the system walks it, onto each mount on the way that lies on
     /// the one before, so one another hides is never taken.
@@ -1591,7 +2187,7 @@ impl Mounts {
         let mut way: Vec<&Path> = path.ancestors().collect();
         way.reverse();
         for at in way {
-            let Some(here) = self.on.get(at) else { continue };
+            let Some(here) = self.known.on.get(at) else { continue };
             let next = |on: Option<&(&Path, &Mount)>| {
                 here.iter().rev().find(|mount| match on {
                     Some((_, on)) => mount.parent == on.id && mount.id != on.id,
@@ -1813,7 +2409,8 @@ pub fn list(order: &ListFolder) -> FolderPage {
 /// inside a thread's own folder is listed there ([`Places::in_state`]).
 pub fn list_in(order: &ListFolder, threads: Option<&Path>) -> FolderPage {
     let mut page = FolderPage { id: order.id.clone(), path: order.path.clone(), ..FolderPage::default() };
-    let listed = Places::in_state(&order.within, None, threads).and_then(|places| list_inner(order, &places));
+    let look = Beside::now();
+    let listed = look.looked(&order.path).and_then(|()| Places::in_state(&order.within, None, threads)).and_then(|places| list_inner(order, &places, &look));
     match listed {
         Ok((entries, after)) => {
             page.entries = entries;
@@ -1840,30 +2437,32 @@ pub fn list_in(order: &ListFolder, threads: Option<&Path>) -> FolderPage {
 pub fn list_in_walled(order: &ListFolder, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>) -> FolderPage {
     let mut page = FolderPage { id: order.id.clone(), path: order.path.clone(), ..FolderPage::default() };
     let withheld = std::cell::Cell::new(false);
-    let listed = held_to_host(walls, &order.path, HostUse::List).and_then(|()| {
+    let look = Rc::new(Beside::now());
+    let sight = walls.map(|walls| Sight::of(walls, look.clone()));
+    let listed = looked(sight.as_ref(), &look, &order.path).and_then(|()| held_to_host(sight.as_ref(), &order.path, HostUse::List)).and_then(|()| {
         let places = Places::in_state(&order.within, own, threads)?;
-        let folder = places.inside(&order.path)?;
-        let verdict = match walls {
-            Some(walls) => {
-                let verdict = walls.verdict(&folder, false, &order.path)?;
-                walls.host_folder(&folder, &order.path, HostUse::List)?;
+        let folder = inside_and_there(&places, sight.as_ref(), &order.path, &look)?.1;
+        let verdict = match &sight {
+            Some(sight) => {
+                let verdict = sight.verdict(&folder, false, &order.path)?;
+                sight.host_folder(&folder, &order.path, HostUse::List)?;
                 Some(verdict)
             }
             None => None,
         };
         list_entries(&folder, order, |path| {
             let link = path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink());
-            if let Some(walls) = walls {
-                let sealed = verdict == Some(Verdict::ThreadsParent) && path.file_name().is_some_and(|name| walls.hides_entry(&name.to_string_lossy()));
-                if sealed || if link { walls.by_name(path) == Verdict::Walled } else { walls.hides_pills_own(path) } {
+            if let Some(sight) = &sight {
+                let sealed = verdict == Some(Verdict::ThreadsParent) && path.file_name().is_some_and(|name| sight.walls.hides_entry(&name.to_string_lossy()));
+                if sealed || if link { sight.by_place(path) == Verdict::Walled } else { sight.hides_pills_own(path) } {
                     return true;
                 }
             }
-            if places.hides(path) {
+            if places.hides(path, &look) {
                 withheld.set(true);
                 return true;
             }
-            !link && walls.is_some_and(|walls| walls.hides_host_entry(path))
+            !link && sight.as_ref().is_some_and(|sight| sight.hides_host_entry(path))
         })
     });
     match listed {
@@ -1877,9 +2476,28 @@ pub fn list_in_walled(order: &ListFolder, own: Option<&Path>, threads: Option<&P
     page
 }
 
-fn list_inner(order: &ListFolder, places: &Places) -> Result<(Vec<FolderEntry>, Option<String>), String> {
-    let folder = places.inside(&order.path)?;
-    list_entries(&folder, order, |path| places.hides(path))
+fn list_inner(order: &ListFolder, places: &Places, look: &Beside) -> Result<(Vec<FolderEntry>, Option<String>), String> {
+    let folder = places.inside_beside(&order.path, look)?.1;
+    list_entries(&folder, order, |path| places.hides(path, look))
+}
+
+/// [`Beside::looked`], and as the walls a read is held to were made
+/// ([`Sight::looked`]).
+fn looked(sight: Option<&Sight<'_>>, look: &Beside, shown: &str) -> Result<(), String> {
+    sight.map_or_else(|| look.looked(shown), |sight| sight.looked(shown))
+}
+
+/// [`Places::inside_beside`], for a read held to walls: what is Pill's own by
+/// another path is said to be missing before a word of the places, as what lies
+/// in one is refused in other words than what is not there.
+fn inside_and_there(places: &Places, sight: Option<&Sight<'_>>, path: &str, look: &Beside) -> Result<(PathBuf, PathBuf), String> {
+    let inside = places.inside_beside(path, look);
+    if let (Err(_), Some(sight)) = (&inside, sight) {
+        if std::fs::canonicalize(expand(path)).is_ok_and(|resolved| sight.walled_elsewhere(&resolved)) {
+            return Err(sight.walls.missing(path));
+        }
+    }
+    inside
 }
 
 /// A page of `folder` (resolved), leaving out what `hides` says. Sorted
@@ -1949,10 +2567,10 @@ enum Named<'a> {
 }
 
 impl Named<'_> {
-    fn hides(&self, path: &Path, folder: impl FnOnce() -> bool) -> bool {
+    fn hides(&self, path: &Path, look: &Beside, folder: impl FnOnce() -> bool) -> bool {
         match self {
-            Named::Whole(places) => places.hides(path),
-            Named::Folders => !folder() || denied(path),
+            Named::Whole(places) => places.hides(path, look),
+            Named::Folders => !folder() || denied(path) || look.shut(path, None),
         }
     }
 }
@@ -1961,19 +2579,23 @@ impl Named<'_> {
 /// none of them is on this machine); `None`, held to no such thing.
 fn list_held(order: &ListFolder, walls: Option<&Walls>, allowed: Option<Option<Places>>) -> FolderPage {
     let mut page = FolderPage { id: order.id.clone(), path: order.path.clone(), ..FolderPage::default() };
-    let listed = held_to_host(walls, &order.path, HostUse::List).and_then(|()| resolve_unrestricted(&order.path)).and_then(|folder| {
-        let verdict = match walls {
-            Some(walls) => {
-                let verdict = walls.verdict(&folder, false, &order.path)?;
-                walls.host_folder(&folder, &order.path, HostUse::List)?;
+    let look = Rc::new(Beside::now());
+    let sight = walls.map(|walls| Sight::of(walls, look.clone()));
+    // (A member's own is held to nothing that a mount could lead past.)
+    let known = if walls.is_some() || allowed.is_some() { looked(sight.as_ref(), &look, &order.path) } else { Ok(()) };
+    let listed = known.and_then(|()| held_to_host(sight.as_ref(), &order.path, HostUse::List)).and_then(|()| resolve_unrestricted(&order.path)).and_then(|folder| {
+        let verdict = match &sight {
+            Some(sight) => {
+                let verdict = sight.verdict(&folder, false, &order.path)?;
+                sight.host_folder(&folder, &order.path, HostUse::List)?;
                 Some(verdict)
             }
             None => None,
         };
         let named = match &allowed {
             None => None,
-            Some(Some(places)) if places.holds(&folder) => Some(Named::Whole(places)),
-            Some(_) if denied(&folder) => return Err(format!("{} holds keys, logins or Pill's own state, and is never read", order.path)),
+            Some(Some(places)) if places.holds_beside(&folder, &look) => Some(Named::Whole(places)),
+            Some(_) if denied(&folder) || look.shut(&folder, None) => return Err(format!("{} holds keys, logins or Pill's own state, and is never read", order.path)),
             Some(_) => Some(Named::Folders),
         };
         page.folders_only = named.as_ref().map(|named| matches!(named, Named::Folders));
@@ -1983,7 +2605,7 @@ fn list_held(order: &ListFolder, walls: Option<&Walls>, allowed: Option<Option<P
         let glob = order.glob.as_deref().filter(|glob| !glob.trim().is_empty()).map(glob::Glob::new).transpose()?;
         if order.depth.unwrap_or(1) > 1 {
             let root_parent = verdict == Some(Verdict::ThreadsParent);
-            return Ok((folder.clone(), list_tree(&folder, order, walls, glob.as_ref(), root_parent, named.as_ref())?));
+            return Ok((folder.clone(), list_tree(&folder, order, (sight.as_ref(), &look), glob.as_ref(), root_parent, named.as_ref())?));
         }
         // Held to the walls entry by entry, before the page is cut: in a
         // `threads` folder every thread's it may not see, and in any other
@@ -1996,12 +2618,12 @@ fn list_held(order: &ListFolder, walls: Option<&Walls>, allowed: Option<Option<P
             if glob.as_ref().is_some_and(|glob| !glob.matches(&name)) {
                 return true;
             }
-            if named.as_ref().is_some_and(|named| named.hides(path, || path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))) {
+            if named.as_ref().is_some_and(|named| named.hides(path, &look, || path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))) {
                 return true;
             }
-            match (walls, verdict) {
-                (Some(walls), Some(Verdict::ThreadsParent)) => walls.hides_entry(&name) || walls.is_walled_identity(path),
-                (Some(walls), Some(Verdict::Open)) => walls.hides_open_entry(path),
+            match (&sight, verdict) {
+                (Some(sight), Some(Verdict::ThreadsParent)) => sight.hides_in_threads(path),
+                (Some(sight), Some(Verdict::Open)) => sight.hides_open_entry(path),
                 _ => false,
             }
         };
@@ -2038,7 +2660,7 @@ const TREE_SEEN_MOST: usize = 50_000;
 /// at every folder on the way: one walled is left out with all it holds.
 /// `glob` keeps the entries it matches; folders are gone into all the same.
 /// What `named` leaves out is neither named nor gone into.
-fn list_tree(folder: &Path, order: &ListFolder, walls: Option<&Walls>, glob: Option<&glob::Glob>, root_parent: bool, named: Option<&Named<'_>>) -> Result<(Vec<FolderEntry>, Option<String>, bool), String> {
+fn list_tree(folder: &Path, order: &ListFolder, (sight, look): (Option<&Sight<'_>>, &Beside), glob: Option<&glob::Glob>, root_parent: bool, named: Option<&Named<'_>>) -> Result<(Vec<FolderEntry>, Option<String>, bool), String> {
     let depth = order.depth.unwrap_or(1).clamp(1, pill_proto::NODE_TREE_DEPTH_MOST) as usize;
     let limit = order.limit.map_or(pill_proto::NODE_TREE_LIMIT as usize, |limit| (limit as usize).clamp(1, pill_proto::NODE_LIST_MOST as usize));
     let hidden_too = order.include_hidden.unwrap_or(false);
@@ -2072,21 +2694,21 @@ fn list_tree(folder: &Path, order: &ListFolder, walls: Option<&Walls>, glob: Opt
             let shown = format!("{prefix}{name}");
             let mut item = entry_of(name.clone(), &path);
             item.name = shown.clone();
-            if named.is_some_and(|named| named.hides(&path, || item.kind == FileKind::Folder)) {
+            if named.is_some_and(|named| named.hides(&path, look, || item.kind == FileKind::Folder)) {
                 continue;
             }
             let mut parent_here = false;
-            if let Some(walls) = walls {
+            if let Some(sight) = sight {
                 let verdict = if item.kind == FileKind::Folder {
-                    walls.verdict(&path, false, &shown).ok()
+                    sight.verdict(&path, false, &shown).ok()
                 } else if in_parent {
                     None
                 } else {
                     // A file by its name, and (on Unix) by what it really
                     // is: a hard link to a record file is walled as it is.
-                    Some(walls.by_name(&path)).filter(|v| *v != Verdict::Walled && !(item.kind == FileKind::File && walls.is_walled_identity(&path)))
+                    Some(sight.by_place(&path)).filter(|v| *v != Verdict::Walled && !(item.kind == FileKind::File && sight.walls.is_walled_identity(&path)))
                 };
-                let verdict = verdict.filter(|_| !walls.hides_host_entry(&path));
+                let verdict = verdict.filter(|_| !sight.hides_host_entry(&path));
                 match verdict {
                     None => continue,
                     Some(verdict) => parent_here = verdict == Verdict::ThreadsParent,
@@ -2215,15 +2837,18 @@ pub fn read_in_walled(order: &ReadFile, own: Option<&Path>, threads: Option<&Pat
 
 fn read_inner(order: &ReadFile, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, piece: &mut FilePiece) -> Result<(), String> {
     let lines = lines::Lines::of(order).transpose()?;
-    held_to_host(walls, &order.path, HostUse::Read)?;
-    let (root, path) = Places::in_state(&order.within, own, threads)?.inside_under(&order.path)?;
-    if let Some(walls) = walls {
-        walls.verdict(&path, true, &order.path)?;
-        walls.host_file(&path, &order.path)?;
+    let look = Rc::new(Beside::now());
+    let sight = walls.map(|walls| Sight::of(walls, look.clone()));
+    looked(sight.as_ref(), &look, &order.path)?;
+    held_to_host(sight.as_ref(), &order.path, HostUse::Read)?;
+    let (root, path) = inside_and_there(&Places::in_state(&order.within, own, threads)?, sight.as_ref(), &order.path, &look)?;
+    if let Some(sight) = &sight {
+        sight.verdict(&path, true, &order.path)?;
+        sight.host_file(&path, &order.path)?;
     }
     let file = open_file_under(&root, &path, &order.path)?;
-    if let Some(walls) = walls {
-        walls.opened(&path, &file, &order.path)?;
+    if let Some(sight) = &sight {
+        sight.opened(&path, &file, &order.path)?;
     }
     read_opened(file, &order.path, order.offset, order.length, lines.as_ref(), piece)
 }
@@ -2254,12 +2879,15 @@ pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> File
             return piece;
         }
     };
-    let read = held_to_host(walls, &order.path, HostUse::Read)
+    let sight = walls.map(Sight::now);
+    let known = sight.as_ref().map_or(Ok(()), |sight| sight.looked(&order.path));
+    let read = known
+        .and_then(|()| held_to_host(sight.as_ref(), &order.path, HostUse::Read))
         .and_then(|()| resolve_unrestricted(&order.path))
-        .and_then(|path| match walls {
-            Some(walls) => {
-                walls.verdict(&path, true, &order.path)?;
-                walls.host_file(&path, &order.path)?;
+        .and_then(|path| match &sight {
+            Some(sight) => {
+                sight.verdict(&path, true, &order.path)?;
+                sight.host_file(&path, &order.path)?;
                 Ok(path)
             }
             None => Ok(path),
@@ -2267,8 +2895,8 @@ pub fn read_unrestricted_walled(order: &ReadFile, walls: Option<&Walls>) -> File
         // Opened a part at a time from `/`, none of them a link: the very
         // file the resolved path was looked at as, never one swapped in.
         .and_then(|path| open_plain_file(&path, &order.path).map(|file| (path, file)))
-        .and_then(|(path, file)| match walls {
-            Some(walls) => walls.opened(&path, &file, &order.path).map(|()| file),
+        .and_then(|(path, file)| match &sight {
+            Some(sight) => sight.opened(&path, &file, &order.path).map(|()| file),
             None => Ok(file),
         })
         .and_then(|file| read_opened(file, &order.path, order.offset, order.length, lines.as_ref(), &mut piece));
@@ -2385,6 +3013,11 @@ enum Verdict {
 /// node's `local-node/key`; a node's own key file,
 /// [`Walls::with_secret_files`]), whose inodes are taken when the walls
 /// are made; any other file of Pill's is held by the folders it lies in.
+///
+/// On Linux, by where the mounts say a place lies too ([`Sight`]): a folder
+/// below one of Pill's, or below one of the user's keys', mounted elsewhere;
+/// a disk mounted in one, where it is mounted besides; and the layers an
+/// overlay keeps them in, where what is there has other inodes.
 #[derive(Clone, Debug)]
 pub struct Walls {
     /// `<data>`, resolved, a part at a time.
@@ -2393,6 +3026,13 @@ pub struct Walls {
     roots: Vec<Vec<String>>,
     /// `<data>/threads` and `<data>/sandbox-packs`, resolved.
     folders: Vec<Vec<String>>,
+    /// All of those as they are named on disk, `folders` last, to be found by
+    /// where each lies ([`Sight`]).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    places: Vec<PathBuf>,
+    /// The files of [`Walls::with_secret_files`], resolved.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    secrets: Vec<PathBuf>,
     /// The threads it may see, by id, lower-cased.
     allowed: Vec<String>,
     /// The keys and logins of the machine's user, by where they really lie.
@@ -2402,6 +3042,10 @@ pub struct Walls {
     nested: Nested,
     #[cfg(any(unix, windows))]
     ids: WallIds,
+    /// What is mounted could not be looked up as they were made
+    /// ([`Beside::unread`]): what the files are in an overlay's layers is not
+    /// known, so any file may be one of them.
+    unread: Option<i32>,
 }
 
 /// The machine's user's keys and logins as an agent's read is held off them
@@ -2534,21 +3178,24 @@ fn ids_below(from: impl IntoIterator<Item = PathBuf>, most: usize, skipped: &dyn
 impl Nested {
     fn ids(&self, allowed: &[String]) -> &VaultIds {
         self.ids.get_or_init(|| {
-            let mut out = VaultIds::default();
-            for secrets in &self.secrets {
-                out.truncated |= ids_below([secrets.clone()], NESTED_SEEN_MOST, &|_| false, &mut out.ids);
+            // Each folder in the layers it is kept in too, on a count of its own.
+            let look = Beside::now();
+            let mut out = VaultIds { truncated: look.unread().is_some(), ..VaultIds::default() };
+            let numbered = |folders: &[PathBuf]| -> Vec<PathBuf> { folders.iter().flat_map(|folder| look.each_number(folder)).collect() };
+            for secrets in numbered(&self.secrets) {
+                out.truncated |= ids_below([secrets], NESTED_SEEN_MOST, &|_| false, &mut out.ids);
             }
             // More of these than are looked at refuses nothing: an ordinary
             // file with two names is changed as any other.
-            for folder in &self.folders {
-                ids_below([folder.clone()], NESTED_SEEN_MOST, &shared_by_links, &mut out.ids);
+            for folder in numbered(&self.folders) {
+                ids_below([folder], NESTED_SEEN_MOST, &shared_by_links, &mut out.ids);
             }
             let is_allowed = |thread: &Path| thread.file_name().is_some_and(|name| allowed.contains(&name.to_string_lossy().to_lowercase()));
             let in_each = |folders: &[PathBuf]| -> Vec<PathBuf> { folders.iter().flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten()).map(|thread| thread.path()).collect() };
-            let threads = in_each(&self.threads);
+            let threads = in_each(&numbered(&self.threads));
             // (Whether the thread is one it may see, and a home of its.)
             let mut homes: Vec<(bool, PathBuf)> = threads.iter().map(|thread| (is_allowed(thread), thread.join(THREAD_OVERLAYS))).collect();
-            homes.extend(in_each(&self.apart).into_iter().map(|home| (is_allowed(&home), home)));
+            homes.extend(in_each(&numbered(&self.apart)).into_iter().map(|home| (is_allowed(&home), home)));
             homes.sort_by_key(|(own, _)| !own);
             for (own, home) in homes {
                 ids_below([home], if own { NESTED_SEEN_MOST } else { OVERLAYS_SEEN_MOST }, &shared_by_links, &mut out.ids);
@@ -2675,8 +3322,9 @@ impl HostVaults {
     #[cfg(any(unix, windows))]
     fn ids(&self) -> &VaultIds {
         self.ids.get_or_init(|| {
-            let mut out = VaultIds::default();
-            for vault in &self.paths {
+            let look = Beside::now();
+            let mut out = VaultIds { truncated: look.unread().is_some(), ..VaultIds::default() };
+            for vault in self.paths.iter().flat_map(|vault| look.each_number(vault)) {
                 let mut seen = 0;
                 let mut left = std::collections::VecDeque::from([vault.clone()]);
                 while let Some(path) = left.pop_front() {
@@ -2715,15 +3363,15 @@ fn host_parts(path: &Path) -> Vec<String> {
 /// and logins before anything of it is looked at: refused by its name alone,
 /// there or not. Nothing for a member's own (`walls` none), nor for a path
 /// in Pill's own data, which the walls refuse as one not there.
-fn held_to_host(walls: Option<&Walls>, asked: &str, using: HostUse) -> Result<(), String> {
-    let Some(walls) = walls else { return Ok(()) };
+fn held_to_host(sight: Option<&Sight<'_>>, asked: &str, using: HostUse) -> Result<(), String> {
+    let Some(sight) = sight else { return Ok(()) };
     let named = named_path(asked);
-    if walls.by_name(&named) == Verdict::Walled {
+    if sight.by_place(&named) == Verdict::Walled {
         return Ok(());
     }
     match using {
-        HostUse::Read => (walls.host.read(&named) != HostRead::Never).then_some(()).ok_or_else(|| host_never_read(asked)),
-        _ => walls.host_folder(&named, asked, using),
+        HostUse::Read => (sight.host_read(&named) != HostRead::Never).then_some(()).ok_or_else(|| host_never_read(asked)),
+        _ => sight.host_folder(&named, asked, using),
     }
 }
 
@@ -2767,6 +3415,7 @@ impl Walls {
         let resolved = resolved_as_far_as_there(data);
         let roots: Vec<PathBuf> = roots.iter().map(|root| resolved_as_far_as_there(root)).filter(|root| *root != resolved).collect();
         let folders: Vec<PathBuf> = THREADS_FOLDERS.iter().map(|name| resolved_as_far_as_there(&resolved.join(name))).collect();
+        let look = Beside::now();
         #[cfg(any(unix, windows))]
         let ids = {
             #[cfg(unix)]
@@ -2774,7 +3423,11 @@ impl Walls {
             #[cfg(windows)]
             let id = |path: &Path| pill_platform::sealed_root::FileIdentity::of_path(path).ok();
             let mut records = Vec::new();
-            for dir in std::iter::once(&resolved).chain(roots.iter()) {
+            // Each folder by its other paths too, where it is another on disk:
+            // a file there has its own number, and hard links by that one.
+            let numbered = |dirs: &mut dyn Iterator<Item = &PathBuf>| -> Vec<PathBuf> { dirs.flat_map(|dir| look.each_number(dir)).collect() };
+            let dirs = numbered(&mut std::iter::once(&resolved).chain(roots.iter()));
+            for dir in &dirs {
                 for name in RECORD_FILES {
                     for end in RECORD_ENDS {
                         records.extend(id(&dir.join(format!("{name}{end}"))));
@@ -2785,32 +3438,45 @@ impl Walls {
                 }
                 records.extend(id(&LOCAL_NODE_KEY.iter().fold(dir.clone(), |path, part| path.join(part))));
             }
-            WallIds { walled: std::iter::once(&resolved).chain(roots.iter()).filter_map(|dir| id(dir)).collect(), folders: folders.iter().filter_map(|dir| id(dir)).collect(), records }
+            WallIds { walled: dirs.iter().filter_map(|dir| id(dir)).collect(), folders: numbered(&mut folders.iter()).iter().filter_map(|dir| id(dir)).collect(), records }
         };
         Walls {
             data: vec![folded_parts(&resolved)],
             roots: roots.iter().map(|root| folded_parts(root)).collect(),
             folders: folders.iter().map(|folder| folded_parts(folder)).collect(),
+            places: std::iter::once(resolved).chain(roots).chain(folders).collect(),
+            secrets: Vec::new(),
             allowed: allowed.iter().map(|thread| thread.trim().to_lowercase()).filter(|thread| !thread.is_empty()).collect(),
             host: HostVaults::of(&expand("~")),
             nested: Nested::default(),
             #[cfg(any(unix, windows))]
             ids,
+            unread: look.unread(),
         }
     }
 
     /// These walls, with each of `files` (a node's own key file,
     /// `PILL_NODE_KEY_FILE`, wherever it lies) held as Pill's secrets are
     /// (on Unix, by what each really is): never read for an agent by that
-    /// path or by any hard link to it. A file not there is passed over.
+    /// path or by any hard link to it, nor on Linux by any other path that
+    /// leads there ([`Sight`]). A folder is passed over.
     pub fn with_secret_files(mut self, files: &[PathBuf]) -> Walls {
         #[cfg(unix)]
-        for file in files {
-            if let Some(meta) = std::fs::metadata(file).ok().filter(|meta| meta.is_file()) {
-                let id = identity(&meta);
-                if !self.ids.records.contains(&id) {
-                    self.ids.records.push(id);
+        {
+            let look = Beside::now();
+            self.unread = self.unread.or(look.unread());
+            let is_file = |path: &PathBuf| std::fs::metadata(path).ok().filter(|meta| meta.is_file());
+            for file in files.iter().filter(|file| is_file(file).is_some()) {
+                for id in look.each_number(file).iter().filter_map(is_file).map(|meta| identity(&meta)) {
+                    if !self.ids.records.contains(&id) {
+                        self.ids.records.push(id);
+                    }
                 }
+            }
+        }
+        for file in files.iter().filter(|file| !file.is_dir()).map(|file| resolved_as_far_as_there(file)) {
+            if !self.secrets.contains(&file) {
+                self.secrets.push(file);
             }
         }
         #[cfg(windows)]
@@ -2823,8 +3489,6 @@ impl Walls {
                 }
             }
         }
-        #[cfg(not(any(unix, windows)))]
-        let _ = files;
         self
     }
 
@@ -2834,64 +3498,6 @@ impl Walls {
     pub fn with_home(mut self, home: &Path) -> Walls {
         self.host = HostVaults::of(home);
         self
-    }
-
-    /// Whether a file at `resolved`, named `asked`, may be read, held to the
-    /// machine's keys and logins: never one of them, whatever link led there.
-    /// A project's `.env` only by its own name, which is what the member is
-    /// asked about; a public key only as a file of its own, no link.
-    fn host_file(&self, resolved: &Path, asked: &str) -> Result<(), String> {
-        let named = named_path(asked);
-        let (as_named, as_is) = (self.host.read(&named), self.host.read(resolved));
-        if as_named == HostRead::Never || as_is == HostRead::Never {
-            return Err(host_never_read(asked));
-        }
-        if as_named == HostRead::PublicKey || as_is == HostRead::PublicKey {
-            let plain = as_named == HostRead::PublicKey && as_is == HostRead::PublicKey && std::fs::symlink_metadata(&named).is_ok_and(|meta| meta.is_file());
-            return if plain { Ok(()) } else { Err(host_never_read(asked)) };
-        }
-        if as_is == HostRead::Env && as_named != HostRead::Env {
-            return Err(format!("{asked} leads to a project's .env file: read it by its own path, so its owner is asked"));
-        }
-        Ok(())
-    }
-
-    /// Whether the folder at `path` (as named, or resolved), asked as
-    /// `asked`, may be listed or searched, held to the machine's keys and
-    /// logins.
-    fn host_folder(&self, path: &Path, asked: &str, using: HostUse) -> Result<(), String> {
-        if using == HostUse::List && self.host.is_ssh(path) {
-            return Ok(());
-        }
-        match self.host.read(path) {
-            HostRead::Never => Err(host_never_read(asked)),
-            _ => Ok(()),
-        }
-    }
-
-    /// Whether a listing leaves out its entry `path` as one of the machine's
-    /// keys and logins: by its name, by where a link leads, and in the SSH
-    /// folder everything but a public key that is a file of its own. The SSH
-    /// folder itself is named, as it is listed.
-    fn hides_host_entry(&self, path: &Path) -> bool {
-        match self.host.read(path) {
-            HostRead::Never => !self.host.is_ssh(path),
-            HostRead::PublicKey => !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()),
-            HostRead::Open | HostRead::Env => self.link_to_vault(path),
-        }
-    }
-
-    /// Whether `path` is a link that leads to one of the machine's keys and
-    /// logins, looked at as [`leads_to_secret`] looks at one.
-    fn link_to_vault(&self, path: &Path) -> bool {
-        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-            && leads_via(path, &[], link_looks(), LINK_WAIT, Arc::new(canonical), &|to| matches!(self.host.read(to), HostRead::Never | HostRead::PublicKey))
-    }
-
-    /// Whether a search passes `path` over: one of the machine's keys and
-    /// logins, a public key, a project's `.env`, or a link to any of them.
-    fn unsearched(&self, path: &Path) -> bool {
-        self.host.read(path) != HostRead::Open || self.link_to_vault(path)
     }
 
     /// Whether the file opened as `file` is one of the machine's keys and
@@ -2938,35 +3544,6 @@ impl Walls {
         VaultLink::No
     }
 
-    /// Whether the file read as a public key at `resolved` holds a private
-    /// one (a key renamed `.pub`), looked at whole. The file is left at its
-    /// start; one that cannot be looked at, or is larger than any public key
-    /// ([`KEY_PROBE`]), is taken for one.
-    fn holds_private_key(&self, resolved: &Path, file: &std::fs::File) -> bool {
-        if self.host.read(resolved) != HostRead::PublicKey {
-            return false;
-        }
-        let mut file = file;
-        let mut head = Vec::new();
-        let read = file.take(KEY_PROBE + 1).read_to_end(&mut head).and_then(|_| file.seek(SeekFrom::Start(0)));
-        read.is_err() || head.len() as u64 > KEY_PROBE || memchr::memmem::find(&head, b"PRIVATE KEY").is_some()
-    }
-
-    /// What was opened for a read of `asked`, `resolved` before it was,
-    /// looked at again: never a record file by a link swapped in since, nor
-    /// a key by a hard link to it.
-    fn opened(&self, resolved: &Path, file: &std::fs::File, asked: &str) -> Result<(), String> {
-        #[cfg(any(unix, windows))]
-        if self.is_record_file(file) {
-            return Err(self.missing(asked));
-        }
-        match self.vault_link(file) {
-            VaultLink::Unsure => Err(host_link_unsure(asked)),
-            VaultLink::No if !self.holds_private_key(resolved, file) => Ok(()),
-            _ => Err(host_never_read(asked)),
-        }
-    }
-
     /// What `resolved` is by the names of its parts.
     fn by_name(&self, resolved: &Path) -> Verdict {
         let parts = folded_parts(resolved);
@@ -2988,6 +3565,17 @@ impl Walls {
             return Verdict::Walled;
         }
         Verdict::Open
+    }
+
+    /// The own folder of a thread this read may see that `path` is in, by its
+    /// name.
+    #[cfg(target_os = "linux")]
+    fn own_folder_of(&self, path: &Path) -> Option<PathBuf> {
+        // (Last among them, one for each of [`THREADS_FOLDERS`].)
+        self.places.iter().rev().take(self.folders.len()).find_map(|folder| {
+            let thread = path.strip_prefix(folder).ok()?.components().next()?;
+            self.allowed.contains(&thread.as_os_str().to_string_lossy().to_lowercase()).then(|| folder.join(thread))
+        })
     }
 
     /// What `resolved` is by what each folder on the way, and the file
@@ -3167,39 +3755,12 @@ impl Walls {
         Ok(state)
     }
 
-    /// What `resolved` (a file when `file`, else a folder) is to this read,
-    /// or why it is refused, as the request named it (`shown`): by its
-    /// names first, so a walled path is said to be missing and never tells
-    /// what the system would have said of it; then (on Unix) by what it
-    /// really is, a failure to look being the system's own words (a
-    /// permission wanted keeps its hint), never read past.
-    fn verdict(&self, resolved: &Path, file: bool, shown: &str) -> Result<Verdict, String> {
-        let by_name = match self.by_name(resolved) {
-            Verdict::ThreadsParent if file => Verdict::Walled,
-            other => other,
-        };
-        if by_name == Verdict::Walled {
-            return Err(self.missing(shown));
-        }
-        #[cfg(any(unix, windows))]
-        let by_name = match self.by_identity(resolved, file) {
-            Ok(Verdict::Walled) => return Err(self.missing(shown)),
-            Ok(by_identity) => by_name.max(by_identity),
-            Err(err) => return Err(os_failed(shown, err)),
-        };
-        // Nowhere else is what a file really is looked at: never read.
-        #[cfg(not(any(unix, windows)))]
-        return Err(self.missing(shown));
-        #[cfg(any(unix, windows))]
-        Ok(by_name)
-    }
-
     /// Whether the file opened as `file` is a record file of Pill's, by
     /// what it really is: on Windows a file whose identity cannot be read
     /// is taken for one (never read).
     #[cfg(unix)]
     fn is_record_file(&self, file: &std::fs::File) -> bool {
-        file.metadata().is_ok_and(|meta| self.ids.records.contains(&identity(&meta)))
+        self.unread.is_some() || file.metadata().is_ok_and(|meta| self.ids.records.contains(&identity(&meta)))
     }
 
     #[cfg(windows)]
@@ -3249,6 +3810,9 @@ impl Walls {
     pub(crate) fn keeps_identity(&self, id: (u64, u64), names: u64) -> Option<Kept> {
         if self.ids.records.contains(&id) {
             return Some(Kept::Known);
+        }
+        if self.unread.is_some() {
+            return Some(Kept::Unsure);
         }
         if names <= 1 {
             return None;
@@ -3301,6 +3865,9 @@ impl Walls {
     pub fn is_walled_identity(&self, path: &Path) -> bool {
         #[cfg(unix)]
         {
+            if self.unread.is_some() {
+                return true;
+            }
             // Nothing of Pill's there to be: no look at the entry at all.
             if self.ids.walled.is_empty() && self.ids.records.is_empty() {
                 return false;
@@ -3362,16 +3929,10 @@ impl Walls {
     /// leaves out its entry `path`: Pill's own data by its name (`~/.pill`
     /// in the home folder, a node's state, a hub's) or by what it really is
     /// ([`Walls::is_walled_identity`], [`Walls::is_overlays_identity`]), and
-    /// the machine's keys and logins ([`Walls::hides_host_entry`]).
+    /// the machine's keys and logins ([`Sight::hides_host_entry`]). Of one
+    /// entry alone: a listing looks at all of its own beside each other.
     pub fn hides_open_entry(&self, path: &Path) -> bool {
-        self.hides_pills_own(path) || self.hides_host_entry(path)
-    }
-
-    /// The part of [`Walls::hides_open_entry`] that is never told of, not
-    /// even that something was left out: Pill's own data and what a sealed
-    /// compartment holds, never the machine's keys and logins.
-    fn hides_pills_own(&self, path: &Path) -> bool {
-        self.by_name(path) == Verdict::Walled || self.is_walled_identity(path) || self.is_overlays_identity(path)
+        Sight::now(self).hides_open_entry(path)
     }
 
     /// What a refused path is said as: the words of one not there
@@ -3379,6 +3940,384 @@ impl Walls {
     /// own failure ([`with_failure`]) as a missing one's is.
     pub fn missing(&self, shown: &str) -> String {
         os_failed(shown, std::io::Error::from_raw_os_error(2))
+    }
+}
+
+/// [`Walls`], for the places of one read, one listing, or one thread of a
+/// search's: with what is mounted, looked up once for all of them ([`Beside`]).
+/// By a place's own path the walls say what it is ([`Walls::by_name`]); this
+/// says it by every other path that leads there as well, a folder's mounted
+/// elsewhere and those of the layers an overlay is made of, as if it were asked
+/// for by Pill's own path or by the user's.
+struct Sight<'a> {
+    walls: &'a Walls,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    look: Rc<Beside>,
+    /// The last place looked at: each is asked of more than once.
+    #[cfg(target_os = "linux")]
+    last: std::cell::RefCell<Option<(PathBuf, Rc<Stands>)>>,
+}
+
+/// What a place is by its other paths ([`Sight::stands`]).
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct Stands {
+    pills: Verdict,
+    /// Whether a listing of a `threads` folder leaves it out: not for being no
+    /// thread's, as a name there by its own path is not.
+    hidden: bool,
+    /// What it is of the machine's keys and logins, by the strictest of them.
+    host: HostRead,
+    /// It is the SSH folder, by every path that is one of the keys and logins.
+    ssh: bool,
+}
+
+/// What a place is by one path to it, in Pill's data.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stand {
+    /// In the folder of a thread this read may see.
+    Own,
+    /// A project mounted in the folder of one it may not.
+    Project,
+    /// A disk mounted in the folder of one it may not.
+    Disk,
+    Parent,
+    /// Straight in a `threads` folder, and no thread's.
+    Loose,
+    Walled,
+}
+
+/// Where on another path to a place what leads there is mounted: how many
+/// names the place is below that, and whether a whole disk is.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+struct Mounted {
+    names: usize,
+    disk: bool,
+}
+
+/// How strictly a read of one of the machine's keys and logins is held.
+#[cfg(target_os = "linux")]
+fn strictness(read: HostRead) -> u8 {
+    match read {
+        HostRead::Open => 0,
+        HostRead::Env => 1,
+        HostRead::PublicKey => 2,
+        HostRead::Never => 3,
+    }
+}
+
+impl<'a> Sight<'a> {
+    fn now(walls: &'a Walls) -> Sight<'a> {
+        Sight::of(walls, Rc::new(Beside::now()))
+    }
+
+    /// `look`: held to no other walls before.
+    fn of(walls: &'a Walls, look: Rc<Beside>) -> Sight<'a> {
+        Sight {
+            walls,
+            look,
+            #[cfg(target_os = "linux")]
+            last: std::cell::RefCell::default(),
+        }
+    }
+
+    /// Refused, in the system's own words, where what is mounted could not be
+    /// looked up, now or as the walls were made ([`Beside::looked`]).
+    fn looked(&self, shown: &str) -> Result<(), String> {
+        self.look.looked(shown)?;
+        self.walls.unread.map_or(Ok(()), |code| Err(os_failed(shown, std::io::Error::from_raw_os_error(code))))
+    }
+
+    /// What `path` is by the names of its parts, and by every other path that
+    /// leads there.
+    fn by_place(&self, path: &Path) -> Verdict {
+        let by_name = self.walls.by_name(path);
+        #[cfg(target_os = "linux")]
+        if by_name != Verdict::Walled {
+            return self.stands(path).map_or(by_name, |stands| by_name.max(stands.pills));
+        }
+        by_name
+    }
+
+    /// Whether `path`, which is not walled by its name, is by another path.
+    fn walled_elsewhere(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.stands(path).is_some_and(|stands| stands.pills == Verdict::Walled);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = path;
+            false
+        }
+    }
+
+    /// Whether a listing of a `threads` folder leaves out its entry `path`.
+    fn hides_in_threads(&self, path: &Path) -> bool {
+        let name = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let elsewhere = || self.stands(path).is_some_and(|stands| stands.hidden);
+        #[cfg(not(target_os = "linux"))]
+        let elsewhere = || false;
+        self.walls.hides_entry(&name) || self.walls.is_walled_identity(path) || elsewhere()
+    }
+
+    /// What a read of `path` is to the machine's keys and logins
+    /// ([`HostVaults::read`]), by every path that leads there.
+    fn host_read(&self, path: &Path) -> HostRead {
+        let by_name = self.walls.host.read(path);
+        #[cfg(target_os = "linux")]
+        if let Some(stands) = self.stands(path).filter(|stands| strictness(stands.host) > strictness(by_name)) {
+            return stands.host;
+        }
+        by_name
+    }
+
+    /// Whether `path` is the SSH folder itself, by any path that leads there.
+    fn is_ssh(&self, path: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(stands) = self.stands(path).filter(|stands| stands.host == HostRead::Never) {
+            return stands.ssh;
+        }
+        self.walls.host.is_ssh(path)
+    }
+
+    /// What `path` is by its other paths: nothing where there are none
+    /// ([`Mounts::once`]).
+    #[cfg(target_os = "linux")]
+    fn stands(&self, path: &Path) -> Option<Rc<Stands>> {
+        // Not known: so it may be any of what is held.
+        if self.look.unread().is_some() {
+            return Some(Rc::new(Stands { pills: Verdict::Walled, hidden: true, host: HostRead::Never, ssh: false }));
+        }
+        if self.look.mounts.once(path) {
+            return None;
+        }
+        if let Some((_, known)) = self.last.borrow().as_ref().filter(|(last, _)| last == path) {
+            return Some(known.clone());
+        }
+        let stands = Rc::new(self.stands_by_mounts(path));
+        *self.last.borrow_mut() = Some((path.to_path_buf(), stands.clone()));
+        Some(stands)
+    }
+
+    /// [`Sight::stands`], looked up:
+    ///
+    /// - by where the place lies, and each folder on the way, an overlay's
+    ///   layers too: what is in a folder of Pill's is so wherever that is
+    ///   mounted;
+    /// - by each other path that leads there: what is mounted in a folder of
+    ///   Pill's is so where it is from. Not by a mount of the whole machine
+    ///   ([`Mounts::wide`]), nor, in the folder of a thread it may see, by one
+    ///   of a folder that holds that ([`only_with`]).
+    #[cfg(target_os = "linux")]
+    fn stands_by_mounts(&self, path: &Path) -> Stands {
+        let (walls, mounts) = (self.walls, &self.look.mounts);
+        let held = self.look.walled.get_or_init(|| {
+            let of = |paths: &'a [PathBuf], why: Keeps| paths.iter().map(move |path| (path.as_path(), why));
+            Held::of(mounts, of(&walls.places, Keeps::Pills).chain(of(&walls.secrets, Keeps::Secret)).chain(of(&walls.host.paths, Keeps::Vault)))
+        });
+        let mut pills: Vec<Stand> = Vec::new();
+        let mut host: Vec<PathBuf> = Vec::new();
+        let mut at = |lies: &Lies, on: Option<Mounted>| {
+            let mut stand = None;
+            for (named, why) in held.at(lies) {
+                match why {
+                    // By a `threads` folder, where it is in one, though that is
+                    // in another folder of Pill's by another path.
+                    Keeps::Pills => stand = stand.filter(|stand| *stand != Stand::Walled).or(self.stand(&named, on)),
+                    Keeps::Secret => pills.push(Stand::Walled),
+                    Keeps::Vault | Keeps::Never => host.push(named),
+                }
+            }
+            pills.extend(stand);
+        };
+        let way = mounts.way(path);
+        for (above, lies) in &way {
+            mounts.placed(path, above, lies).iter().for_each(|lies| at(lies, None));
+        }
+        let own = self.walls.own_folder_of(path).filter(|own| match (way.first(), mounts.lies(own)) {
+            (Some((at, lies)), Some(own_lies)) => at == path && stays(path, lies, own, &own_lies),
+            _ => false,
+        });
+        let mut others = Vec::new();
+        for way in mounts.ways_to(path) {
+            if own.as_ref().is_some_and(|own| only_with(path, own, &way.on, &way.other)) || mounts.wide(&way) {
+                continue;
+            }
+            let on = Mounted { names: way.other.components().count().saturating_sub(way.on.components().count()), disk: way.whole.as_ref().is_some_and(|(_, whole)| whole.parent().is_none()) };
+            mounts.placed_above(&way).iter().for_each(|lies| at(lies, Some(on)));
+            others.push(way.other);
+        }
+        host.extend(others);
+        let any = |stand: Stand| pills.contains(&stand);
+        // A disk mounted in a thread's folder is that thread's, but where one it
+        // may see works in it too.
+        let kept = any(Stand::Walled) || (any(Stand::Disk) && !any(Stand::Own));
+        let verdict = if kept || any(Stand::Loose) {
+            Verdict::Walled
+        } else if any(Stand::Parent) {
+            Verdict::ThreadsParent
+        } else {
+            Verdict::Open
+        };
+        let read = host.iter().map(|path| walls.host.read(path)).max_by_key(|read| strictness(*read));
+        let read = read.unwrap_or(HostRead::Open);
+        let ssh = || host.iter().map(PathBuf::as_path).chain([path]).filter(|path| walls.host.read(path) == HostRead::Never).all(|path| walls.host.is_ssh(path));
+        Stands { pills: verdict, hidden: kept, host: read, ssh: read == HostRead::Never && ssh() }
+    }
+
+    /// What `named`, a path in Pill's data, is; `on`: where what leads there is
+    /// mounted, for another path to a place.
+    #[cfg(target_os = "linux")]
+    fn stand(&self, named: &Path, on: Option<Mounted>) -> Option<Stand> {
+        let parts = folded_parts(named);
+        for folder in &self.walls.folders {
+            let Some(rest) = parts.strip_prefix(folder.as_slice()) else { continue };
+            let Some(thread) = rest.first() else { return Some(Stand::Parent) };
+            let allowed = self.walls.allowed.contains(thread);
+            if rest.get(1).is_some_and(|name| name == THREAD_OVERLAYS) {
+                return Some(Stand::Walled);
+            }
+            // Mounted below the thread's own folder, not that folder itself.
+            let mounted = on.filter(|on| rest.len().saturating_sub(on.names) > 1);
+            return Some(match mounted {
+                _ if allowed => Stand::Own,
+                Some(on) if on.disk => Stand::Disk,
+                Some(_) => Stand::Project,
+                None if rest.len() == 1 && !self.walls.hides_entry(thread) => Stand::Loose,
+                None => Stand::Walled,
+            });
+        }
+        self.walls.by_name(named).eq(&Verdict::Walled).then_some(Stand::Walled)
+    }
+
+    /// Whether a file at `resolved`, named `asked`, may be read, held to the
+    /// machine's keys and logins: never one of them, whatever link led there.
+    /// A project's `.env` only by its own name, which is what the member is
+    /// asked about; a public key only as a file of its own, no link.
+    fn host_file(&self, resolved: &Path, asked: &str) -> Result<(), String> {
+        let named = named_path(asked);
+        let (as_named, as_is) = (self.host_read(&named), self.host_read(resolved));
+        if as_named == HostRead::Never || as_is == HostRead::Never {
+            return Err(host_never_read(asked));
+        }
+        if as_named == HostRead::PublicKey || as_is == HostRead::PublicKey {
+            let plain = as_named == HostRead::PublicKey && as_is == HostRead::PublicKey && std::fs::symlink_metadata(&named).is_ok_and(|meta| meta.is_file());
+            return if plain { Ok(()) } else { Err(host_never_read(asked)) };
+        }
+        // (By the name it was asked by: another path of the file's is none.)
+        if as_is == HostRead::Env && self.walls.host.read(&named) != HostRead::Env {
+            return Err(format!("{asked} leads to a project's .env file: read it by its own path, so its owner is asked"));
+        }
+        Ok(())
+    }
+
+    /// Whether the folder at `path` (as named, or resolved), asked as
+    /// `asked`, may be listed or searched, held to the machine's keys and
+    /// logins.
+    fn host_folder(&self, path: &Path, asked: &str, using: HostUse) -> Result<(), String> {
+        if using == HostUse::List && self.is_ssh(path) {
+            return Ok(());
+        }
+        match self.host_read(path) {
+            HostRead::Never => Err(host_never_read(asked)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a listing leaves out its entry `path` as one of the machine's
+    /// keys and logins: by its name, by where a link leads, and in the SSH
+    /// folder everything but a public key that is a file of its own. The SSH
+    /// folder itself is named, as it is listed.
+    fn hides_host_entry(&self, path: &Path) -> bool {
+        match self.host_read(path) {
+            HostRead::Never => !self.is_ssh(path),
+            HostRead::PublicKey => !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()),
+            HostRead::Open | HostRead::Env => self.link_to_vault(path),
+        }
+    }
+
+    /// Whether `path` is a link that leads to one of the machine's keys and
+    /// logins, looked at as [`leads_to_secret`] looks at one.
+    fn link_to_vault(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && leads_via(path, &[], link_looks(), LINK_WAIT, Arc::new(canonical), &|to| matches!(self.host_read(to), HostRead::Never | HostRead::PublicKey))
+    }
+
+    /// Whether a search passes `path` over: one of the machine's keys and
+    /// logins, a public key, a project's `.env`, or a link to any of them.
+    fn unsearched(&self, path: &Path) -> bool {
+        self.host_read(path) != HostRead::Open || self.link_to_vault(path)
+    }
+
+    /// Whether the file read as a public key at `resolved` holds a private
+    /// one (a key renamed `.pub`), looked at whole. The file is left at its
+    /// start; one that cannot be looked at, or is larger than any public key
+    /// ([`KEY_PROBE`]), is taken for one.
+    fn holds_private_key(&self, resolved: &Path, file: &std::fs::File) -> bool {
+        if self.host_read(resolved) != HostRead::PublicKey {
+            return false;
+        }
+        let mut file = file;
+        let mut head = Vec::new();
+        let read = file.take(KEY_PROBE + 1).read_to_end(&mut head).and_then(|_| file.seek(SeekFrom::Start(0)));
+        read.is_err() || head.len() as u64 > KEY_PROBE || memchr::memmem::find(&head, b"PRIVATE KEY").is_some()
+    }
+
+    /// What was opened for a read of `asked`, `resolved` before it was,
+    /// looked at again: never a record file by a link swapped in since, nor
+    /// a key by a hard link to it.
+    fn opened(&self, resolved: &Path, file: &std::fs::File, asked: &str) -> Result<(), String> {
+        #[cfg(any(unix, windows))]
+        if self.walls.is_record_file(file) {
+            return Err(self.walls.missing(asked));
+        }
+        match self.walls.vault_link(file) {
+            VaultLink::Unsure => Err(host_link_unsure(asked)),
+            VaultLink::No if !self.holds_private_key(resolved, file) => Ok(()),
+            _ => Err(host_never_read(asked)),
+        }
+    }
+
+    /// What `resolved` (a file when `file`, else a folder) is to this read,
+    /// or why it is refused, as the request named it (`shown`): by its
+    /// names first, so a walled path is said to be missing and never tells
+    /// what the system would have said of it; then (on Unix) by what it
+    /// really is, a failure to look being the system's own words (a
+    /// permission wanted keeps its hint), never read past.
+    fn verdict(&self, resolved: &Path, file: bool, shown: &str) -> Result<Verdict, String> {
+        let by_name = match self.by_place(resolved) {
+            Verdict::ThreadsParent if file => Verdict::Walled,
+            other => other,
+        };
+        if by_name == Verdict::Walled {
+            return Err(self.walls.missing(shown));
+        }
+        #[cfg(any(unix, windows))]
+        let by_name = match self.walls.by_identity(resolved, file) {
+            Ok(Verdict::Walled) => return Err(self.walls.missing(shown)),
+            Ok(by_identity) => by_name.max(by_identity),
+            Err(err) => return Err(os_failed(shown, err)),
+        };
+        // Nowhere else is what a file really is looked at: never read.
+        #[cfg(not(any(unix, windows)))]
+        return Err(self.walls.missing(shown));
+        #[cfg(any(unix, windows))]
+        Ok(by_name)
+    }
+
+    /// Whether a listing of a folder open to the read leaves out its entry
+    /// `path` ([`Walls::hides_open_entry`]).
+    fn hides_open_entry(&self, path: &Path) -> bool {
+        self.hides_pills_own(path) || self.hides_host_entry(path)
+    }
+
+    /// The part of [`Sight::hides_open_entry`] that is never told of, not
+    /// even that something was left out: Pill's own data and what a sealed
+    /// compartment holds, never the machine's keys and logins.
+    fn hides_pills_own(&self, path: &Path) -> bool {
+        self.by_place(path) == Verdict::Walled || self.walls.is_walled_identity(path) || self.walls.is_overlays_identity(path)
     }
 }
 
@@ -3462,7 +4401,7 @@ fn read_opened(mut file: std::fs::File, shown: &str, offset: u64, length: Option
     Ok(())
 }
 
-/// Opens `resolved` (a path [`Places::inside_under`] resolved inside
+/// Opens `resolved` (a path [`Places::inside_beside`] resolved inside
 /// `root`) for reading: on Unix a part at a time from `/` (`openat`), never
 /// through a link (`O_NOFOLLOW`) and never waiting (`O_NONBLOCK`). The path
 /// was resolved with its links followed, so none is left in it, above the
@@ -3744,18 +4683,25 @@ impl Tally {
 fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>, walls: Option<&Walls>, passed: &Passed<'_>, stop: &AtomicBool, found: Sender<FileMatch>) -> Result<SearchEnd, String> {
     let mut root_verdict = None;
     let places = if order.unrestricted { None } else { Some(Places::in_state(&order.within, own, threads)?) };
-    held_to_host(walls, &order.folder, HostUse::Search)?;
+    let walk = Walk::new(&order.folder)?;
+    let beside = walk.beside();
+    let sight = walls.map(|walls| Sight::of(walls, beside.clone()));
+    looked(sight.as_ref(), &beside, &order.folder)?;
+    held_to_host(sight.as_ref(), &order.folder, HostUse::Search)?;
     let folder = match &places {
         None => resolve_unrestricted(&order.folder)?,
-        Some(places) => places.inside(&order.folder)?,
+        Some(places) => inside_and_there(places, sight.as_ref(), &order.folder, &beside)?.1,
     };
-    if let Some(walls) = walls {
-        root_verdict = Some(walls.verdict(&folder, false, &order.folder)?);
-        walls.host_folder(&folder, &order.folder, HostUse::Search)?;
+    if let Some(sight) = &sight {
+        root_verdict = Some(sight.verdict(&folder, false, &order.folder)?);
+        sight.host_folder(&folder, &order.folder, HostUse::Search)?;
     }
     // What is never read: inside a thread's own folder, what holds secrets
     // there, though that folder lies in Pill's own state.
-    let never = |path: &Path| places.as_ref().map_or_else(|| denied(path), |places| places.hides(path));
+    let never = |path: &Path| match &places {
+        Some(places) => places.hides(path, &walk.beside()),
+        None => denied(path) || walk.beside().shut(path, None),
+    };
     if !folder.is_dir() {
         return Err(format!("{} is not a folder", order.folder));
     }
@@ -3819,7 +4765,7 @@ fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>,
     // The walk's own folder among them when it is one: a file straight
     // inside it is no thread's either.
     let parents: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(if root_verdict == Some(Verdict::ThreadsParent) { vec![folder.to_path_buf()] } else { Vec::new() });
-    let look = Look { walls, passed, glob: glob.as_ref(), context, parents: &parents };
+    let look = Look { walls, walk: &walk, passed, glob: glob.as_ref(), context, parents: &parents };
     {
         walker.run(|| {
             let (query, tally, folder, found) = (query.clone(), tally.clone(), folder.clone(), found.clone());
@@ -3865,11 +4811,66 @@ fn search_inner(order: &SearchFiles, own: Option<&Path>, threads: Option<&Path>,
     Ok(with_folder(end_of("walk", fell_back, &tally)))
 }
 
+/// One search, by whose threads its places are looked at: each thread with
+/// what is mounted looked up once, as it is not to be shared by two.
+struct Walk {
+    id: u64,
+    /// What is mounted, as it was when the search began: looked up once for all
+    /// its threads, so that none goes on without it.
+    #[cfg(target_os = "linux")]
+    mounts: (Arc<Known>, Arc<Layers>),
+}
+
+impl Walk {
+    /// Refused where what is mounted could not be looked up
+    /// ([`Beside::looked`]), for a search of the folder asked for as `shown`.
+    fn new(shown: &str) -> Result<Walk, String> {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        let look = Beside::now();
+        look.looked(shown)?;
+        Ok(Walk {
+            id: LAST.fetch_add(1, Ordering::Relaxed),
+            #[cfg(target_os = "linux")]
+            mounts: look.mounts.shared(),
+        })
+    }
+
+    /// What is mounted, for one thread's places.
+    fn look(&self) -> Beside {
+        #[cfg(target_os = "linux")]
+        {
+            let (known, layers) = self.mounts.clone();
+            Beside { mounts: Mounts { known, layers: layers.into(), ..Mounts::default() }, ..Beside::default() }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Beside::default()
+        }
+    }
+
+    /// What this thread looks its places up beside. (The threads of a walk end
+    /// with it; the one that asked for it keeps the last one's.)
+    fn beside(&self) -> Rc<Beside> {
+        thread_local! {
+            static BESIDE: std::cell::RefCell<Option<(u64, Rc<Beside>)>> = const { std::cell::RefCell::new(None) };
+        }
+        BESIDE.with_borrow_mut(|had| match had {
+            Some((walk, beside)) if *walk == self.id => beside.clone(),
+            _ => {
+                let beside = Rc::new(self.look());
+                *had = Some((self.id, beside.clone()));
+                beside
+            }
+        })
+    }
+}
+
 /// What a search's walk is held to beside its query: the walls of an
 /// agent's search, the files it never reads, its glob, and the lines of
 /// context it gives.
 struct Look<'a> {
     walls: Option<&'a Walls>,
+    walk: &'a Walk,
     passed: &'a Passed<'a>,
     glob: Option<&'a glob::Glob>,
     context: usize,
@@ -3880,12 +4881,12 @@ impl Look<'_> {
     /// Whether the walk may go on with `path`: a folder held to the walls
     /// by what it really is, a file by its name and its folder.
     fn open(&self, path: &Path, is_dir: bool) -> bool {
-        let Some(walls) = self.walls else { return true };
-        if walls.unsearched(path) {
+        let Some(sight) = self.walls.map(|walls| Sight::of(walls, self.walk.beside())) else { return true };
+        if sight.unsearched(path) {
             return false;
         }
         if is_dir {
-            return match walls.verdict(path, false, "") {
+            return match sight.verdict(path, false, "") {
                 Ok(Verdict::ThreadsParent) => {
                     self.parents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_path_buf());
                     true
@@ -3894,7 +4895,7 @@ impl Look<'_> {
                 Err(_) => false,
             };
         }
-        if walls.by_name(path) == Verdict::Walled {
+        if sight.by_place(path) == Verdict::Walled {
             return false;
         }
         let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -3921,8 +4922,9 @@ impl Look<'_> {
     fn readable(&self, path: &Path) -> bool {
         match open_walked(path) {
             Ok(file) => file.metadata().is_ok_and(|meta| meta.is_file()) && self.readable_file(path, &file),
-            // Not opened (a permission): its name is the user's to see.
-            Err(_) => std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !(self.passed)(path, &meta)),
+            // Not opened (a permission): its name is the user's to see, but for
+            // a file of Pill's.
+            Err(_) => std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !(self.passed)(path, &meta)) && !self.walls.is_some_and(|walls| walls.is_walled_identity(path)),
         }
     }
 }
@@ -4181,9 +5183,34 @@ mod whereabouts_tests {
     }
 
     /// The place `path`, where `mountinfo` says what is mounted.
+    /// (A layer it names is there, and no link, though it is not on this one.)
     #[cfg(target_os = "linux")]
     fn place(mountinfo: &str, path: &str) -> Whereabouts {
-        Whereabouts::seen(Path::new(path), Rc::new(Beside { mounts: Mounts::read(mountinfo.as_bytes()), roots: Default::default() }))
+        let there = |path: &Path| canonical(path).or_else(|_| Ok(without_dots(path)));
+        at(Mounts::read(mountinfo.as_bytes()), there, path)
+    }
+
+    /// The place `path`, by `mounts`, whose layers are found by `resolve`.
+    #[cfg(target_os = "linux")]
+    fn at(mut mounts: Mounts, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>, path: &str) -> Whereabouts {
+        let (layers, answered) = mounts.layers_looked_for(resolve);
+        assert!(answered);
+        mounts.layers = Arc::new(layers).into();
+        Whereabouts::seen(Path::new(path), Rc::new(Beside { mounts, ..Beside::default() }))
+    }
+
+    /// The layers there are of the overlay at `/` that `mountinfo` names, all of
+    /// them and those that are for certain, where only `there` is, and no link.
+    #[cfg(target_os = "linux")]
+    fn layers_where(mountinfo: &str, there: &[&str]) -> [Vec<String>; 2] {
+        let resolve = |path: &Path| if there.iter().any(|there| Path::new(there) == path) { Ok(path.to_path_buf()) } else { Err(std::io::ErrorKind::NotFound.into()) };
+        let (layers, answered) = Mounts::read(mountinfo.as_bytes()).layers_looked_for(resolve);
+        assert!(answered);
+        [&layers.all, &layers.sure].map(|links| {
+            let mut named: Vec<String> = links.of["0:40"].iter().map(|(disk, at)| format!("{disk} {}", at.display())).collect();
+            named.sort();
+            named
+        })
     }
 
     #[cfg(target_os = "linux")]
@@ -4321,7 +5348,7 @@ mod whereabouts_tests {
         const CONTAINER: &str = "30 1 0:40 / / rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A:/var/lib/docker/overlay2/l/B,upperdir=/var/lib/docker/overlay2/c/diff,workdir=/var/lib/docker/overlay2/c/work\n\
              31 30 8:1 /home/ana/work /work rw - ext4 /dev/sda1 rw\n";
         let mounts = Mounts::read(CONTAINER.as_bytes());
-        assert!(mounts.layers().on.is_empty() && mounts.layers().of.values().all(Vec::is_empty));
+        assert!(mounts.layers().all.on.is_empty() && mounts.layers().all.of.values().all(Vec::is_empty));
         for path in ["/var/lib/docker/overlay2/c/diff/etc/shadow", "/work/a"] {
             assert!(!place(CONTAINER, path).denied(), "{path}");
             assert_eq!(mounts.others(Path::new(path)), [], "{path}");
@@ -4469,13 +5496,13 @@ mod whereabouts_tests {
         let link = dir.join("link");
         std::os::unix::fs::symlink(dir.join("first"), &link).unwrap();
         let text = format!("30 1 8:1 / / rw - ext4 /dev/a rw\n32 30 0:60 / /ov rw - overlay overlay rw,lowerdir={}\n", link.display());
-        let layer = |mounts: &Mounts| mounts.layers().of["0:60"].iter().map(|(_, at)| at.clone()).collect::<Vec<_>>();
+        let layer = |mounts: &Mounts| mounts.layers().all.of["0:60"].iter().map(|(_, at)| at.clone()).collect::<Vec<_>>();
         let first = Mounts::read(text.as_bytes());
         assert_eq!(layer(&first), [dir.join("first")]);
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(dir.join("then"), &link).unwrap();
         let mut again = Mounts::read(text.as_bytes());
-        again.found = first.found.clone();
+        again.known = first.known.clone();
         assert_eq!(layer(&again), [dir.join("first")]);
         assert_eq!(layer(&Mounts::read(text.as_bytes())), [dir.join("then")]);
         let far = format!("{text}33 30 0:70 / {} rw - nfs4 server:/a rw\n", dir.display());
@@ -4493,11 +5520,345 @@ mod whereabouts_tests {
         std::fs::create_dir_all(dir.join("then")).unwrap();
         let gone = dir.join("gone");
         let mounts = Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n");
-        assert_eq!(mounts.found(&gone), gone);
+        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), true));
         std::os::unix::fs::symlink(dir.join("then"), &gone).unwrap();
-        assert_eq!(mounts.found(&gone), gone);
-        assert_eq!(Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n").found(&gone), dir.join("then"));
+        assert_eq!(mounts.found(&gone, canonical), ((gone.clone(), false), true));
+        assert_eq!(Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n").found(&gone, canonical), ((dir.join("then"), true), true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A look for a layer that failed for now, not for the layer not being
+    /// there, is made again: neither where it is nor the overlays' layers are
+    /// kept until each look was answered.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_for_a_layer_that_failed_is_made_again() {
+        use std::io::ErrorKind;
+        const MOUNTS: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n\
+             31 30 8:2 / /vol rw - ext4 /dev/b rw\n\
+             32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/link,upperdir=/vol/up\n";
+        let mounts = Mounts::read(MOUNTS.as_bytes());
+        let looks = std::cell::Cell::new(0);
+        let said = |said: Result<&'static str, ErrorKind>| {
+            let looks = &looks;
+            move |path: &Path| {
+                looks.set(looks.get() + 1);
+                if path == Path::new("/link") { said.map(PathBuf::from).map_err(std::io::Error::from) } else { Ok(path.to_path_buf()) }
+            }
+        };
+        for failed in [ErrorKind::PermissionDenied, ErrorKind::TimedOut, ErrorKind::Other] {
+            let before = looks.get();
+            assert_eq!(mounts.found(Path::new("/link"), said(Err(failed))), ((PathBuf::from("/link"), true), false), "{failed:?}");
+            assert!(!mounts.layers_looked_for(said(Err(failed))).1, "{failed:?}");
+            assert!(looks.get() >= before + 2, "{failed:?}: looked for each time");
+        }
+        let (layers, answered) = mounts.layers_looked_for(said(Ok("/vol/low")));
+        assert!(answered && layers.all.on["8:2"].contains_key(Path::new("/low")), "found once it answers");
+        let before = looks.get();
+        assert_eq!(mounts.found(Path::new("/link"), said(Err(ErrorKind::Other))), ((PathBuf::from("/vol/low"), true), true));
+        assert_eq!(looks.get(), before, "and kept then");
+
+        let gone = Mounts::read(MOUNTS.as_bytes());
+        assert_eq!(gone.found(Path::new("/link"), said(Err(ErrorKind::NotFound))), ((PathBuf::from("/link"), false), true));
+        assert_eq!(gone.found(Path::new("/link"), said(Ok("/vol/low"))), ((PathBuf::from("/link"), false), true), "not there: kept");
+    }
+
+    /// Overlays' layers are looked for once for all the orders that find the
+    /// same mounts, and never where another machine may not answer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn overlays_layers_are_kept_with_what_the_mounts_say() {
+        let first = Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/no-such-low,upperdir=/no-such-up\n");
+        let layers = first.layers();
+        let again = Mounts { known: first.known.clone(), ..Mounts::default() };
+        assert!(Arc::ptr_eq(layers, again.layers()));
+        let far = |kind: &str| Mounts::read(format!("30 1 8:1 / / rw - {kind} x rw\n").as_bytes()).known.on[Path::new("/")][0].far;
+        for kind in ["nfs4", "cifs", "fuse.sshfs", "fuse.rclone", "fuse.s3fs", "fuse.gcsfuse", "fuse.goofys", "fuse.davfs", "fuse.curlftpfs", "fuse.glusterfs", "fuse.gvfsd-fuse", "fuse.mount-s3", "fuse.s3ql", "glusterfs", "davfs"] {
+            assert!(far(kind), "{kind}");
+        }
+        for kind in ["ext4", "btrfs", "tmpfs", "overlay", "virtiofs", "9p", "fuse", "fuse.overlayfs", "fuseblk"] {
+            assert!(!far(kind), "{kind}");
+        }
+        let asked = |kind: &str| {
+            let looks = std::cell::Cell::new(0);
+            Mounts::read(format!("30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 0:70 / /far rw - {kind} x rw\n32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/far/low\n").as_bytes()).layers_looked_for(|path| {
+                looks.set(looks.get() + 1);
+                Ok(path.to_path_buf())
+            });
+            looks.get()
+        };
+        assert_eq!((asked("fuse.sshfs"), asked("virtiofs")), (0, 1));
+    }
+
+    /// An overlay made `/` by a `pivot_root` names its layers as they were
+    /// before: they are found where the first `/` was moved to, only on a disk
+    /// that is mounted there. A folder of a layer's name that anyone could make,
+    /// or a program's mount in one, is no layer, and makes nothing wide.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_is_found_where_the_first_top_was_moved_to() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-files-pivot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("rom");
+        let (disk, plain) = (old.join("overlay"), dir.join("shm"));
+        for folder in [disk.join("upper"), old.join("lower"), plain.join("overlay/upper"), dir.join("other/overlay/upper")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let (old, shm, other) = (old.display(), plain.display(), dir.join("other").display().to_string());
+        let machine = format!(
+            "30 1 0:40 / / rw - overlay overlay rw,lowerdir=/lower,upperdir=/overlay/upper,workdir=/overlay/work\n\
+             31 30 0:2 / {old} rw - rootfs rootfs rw\n\
+             33 30 0:50 / {shm} rw - tmpfs tmpfs rw\n\
+             34 30 8:9 / {other} rw - ext4 /dev/c rw\n"
+        );
+        let layers = |more: &str| {
+            let mut layers = Mounts::read(format!("{machine}{more}").as_bytes()).layers().all.of["0:40"].clone();
+            layers.sort();
+            layers
+        };
+        let held = format!("32 31 8:1 / {}  rw - ext4 /dev/a rw\n", disk.display()).replace("  ", " ");
+        // (`/lower`, a folder of the first `/`'s own disk, once the other told where that is.)
+        let found = [("0:2".to_owned(), PathBuf::from("/lower")), ("8:1".to_owned(), PathBuf::from("/upper"))];
+        assert_eq!(layers(&held), found);
+        assert_eq!(Mounts::read(format!("{machine}{held}").as_bytes()).layers().sure.of["0:40"], [], "none for certain");
+        let layer = disk.join("upper/etc/shadow");
+        assert!(place(&format!("{machine}{held}"), &layer.display().to_string()).denied());
+        assert_eq!(place(&format!("{machine}{held}"), "/etc/shadow").all_names().collect::<Vec<_>>(), [Path::new(&format!("{old}/lower/etc/shadow")), layer.as_path()]);
+        // No disk there: only folders of that name.
+        assert_eq!(layers(""), []);
+        let mounts = Mounts::read(machine.as_bytes());
+        assert!(!mounts.spans(&("0:50".to_owned(), PathBuf::from("/")), Path::new("/srv/x")), "a folder of that name in a disk makes it no machine");
+        for (kind, more) in [
+            ("a program's, which anyone may mount", format!("35 33 0:71 / {shm}/overlay rw - fuse.mine mine rw,user_id=1000\n")),
+            ("in a program's", format!("35 30 0:72 / {shm} rw - fuse.mine mine rw\n36 35 0:73 / {shm}/overlay rw - tmpfs tmpfs rw\n")),
+            ("the overlay itself, bound", format!("35 33 0:40 /overlay {shm}/overlay rw - overlay overlay rw,lowerdir=/lower,upperdir=/overlay/upper\n")),
+            ("another machine's", format!("35 33 0:74 / {shm}/overlay rw - nfs4 server:/a rw\n")),
+            ("a program's, in a disk that is there", format!("{held}35 32 0:75 / {}/upper rw - fuse.mine mine rw,user_id=1000\n", disk.display())),
+        ] {
+            assert_eq!(layers(&more), [], "{kind}");
+        }
+        // Where two could be it, each is: one that anyone made hides none.
+        let both = [found[0].clone(), found[1].clone(), ("8:10".to_owned(), PathBuf::from("/upper"))];
+        assert_eq!(layers(&format!("{held}35 34 8:10 / {other}/overlay rw - ext4 /dev/d rw\n")), both);
+        // Where the two are one, mounted twice, it is that one.
+        assert_eq!(layers(&format!("{held}35 34 0:2 / {other} rw - rootfs rootfs rw\n36 35 8:1 / {other}/overlay rw - ext4 /dev/a rw\n")), found);
+        // Nor by a link of a layer's name, to the top of the disk or elsewhere on it.
+        std::fs::create_dir_all(disk.join("else")).unwrap();
+        for to in [".", "else"] {
+            std::fs::remove_dir_all(disk.join("upper")).or_else(|_| std::fs::remove_file(disk.join("upper"))).unwrap();
+            std::os::unix::fs::symlink(to, disk.join("upper")).unwrap();
+            assert_eq!(layers(&held), [], "a link to {to}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the first `/` was moved to a folder that is a layer's name too, or
+    /// was a layer itself, each layer is what its name led to before.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_named_as_the_folder_the_first_top_was_moved_to_is_not_that() {
+        const MOVED: &str = "31 30 0:2 / /rom rw - tmpfs tmpfs rw\n33 31 8:2 / /rom/rom rw - squashfs /dev/b rw\n";
+        let layers = |named: &str, more: &str| {
+            let upper = if more.contains("/rom/overlay ") { ["/rom/overlay/upper", "/rom/overlay/root"] } else { ["/overlay/upper", "/overlay/root"] };
+            layers_where(&format!("30 1 0:40 / / rw - overlay overlay rw,{named}\n{MOVED}{more}"), &[&["/", "/rom", "/rom/rom"], &upper[..]].concat())
+        };
+        let disk = "32 31 8:1 / /rom/overlay rw - ext4 /dev/a rw\n";
+        // The first `/` may be one, but is not for certain: it is held as one, and
+        // is not the machine.
+        let none = Vec::<String>::new();
+        assert_eq!(layers("lowerdir=/rom,upperdir=/overlay/upper", disk), [vec!["0:2 /".to_owned(), "8:1 /upper".into(), "8:2 /".into()], none.clone()]);
+        assert_eq!(layers("lowerdir=/,upperdir=/overlay/root", disk), [vec!["0:2 /".to_owned(), "8:1 /root".into()], none.clone()]);
+        assert_eq!(layers("lowerdir=/rom", disk), [vec!["0:2 /".to_owned(), "8:2 /".into()], none]);
+        // With the other layer's disk moved out of there since: that one is at its
+        // own name.
+        let out = layers("lowerdir=/rom,upperdir=/overlay/upper", "32 30 8:1 / /overlay rw - ext4 /dev/a rw\n");
+        assert_eq!(out, [vec!["0:2 /".to_owned(), "8:1 /upper".into(), "8:2 /".into()], vec!["8:1 /upper".to_owned()]]);
+    }
+
+    /// A layer whose name leads into a disk mounted there since the overlay was
+    /// made (a new `/run`) is not there: it is where the first `/` was moved to.
+    /// One that is at its name still is that one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_is_not_what_was_mounted_at_its_name_since() {
+        const MOVED: &str = "31 30 0:2 / /oldroot rw - tmpfs tmpfs rw\n32 31 8:1 / /oldroot/overlay rw - ext4 /dev/a rw\n33 31 0:24 / /oldroot/run rw - tmpfs tmpfs rw\n34 30 0:25 / /run rw - tmpfs tmpfs rw\n";
+        const THERE: [&str; 4] = ["/oldroot/run/rootfs", "/oldroot/overlay/upper", "/oldroot/run/overlay/upper", "/run/other"];
+        let layers = |named: &str, there: &[&str]| layers_where(&format!("30 1 0:40 / / rw - overlay overlay rw,{named}\n{MOVED}"), there);
+        let none = Vec::<String>::new();
+        assert_eq!(layers("lowerdir=/run/rootfs,upperdir=/overlay/upper", &THERE), [vec!["0:24 /rootfs".to_owned(), "8:1 /upper".into()], none.clone()]);
+        assert_eq!(layers("lowerdir=/run/rootfs,upperdir=/run/overlay/upper", &THERE), [vec!["0:24 /overlay/upper".to_owned(), "0:24 /rootfs".into()], none]);
+        let kept = layers("lowerdir=/run/other,upperdir=/overlay/upper", &THERE);
+        assert_eq!(kept, [vec!["0:25 /other".to_owned(), "8:1 /upper".into()], vec!["0:25 /other".to_owned()]]);
+        // Made there by anyone, it is held as one beside the one that is.
+        let made = layers("lowerdir=/run/rootfs,upperdir=/overlay/upper", &[&THERE[..], &["/run/rootfs"]].concat());
+        assert_eq!(made, [vec!["0:24 /rootfs".to_owned(), "0:25 /rootfs".into(), "8:1 /upper".into()], vec![]]);
+        // As where each of them was.
+        let made = layers("lowerdir=/run/rootfs,upperdir=/run/overlay/upper", &[&THERE[..], &["/run/rootfs", "/run/overlay/upper"]].concat());
+        assert_eq!(made, [vec!["0:24 /overlay/upper".to_owned(), "0:24 /rootfs".into(), "0:25 /overlay/upper".into(), "0:25 /rootfs".into()], vec![]]);
+        // Nor is a whole disk mounted since at the very name of one the machine.
+        let made = layers("lowerdir=/run,upperdir=/overlay/upper", &[&THERE[..], &["/run", "/oldroot/run"]].concat());
+        assert_eq!(made, [vec!["0:24 /".to_owned(), "0:25 /".into(), "8:1 /upper".into()], vec![]]);
+    }
+
+    /// A folder that anyone may make in a disk, where another is mounted in it as
+    /// a layer's was, is one more place that is held; it hides no layer, and does
+    /// not make that disk the machine.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_made_as_a_layer_opens_nothing() {
+        const WORK: &str = "40 30 8:5 / /work rw - ext4 /dev/w rw\n41 40 8:6 / /work/overlay rw - ext4 /dev/v rw\n";
+        let moved = "31 30 0:2 / /oldroot rw - tmpfs tmpfs rw\n32 31 8:1 / /oldroot/overlay rw - ext4 /dev/a rw\n33 31 8:2 / /oldroot/rom rw - squashfs /dev/b rw\n";
+        let machine = format!("30 1 0:40 / / rw - overlay overlay rw,lowerdir=/rom,upperdir=/overlay/upper\n{moved}{WORK}");
+        let there = ["/oldroot/rom", "/oldroot/overlay/upper"];
+        assert_eq!(layers_where(&machine, &there)[0], ["8:1 /upper", "8:2 /"]);
+        let made = layers_where(&machine, &[&there[..], &["/work/overlay/upper"]].concat());
+        assert_eq!(made, [vec!["8:1 /upper".to_owned(), "8:2 /".into(), "8:6 /upper".into()], vec![]]);
+
+        let machine = format!("30 1 0:40 / / rw - overlay overlay rw,lowerdir=/,upperdir=/overlay/root\n{WORK}42 30 8:5 / /srv/node/homes/w rw - ext4 /dev/w rw\n");
+        let there = |path: &Path| if ["/work", "/work/overlay/root"].iter().any(|there| Path::new(there) == path) { Ok(path.to_path_buf()) } else { Err(std::io::ErrorKind::NotFound.into()) };
+        let mounted = at(Mounts::read(machine.as_bytes()), there, "/work/token").mounted_at(None);
+        assert!(mounted.contains(&PathBuf::from("/srv/node/homes/w")), "{mounted:?}");
+    }
+
+    /// A layer whose name leads into the overlay itself is none, whatever is made
+    /// there: a folder, or a link to another disk, which would make all of that
+    /// the machine. A host's own overlays are found by the links it names.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_in_an_overlay_is_no_way_to_a_layer_of_it() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-files-layer-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("vol/inside")).unwrap();
+        let (layer, vol) = (dir.join("layer"), dir.join("vol"));
+        let line = |on: &str| format!("lowerdir=/no-such,upperdir={}\n31 {on} 8:2 / {} rw - ext4 /dev/b rw\n", layer.display(), vol.display());
+        let container = format!("30 1 0:40 / / rw - overlay overlay rw,{}", line("30"));
+        let host = format!("30 1 8:1 / / rw - ext4 /dev/a rw\n40 30 0:40 / /ov rw - overlay overlay rw,{}", line("30"));
+        for to in ["vol", "vol/inside"] {
+            let _ = std::fs::remove_file(&layer);
+            std::os::unix::fs::symlink(dir.join(to), &layer).unwrap();
+            let mounts = Mounts::read(container.as_bytes());
+            assert_eq!(mounts.layers().all.of["0:40"], [], "{to}");
+            assert!(!mounts.spans(&("8:2".to_owned(), PathBuf::from("/")), Path::new("/srv/x")), "{to}");
+            let at = Path::new("/").join(Path::new(to).strip_prefix("vol").unwrap());
+            let mounts = Mounts::read(host.as_bytes());
+            assert!(mounts.layers().all.of["0:40"].contains(&("8:2".to_owned(), at.clone())), "{to}");
+            // Which may be a link of anyone's all the same, in a container given an
+            // overlay of its host's.
+            assert!(!mounts.spans(&("8:2".to_owned(), at), Path::new("/ov/x")), "{to}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host's layer that is not there is held by its name, but lets nothing
+    /// through: what is mounted at that name here is no part of its machine.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hosts_layer_that_is_not_there_is_none_for_certain() {
+        const MOUNTS: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 8:2 / /vol rw - ext4 /dev/b rw\n32 30 0:40 / /ov rw - overlay overlay rw,upperdir=/vol/up\n";
+        let up = vec!["8:2 /up".to_owned()];
+        assert_eq!(layers_where(MOUNTS, &["/vol/up"]), [up.clone(), up.clone()]);
+        assert_eq!(layers_where(MOUNTS, &[]), [up, vec![]]);
+    }
+
+    /// A thread's own folder in a layer of the overlay it is on is found by the
+    /// whole of that layer, for certain a layer or not, but by nothing above where
+    /// its disk is mounted. What is mounted from the overlay in a folder that
+    /// anyone may have made a layer of is not lifted out of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_own_folder_in_a_layer_is_found_by_that_layer() {
+        const OWN: &str = "/srv/node/threads/x";
+        const MOVED: &str = "30 1 0:40 / / rw - overlay overlay rw,lowerdir=/rom,upperdir=/overlay/upper\n31 30 0:2 / /oldroot rw - tmpfs tmpfs rw\n32 31 8:1 / /oldroot/overlay rw - ext4 /dev/a rw\n33 31 8:2 / /oldroot/rom rw - squashfs /dev/b rw\n";
+        let there = ["/oldroot/rom", "/oldroot/overlay/upper", "/work/overlay/upper"];
+        let found = |mounts: &str, path: &str| {
+            let resolve = |path: &Path| if there.iter().any(|there| Path::new(there) == path) { Ok(path.to_path_buf()) } else { Err(std::io::ErrorKind::NotFound.into()) };
+            at(Mounts::read(mounts.as_bytes()), resolve, OWN).found_with(Path::new(path), Path::new(OWN)).display().to_string()
+        };
+        assert_eq!(found(MOVED, &format!("/oldroot/overlay/upper{OWN}")), "/oldroot/overlay/upper");
+        assert_eq!(found(MOVED, &format!("/oldroot/rom{OWN}")), "/oldroot/rom");
+        // A layer of another's making, and `threads` mounted in it.
+        let made = format!("{MOVED}40 30 8:5 / /work rw - ext4 /dev/w rw\n41 40 8:6 / /work/overlay rw - ext4 /dev/v rw\n42 41 0:40 /srv/node/threads /work/overlay/upper/srv/node/threads rw - overlay overlay rw,lowerdir=/rom,upperdir=/overlay/upper\n");
+        assert_eq!(found(&made, &format!("/work/overlay/upper{OWN}")), "/work/overlay/upper/srv/node/threads");
+        // A folder of that layer mounted by itself is found by no more than that.
+        let part = format!("{MOVED}40 30 8:1 /upper/srv/node /home/ana/.aws/node rw - ext4 /dev/a rw\n");
+        assert_eq!(found(&part, "/home/ana/.aws/node/threads/x"), "/home/ana/.aws/node");
+        // And the other way round: an overlay made over the folder that holds it.
+        let over = "30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/link,upperdir=/rw/up\n";
+        let to = |path: &Path| Ok(if path == Path::new("/link") { PathBuf::from("/srv") } else { path.to_path_buf() });
+        let here = at(Mounts::read(over.as_bytes()), to, OWN);
+        assert_eq!(here.found_with(Path::new("/ov/node/threads/x"), Path::new(OWN)), Path::new("/ov"));
+    }
+
+    /// What is mounted in a thread's folder is its project, but not at a
+    /// secret's name there, nor in its harnesses' homes, however it goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_threads_project_is_none_in_what_is_secret_in_its_folder() {
+        const ONE: &str = "/srv/node/threads/thr_01JD0000000000000000000001";
+        let another = "threads/thr_01JD0000000000000000000002/work";
+        for (rest, is) in [("proj", true), ("proj/deep", true), (another, true), (".aws", false), ("proj/.aws", false), (".pill-overlays/x", false)] {
+            assert_eq!(in_a_threads_folder(&Path::new(ONE).join(rest)), is, "{rest}");
+        }
+        for rest in [".aws", "proj/.ssh", ".pill-overlays"] {
+            assert!(!in_a_threads_folder(&Path::new(ONE).join(rest).join(another)), "{rest}");
+        }
+        assert!(!in_a_threads_folder(Path::new(ONE)));
+    }
+
+    /// Where what is mounted cannot be read, or is read as nothing, or a layer
+    /// cannot be looked for with too many files open, every place is taken for
+    /// one that is held.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_let_through_where_what_is_mounted_is_not_known() {
+        let at = |mounts: Mounts| Whereabouts::seen(Path::new("/srv/plain"), Rc::new(Beside { mounts, ..Beside::default() }));
+        for text in [Err(std::io::Error::from_raw_os_error(libc::EMFILE)), Ok(Vec::new())] {
+            let at = at(Mounts::of_text(text));
+            assert!(at.looked("asked").unwrap_err().starts_with("asked: "));
+            assert!(at.denied() && at.holds_denied() && at.keeps_denied() && at.leaves_for_denied(Path::new("/srv")));
+            assert!(at.look.shut(Path::new("/srv/plain"), None) && at.look.shut(Path::new("/srv/plain"), Some(Path::new("/srv"))));
+        }
+        let spent = Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n");
+        assert!(at(Mounts { known: spent.known.clone(), ..Mounts::default() }).looked("asked").is_ok());
+        spent.spent.set(super::spent(&std::io::Error::from_raw_os_error(libc::EMFILE)));
+        assert!(!spent.once(Path::new("/srv/plain")));
+        assert!(at(spent).looked("asked").is_err());
+        assert_eq!(super::spent(&std::io::Error::from_raw_os_error(libc::EACCES)), None, "said of the layer alone");
+        assert!(at(Mounts::now()).looked("asked").is_ok());
+    }
+
+    /// Where no disk on the way to a place is mounted twice, nor is an overlay's,
+    /// nothing more is looked at: said of the names in one folder at once, but of
+    /// one something is mounted on by itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_place_found_by_one_path_alone_is_known_for_one() {
+        const TOP: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n31 30 8:2 / /home rw - ext4 /dev/b rw\n";
+        let mounts = |more: &str| Mounts::read(format!("{TOP}{more}").as_bytes());
+        let all = |mounts: &Mounts, paths: &[&str]| paths.iter().map(|path| mounts.once(Path::new(path))).collect::<Vec<_>>();
+        assert_eq!(all(&mounts(""), &["/srv/a", "/home/a", "/"]), [true; 3]);
+        // A file of a disk mounted elsewhere, as a container's `/etc/hosts` is:
+        // it alone, and where it is from.
+        let hosts = mounts("32 30 8:1 /srv/hosts /etc/hosts rw - ext4 /dev/a rw\n");
+        assert_eq!(all(&hosts, &["/etc/hosts", "/etc/passwd", "/srv/hosts", "/srv/a", "/srv/hosts", "/srv", "/a", "/"]), [false, true, false, true, false, true, true, true]);
+        // Two folders of a disk, neither in the other; and one in the other.
+        let apart = mounts("32 30 8:3 /a /a rw - ext4 /dev/c rw\n33 30 8:3 /ab /b rw - ext4 /dev/c rw\n");
+        assert_eq!(all(&apart, &["/a/x", "/b/x", "/srv/x"]), [true; 3]);
+        let held = mounts("32 30 8:3 /a /a rw - ext4 /dev/c rw\n33 30 8:3 /a/b /b rw - ext4 /dev/c rw\n34 32 8:4 / /a/disk rw - ext4 /dev/d rw\n");
+        assert_eq!(all(&held, &["/a/x", "/b/x", "/srv/x"]), [true, false, true]);
+        // In a disk of its own, by the one it is in; asked in any order.
+        assert_eq!(all(&held, &["/srv/x", "/a/disk/x", "/a/disk", "/srv/y", "/a", "/b", "/srv"]), [true, true, true, true, true, false, true]);
+        assert_eq!(all(&held, &["/a/b", "/a/b/x", "/a/bc", "/b/x"]), [false, false, true, false]);
+        // An overlay's layers, where they can be reached.
+        let layered = mounts("32 30 0:60 / /ov rw - overlay overlay rw,upperdir=/home/no-such-up\n");
+        assert_eq!(all(&layered, &["/ov/x", "/home/x", "/home/no-such-up", "/home/no-such-up/x", "/srv/x"]), [false, true, false, false, true]);
+        assert_eq!(all(&mounts("32 30 0:60 / /ov rw - overlay overlay rw,lowerdir=/ov/none,upperdir=/ov/none2\n"), &["/ov/x", "/srv/x"]), [true; 2]);
+        // What says so says there is no other path.
+        for mounts in [&apart, &held, &layered, &hosts] {
+            for path in ["/a/x", "/a/b", "/a/b/x", "/srv/hosts", "/etc/hosts", "/b/x", "/a/disk/x", "/srv/x", "/home/no-such-up/x", "/home/x", "/ov/x"].map(Path::new) {
+                assert!(!mounts.once(path) || mounts.others(path).is_empty(), "{}", path.display());
+            }
+        }
     }
 
     /// Where a folder that holds another is mounted, that one is found too, by

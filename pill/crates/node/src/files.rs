@@ -743,6 +743,10 @@ pub fn take(node: &Arc<Node>, frame: HubFrame) -> Option<HubFrame> {
             let looked = node.clone();
             let reading = move || {
                 let (order, own) = if order.unrestricted { (member_for_thread(&data, &state.missing, looked.store(), order), None) } else { for_thread(&data, &state.missing, looked.store(), order) };
+                // What is mounted not known, nothing is told from either.
+                if let Err(why) = pill_files::Whereabouts::of(&data).looked(&order.path) {
+                    return pill_proto::wire::FilePiece { id: order.id.clone(), error: Some(why), ..Default::default() };
+                }
                 // The host proof is this machine's own screen's alone
                 // (Ruling 44): never read for anyone, by path or link.
                 if crate::integrations::names_host_proof(&data, &order.path) {
@@ -816,24 +820,63 @@ fn sealed_refusal(frame: &HubFrame) -> Option<NodeFrame> {
     })
 }
 
-/// Whether a file a search came to is this node's host proof: by its name
-/// in the integrations folder, or by what it is (a hard link elsewhere).
-/// Never read through Pill ([`crate::integrations::names_host_proof`]).
-fn host_proof_at(data: &std::path::Path, path: &std::path::Path, meta: &std::fs::Metadata) -> bool {
-    let named = path.file_name().map(|name| name.to_string_lossy()).is_some_and(|name| name == crate::integrations::HOST_PROOF || name.starts_with(&format!(".{}.", crate::integrations::HOST_PROOF)));
-    if named && crate::integrations::names_host_proof(data, &path.to_string_lossy()) {
-        return true;
-    }
+/// What no search says anything of, whoever asks for it: this node's host
+/// proof ([`crate::integrations::names_host_proof`]) and the hub's keys for its
+/// projects' servers ([`names_hub_agent_keys`]), as no read does. Looked up once
+/// for a search.
+struct NeverSearched {
+    data: std::path::PathBuf,
+    /// What each of them is on disk, in an overlay's layers too: so by any path
+    /// that leads there, and by a hard link to it.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() > 1 {
-            return std::fs::metadata(data.join(crate::integrations::DIR).join(crate::integrations::HOST_PROOF)).is_ok_and(|proof| (proof.dev(), proof.ino()) == (meta.dev(), meta.ino()));
-        }
+    ids: std::collections::HashSet<(u64, u64)>,
+}
+
+impl NeverSearched {
+    /// Refused where what is mounted could not be looked up, for a search of the
+    /// folder asked for as `shown`: what each is in an overlay's layers is then
+    /// not known.
+    fn of(data: &std::path::Path, shown: &str) -> Result<NeverSearched, String> {
+        let at = pill_files::Whereabouts::of(data);
+        at.looked(shown)?;
+        #[cfg(unix)]
+        let ids = {
+            let files = |folder: &std::path::Path| -> Vec<std::path::PathBuf> { std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect() };
+            let mut all: Vec<std::path::PathBuf> = files(&data.join(crate::integrations::DIR)).into_iter().filter(|path| named_as_proof(path)).collect();
+            for root in crate::drive::pill_data_roots(data, data) {
+                for project in files(&root.join(HUB_AGENT_DIR)) {
+                    all.extend(files(&project));
+                    all.push(project);
+                }
+            }
+            all.iter().filter(|path| path.is_file()).flat_map(|path| at.beside(path).numbers()).collect()
+        };
+        Ok(NeverSearched {
+            data: data.to_path_buf(),
+            #[cfg(unix)]
+            ids,
+        })
     }
-    #[cfg(not(unix))]
-    let _ = meta;
-    false
+
+    /// Whether the file a search came to at `path` is one of them.
+    fn holds(&self, path: &std::path::Path, meta: &std::fs::Metadata) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if self.ids.contains(&(meta.dev(), meta.ino())) {
+                return true;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = meta;
+        (named_as_proof(path) && crate::integrations::names_host_proof(&self.data, &path.to_string_lossy()))
+            || (path.iter().any(is_agent_dir) && names_hub_agent_keys(&self.data, &path.to_string_lossy()))
+    }
+}
+
+/// Whether `path` has the host proof's name, or one being written has.
+fn named_as_proof(path: &std::path::Path) -> bool {
+    path.file_name().map(|name| name.to_string_lossy()).is_some_and(|name| name == crate::integrations::HOST_PROOF || name.starts_with(&format!(".{}.", crate::integrations::HOST_PROOF)))
 }
 
 /// The walls an agent's read is held to here ([`pill_files::Walls`]): the
@@ -911,6 +954,15 @@ pub(crate) fn pill_secret_files(key_file: Option<&std::path::Path>) -> Vec<std::
 /// elsewhere (`~/.local/share/...`), and the hub's `install.sh` sets up
 /// for a user (`~/.local/share/pill-hub`).
 const HOME_PILL_DATA: [&str; 6] = [".pill", "Library/Application Support/pill", "Library/Application Support/dev.pill.app", ".local/share/pill", ".local/share/dev.pill.app", ".local/share/pill-hub"];
+
+/// The folders Pill keeps its data in, by the paths they are known by, there or
+/// not: in the home given ([`HOME_PILL_DATA`]) and the system's, and the hub's
+/// `PILL_HUB_DATA` names.
+pub(crate) fn pill_folders(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let in_home = home.into_iter().flat_map(|home| HOME_PILL_DATA.iter().map(move |rest| rest.split('/').fold(home.to_path_buf(), |path, part| path.join(part))));
+    let named = std::env::var_os("PILL_HUB_DATA").filter(|dir| !dir.is_empty()).map(|dir| pill_files::named_dirs(&dir)).unwrap_or_default();
+    in_home.chain([pill_files::INSTALL_HUB_MAC, pill_files::INSTALL_HUB_ROOT, "/var/lib/pill"].map(std::path::PathBuf::from)).chain(named.into_iter().filter(|dir| dir.is_absolute())).collect()
+}
 
 /// [`pill_roots`], with the home folder given (`home`): beside the node's
 /// data and [`crate::drive::pill_data_roots`], each of the home's folders of
@@ -1005,6 +1057,12 @@ pub const HUB_AGENT_KEYS_UNREADABLE: &str = "permission denied: the hub keeps it
 /// (`<hub data>/agent_managed/`).
 const HUB_AGENT_DIR: &str = "agent_managed";
 
+/// Whether a folder's name is [`HUB_AGENT_DIR`], in any case: a case-blind disk
+/// (macOS, Windows) opens `Agent_Managed` as the same folder.
+fn is_agent_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(HUB_AGENT_DIR))
+}
+
 /// Whether `path` names anything in a hub's Agent-Managed folder on this
 /// machine (`<hub data>/agent_managed/`, its projects' private SSH keys
 /// among it): never read for anyone, by path or link, as the host proof is
@@ -1025,12 +1083,16 @@ pub fn names_hub_agent_keys(data: &std::path::Path, path: &str) -> bool {
     });
     let roots = crate::drive::pill_data_roots(data, data);
     let dirs: Vec<std::path::PathBuf> = roots.iter().map(|root| root.join(HUB_AGENT_DIR)).collect();
-    // The folder's name in any case: a case-blind disk (macOS, Windows)
-    // opens `Agent_Managed` as the same folder.
-    let is_agent_dir = |name: &std::ffi::OsStr| name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(HUB_AGENT_DIR));
     // As written, its `..` taken back: a hub's folder wherever it is.
     let as_written = lexical(&expanded);
-    for seen in [Some(&as_written), real.as_ref()].into_iter().flatten() {
+    // And by every other path that leads there: a mount of it or of a folder
+    // above it, or the layers an overlay keeps it in.
+    // What is mounted not known, any path may be one.
+    let at = pill_files::Whereabouts::of(real.as_deref().unwrap_or(&as_written));
+    if at.looked(path).is_err() || !at.below_by_any_path(&dirs).is_empty() {
+        return true;
+    }
+    for seen in [Some(as_written.as_path()), real.as_deref()].into_iter().flatten().chain(at.all_names().filter(|name| name.iter().any(is_agent_dir))) {
         if roots.iter().any(|root| seen.strip_prefix(root).ok().and_then(|rest| rest.components().next()).is_some_and(|first| is_agent_dir(first.as_os_str()))) {
             return true;
         }
@@ -1047,7 +1109,7 @@ pub fn names_hub_agent_keys(data: &std::path::Path, path: &str) -> bool {
             && asked.is_file()
             && asked.nlink() > 1
         {
-            let same = |file: &std::path::Path| std::fs::metadata(file).is_ok_and(|kept| (kept.dev(), kept.ino()) == (asked.dev(), asked.ino()));
+            let same = |file: &std::path::Path| at.beside(file).numbers().contains(&(asked.dev(), asked.ino()));
             for dir in &dirs {
                 let Ok(projects) = std::fs::read_dir(dir) else { continue };
                 for project in projects.flatten() {
@@ -1286,7 +1348,11 @@ fn search(node: &Arc<Node>, order: pill_proto::wire::SearchFiles, stop: Arc<Atom
             let walls = agent_walls(&data, key_file.as_deref(), order.allowed_threads.as_deref());
             let own = order.thread.as_ref().and_then(|thread| own_folder(&data, thread.as_str()));
             let threads = data.join("threads");
-            let passed = |path: &std::path::Path, meta: &std::fs::Metadata| host_proof_at(&data, path, meta);
+            let never = match NeverSearched::of(&data, &order.folder) {
+                Ok(never) => never,
+                Err(why) => return SearchEnd { via: "walk".into(), error: Some(why), ..SearchEnd::default() },
+            };
+            let passed = |path: &std::path::Path, meta: &std::fs::Metadata| never.holds(path, meta);
             pill_files::search_in_walled(&order, own.as_deref(), Some(&threads), walls.as_ref(), &passed, &stop, found)
         })
     };
@@ -2253,6 +2319,97 @@ mod hub_agent_keys_tests {
             assert!(!names_hub_agent_keys(&data, &shown(&ok)), "{}", ok.display());
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// Ruling 44, by every path a mount or an overlay's layer gives.
+#[cfg(all(test, target_os = "linux"))]
+mod never_read_by_mounts_tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{names_hub_agent_keys, NeverSearched, HUB_AGENT_DIR};
+    use crate::file_write::tests::{again_in_namespace, OVERLAY};
+    use crate::integrations::{names_host_proof, renew_host_proof, DIR, HOST_PROOF};
+    use pill_proto::wire::{SearchFiles, SearchWhat};
+
+    /// The host proof and the hub's keys for its projects' servers are no
+    /// one's to read or to find, a member's too: in the layers of the overlay
+    /// they are on, where a folder that holds them is mounted, where a disk
+    /// mounted there is from, and by a hard link made in a layer.
+    #[test]
+    fn the_host_proof_and_the_hubs_keys_are_never_read_where_they_are_mounted() {
+        const NAME: &str = "files::never_read_by_mounts_tests::the_host_proof_and_the_hubs_keys_are_never_read_where_they_are_mounted";
+        const AT: &str = "PILL_TEST_RULING_44";
+        const SCRIPT: &str = "D=\"$1\"; shift; mkdir -p \"$D/rw\" \"$D/low\" \"$D/disk\"; mount -t tmpfs tmpfs \"$D/rw\"; mount -t tmpfs tmpfs \"$D/disk\"\n\
+             ovl \"$D/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"; exec \"$@\"";
+        let Some(dir) = std::env::var_os(AT).map(PathBuf::from) else {
+            let made = |name: &str| {
+                let dir = std::env::temp_dir().join(format!("pill-ruling-44-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::canonicalize(dir).unwrap()
+            };
+            let (dir, probe) = (made("at"), made("probe"));
+            again_in_namespace(NAME, &format!("{OVERLAY}{SCRIPT}"), &[], &[&probe], &[&dir], &[(AT, &dir), ("HOME", &dir)]);
+            let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&probe));
+            return;
+        };
+        let (machine, upper) = (dir.join("machine"), dir.join("rw/upper"));
+        let (data, hub) = (machine.join("pill/node"), machine.join("pill/hub"));
+        let (first, second) = ("prj_01JD0000000000000000000001", "prj_01JD0000000000000000000002");
+        let bind = |from: &Path, to: &Path| {
+            std::fs::create_dir_all(to).unwrap();
+            assert!(std::process::Command::new("mount").arg("--bind").args([from, to]).status().unwrap().success());
+        };
+        std::fs::create_dir_all(hub.join(HUB_AGENT_DIR).join(first)).unwrap();
+        std::fs::create_dir_all(dir.join("disk/keys")).unwrap();
+        bind(&dir.join("disk/keys"), &hub.join(HUB_AGENT_DIR).join(second));
+        std::fs::write(hub.join("record.db"), "").unwrap();
+        let proof = renew_host_proof(&data).unwrap();
+        let said = std::fs::read_to_string(&proof).unwrap();
+        for project in [first, second] {
+            std::fs::write(hub.join(HUB_AGENT_DIR).join(project).join("id_ed25519"), &said).unwrap();
+        }
+        std::fs::create_dir_all(machine.join("work")).unwrap();
+        std::fs::write(machine.join("work/plain"), "plain").unwrap();
+        let in_upper = |path: &Path| upper.join(path.strip_prefix(&machine).unwrap());
+        bind(&data.join(DIR), &dir.join("at/integrations"));
+        bind(&in_upper(&machine.join("pill")), &dir.join("at/pill"));
+        bind(&hub.join(HUB_AGENT_DIR).join(first), &dir.join("at/project"));
+        let key = hub.join(HUB_AGENT_DIR).join(first).join("id_ed25519");
+        for (from, to) in [(&proof, "work/hard-proof"), (&key, "work/hard-key")] {
+            std::fs::hard_link(in_upper(from), upper.join(to)).unwrap();
+        }
+
+        let named = |path: &Path| path.to_str().unwrap().to_owned();
+        let proofs = [proof.clone(), in_upper(&proof), dir.join("at/integrations").join(HOST_PROOF), dir.join("at/pill/node").join(DIR).join(HOST_PROOF), upper.join("work/hard-proof")];
+        let keys = [key.clone(), in_upper(&key), dir.join("at/project/id_ed25519"), dir.join("at/pill/hub").join(HUB_AGENT_DIR).join(first).join("id_ed25519"), dir.join("disk/keys/id_ed25519"), upper.join("work/hard-key")];
+        for path in proofs.iter().chain(&keys) {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), said, "there, or this proves nothing: {}", path.display());
+        }
+        for path in &proofs {
+            assert!(names_host_proof(&data, &named(path)), "{}", path.display());
+        }
+        assert!(names_host_proof(&data, &named(&in_upper(&proof).with_file_name(".host-proof.abc"))), "one being written");
+        for path in &keys {
+            assert!(names_hub_agent_keys(&data, &named(path)), "{}", path.display());
+        }
+        let fine = [machine.join("work/plain"), upper.join("work/plain"), in_upper(&hub.join("record.db")), dir.join("disk/other")];
+        for path in &fine {
+            assert!(!names_host_proof(&data, &named(path)) && !names_hub_agent_keys(&data, &named(path)), "{}", path.display());
+        }
+
+        // A member's own search, of names and of contents.
+        let never = NeverSearched::of(&data, "").unwrap();
+        for folder in [&machine, &upper, &dir.join("at/integrations"), &dir.join("at/pill"), &dir.join("at/project"), &dir.join("disk")] {
+            for (query, what) in [(said.as_str(), SearchWhat::Contents), ("host-proof", SearchWhat::Names), ("id_ed25519", SearchWhat::Names), ("hard-", SearchWhat::Names)] {
+                let order = SearchFiles { id: "s".into(), folder: named(folder), query: query.into(), what, unrestricted: true, ..SearchFiles::default() };
+                let (sent, got) = std::sync::mpsc::channel();
+                let end = pill_files::search_in_walled(&order, None, None, None, &|path, meta| never.holds(path, meta), &Default::default(), sent);
+                let found: Vec<_> = got.into_iter().map(|found| found.path).collect();
+                assert!(end.error.is_none() && found.is_empty(), "{query} in {}: {found:?} {:?}", folder.display(), end.error);
+            }
+        }
     }
 }
 

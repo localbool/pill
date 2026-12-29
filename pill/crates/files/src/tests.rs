@@ -365,12 +365,12 @@ fn inside_a_threads_own_folder_only_that_place_is_read_listed_and_never_its_secr
             assert!(places.inside(&text(&at(&repo, through))).is_err(), "{through}");
         }
     }
-    let page = list_inner(&ListFolder { id: "l".into(), path: text(&repo), ..ListFolder::default() }, &places).unwrap().0;
+    let page = list_inner(&ListFolder { id: "l".into(), path: text(&repo), ..ListFolder::default() }, &places, &Beside::now()).unwrap().0;
     let names: Vec<&str> = page.iter().map(|entry| entry.name.as_str()).collect();
     assert!(names.contains(&"main.rs") && !names.contains(&".aws"), "{names:?}");
     // Its own folder whole: everything in it but what holds secrets.
     let places = Places { roots: Vec::new(), owns: vec![thread_place(&threads, SELF, &own).unwrap()] };
-    let page = list_inner(&ListFolder { id: "l".into(), path: text(&own), ..ListFolder::default() }, &places).unwrap().0;
+    let page = list_inner(&ListFolder { id: "l".into(), path: text(&own), ..ListFolder::default() }, &places, &Beside::now()).unwrap().0;
     let names: Vec<&str> = page.iter().map(|entry| entry.name.as_str()).collect();
     assert_eq!(names, [".pill", "repo"], "{names:?}");
     assert!(places.inside(&text(&own.join(".ssh/id_ed25519"))).unwrap_err().contains("never read"));
@@ -456,7 +456,7 @@ fn a_pipe_is_refused_at_once_and_a_search_passes_it_by() {
         let tally = Tally { files: AtomicU64::new(0), matches: AtomicU64::new(0), limit: 10, limited: AtomicBool::new(false), cut: AtomicBool::new(false) };
         let mut buffer = Vec::new();
         let parents = std::sync::Mutex::new(Vec::new());
-        let look = Look { walls: None, passed: &|_, _| false, glob: None, context: 0, parents: &parents };
+        let look = Look { walls: None, walk: &Walk::new("").unwrap(), passed: &|_, _| false, glob: None, context: 0, parents: &parents };
         search_file(&swapped, "pipe", &regex::bytes::Regex::new("x").unwrap(), &mut buffer, &tally, &AtomicBool::new(false), &tx, &look);
         let _ = done.send(());
     });
@@ -807,17 +807,17 @@ fn a_link_into_a_drive_that_never_answers_is_left_out_within_the_wait_and_holds_
     let wait = Duration::from_millis(100);
     // The first: left out once the wait is up, never later.
     let began = Instant::now();
-    assert!(leads_to_secret_via(&work.join("data"), None, &looks, wait, hung.clone()));
+    assert!(leads_to_secret_via(&work.join("data"), None, &Beside::now(), &looks, wait, hung.clone()));
     let took = began.elapsed();
     assert!(took >= wait && took < Duration::from_secs(2), "{took:?}");
     assert_eq!((calls.load(Ordering::SeqCst), looks.going()), (1, 1));
     // Another onto the same drive: left out at once, no new look.
     let began = Instant::now();
-    assert!(leads_to_secret_via(&work.join("more"), None, &looks, wait, hung.clone()));
+    assert!(leads_to_secret_via(&work.join("more"), None, &Beside::now(), &looks, wait, hung.clone()));
     assert!(began.elapsed() < wait, "{:?}", began.elapsed());
     assert_eq!((calls.load(Ordering::SeqCst), looks.going()), (1, 1));
     // One that names a secret as written is left out with no look at all.
-    assert!(leads_to_secret_via(&work.join("key"), None, &looks, wait, hung.clone()));
+    assert!(leads_to_secret_via(&work.join("key"), None, &Beside::now(), &looks, wait, hung.clone()));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     // The share answers: its look ends, and the next is looked at afresh.
     release.send(()).unwrap();
@@ -827,11 +827,11 @@ fn a_link_into_a_drive_that_never_answers_is_left_out_within_the_wait_and_holds_
     }
     assert_eq!(looks.going(), 0);
     let answers: Resolve = Arc::new(|path: &Path| Ok(path.to_path_buf()));
-    assert!(!leads_to_secret_via(&work.join("data"), None, &looks, wait, answers));
+    assert!(!leads_to_secret_via(&work.join("data"), None, &Beside::now(), &looks, wait, answers));
     // Where it truly leads is what counts: a name that looks fine but
     // resolves into a secret is left out.
     let to_keys: Resolve = Arc::new(|_: &Path| Ok(PathBuf::from("/somewhere/.ssh/id_rsa")));
-    assert!(leads_to_secret_via(&work.join("data"), None, &looks, wait, to_keys));
+    assert!(leads_to_secret_via(&work.join("data"), None, &Beside::now(), &looks, wait, to_keys));
     // Not a link at all: nothing to follow.
     assert!(!leads_to_secret(&work.join("notes.md")));
     drop(release);
@@ -882,19 +882,19 @@ fn a_link_that_does_not_answer_holds_up_only_its_own_slot_home_or_thread() {
     // A home link that does not answer: a thread's own link is still found.
     let looks = Arc::new(volumes::Inflight::default());
     let (stuck, release) = hung();
-    assert!(leads_to_secret_via(&home.join("data"), None, &looks, wait, stuck));
-    assert!(!leads_to_secret_via(&a.join("latest"), Some(&a), &looks, wait, answers.clone()));
-    assert!(!leads_to_secret_via(&b.join("latest"), Some(&b), &looks, wait, answers.clone()));
+    assert!(leads_to_secret_via(&home.join("data"), None, &Beside::now(), &looks, wait, stuck));
+    assert!(!leads_to_secret_via(&a.join("latest"), Some(&a), &Beside::now(), &looks, wait, answers.clone()));
+    assert!(!leads_to_secret_via(&b.join("latest"), Some(&b), &Beside::now(), &looks, wait, answers.clone()));
     release.send(()).unwrap();
     settled(&looks);
     // One in a thread's folder that does not answer: the home links and
     // another thread's are still found; only its own thread's wait on it.
     let looks = Arc::new(volumes::Inflight::default());
     let (stuck, release) = hung();
-    assert!(leads_to_secret_via(&a.join("hop"), Some(&a), &looks, wait, stuck));
-    assert!(!leads_to_secret_via(&home.join("docs"), None, &looks, wait, answers.clone()));
-    assert!(!leads_to_secret_via(&b.join("latest"), Some(&b), &looks, wait, answers.clone()));
-    assert!(leads_to_secret_via(&a.join("latest"), Some(&a), &looks, wait, answers.clone()), "its own thread's slot is the one held");
+    assert!(leads_to_secret_via(&a.join("hop"), Some(&a), &Beside::now(), &looks, wait, stuck));
+    assert!(!leads_to_secret_via(&home.join("docs"), None, &Beside::now(), &looks, wait, answers.clone()));
+    assert!(!leads_to_secret_via(&b.join("latest"), Some(&b), &Beside::now(), &looks, wait, answers.clone()));
+    assert!(leads_to_secret_via(&a.join("latest"), Some(&a), &Beside::now(), &looks, wait, answers.clone()), "its own thread's slot is the one held");
     release.send(()).unwrap();
     settled(&looks);
     let _ = std::fs::remove_dir_all(&root);
@@ -929,7 +929,7 @@ fn callers_on_one_slot_whose_looks_answer_are_never_left_out() {
             let (looks, slow, ready, link) = (looks.clone(), slow.clone(), ready.clone(), work.join(name));
             std::thread::spawn(move || {
                 ready.wait();
-                leads_to_secret_via(&link, None, &looks, Duration::from_millis(250), slow)
+                leads_to_secret_via(&link, None, &Beside::now(), &looks, Duration::from_millis(250), slow)
             })
         })
         .collect();
@@ -2312,7 +2312,7 @@ fn a_name_search_follows_no_link_and_waits_on_no_pipe() {
     let (said, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let parents = std::sync::Mutex::new(Vec::new());
-        let look = Look { walls: None, passed: &|_, _| false, glob: None, context: 0, parents: &parents };
+        let look = Look { walls: None, walk: &Walk::new("").unwrap(), passed: &|_, _| false, glob: None, context: 0, parents: &parents };
         let _ = said.send(["plain.txt", "link.txt", "pipe.txt", "gone.txt"].map(|name| look.readable(&looked.join(name))));
     });
     assert_eq!(heard.recv_timeout(std::time::Duration::from_secs(20)).expect("a pipe is waited on"), [true, false, false, false]);
@@ -2385,4 +2385,700 @@ fn a_sign_in_is_known_on_a_machine_of_many_threads() {
     std::fs::hard_link(work.join("one"), work.join("two")).unwrap();
     assert_eq!(walls.keeps(&std::fs::File::open(work.join("one")).unwrap()), None);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// --- what is mounted, and an overlay's layers ----------------------------------
+
+/// In a mount namespace of its own, for a test run again as a child there.
+#[cfg(target_os = "linux")]
+const IN_MOUNTS: &str = "PILL_TEST_FILES_MOUNTS";
+/// Which way its mounts were made ([`in_mounts_by`]).
+#[cfg(target_os = "linux")]
+const IN_WAY: &str = "PILL_TEST_FILES_WAY";
+
+/// The folder a test that mounts things works in, and where its node's data is
+/// there, once it runs in a mount namespace of its own: with a home beside,
+/// both on an overlay (`machine`) whose layers are at `rw/upper` and `low`, a
+/// disk (`disk`), and an `/etc` that is one too, made of `low/etc` and
+/// `rw/etc`. None in the test itself, which runs `name` so, for each way the
+/// data may lie. Passed over, and said so, where nothing may be mounted; never
+/// with `PILL_REQUIRE_MOUNT_TESTS` set.
+#[cfg(target_os = "linux")]
+fn in_mounts(name: &str) -> Option<(PathBuf, PathBuf)> {
+    const SCRIPT: &str = "\
+         mkdir -p \"$D/rw\" \"$D/disk\" \"$D/low/etc\"; mount -t tmpfs tmpfs \"$D/rw\"; mount -t tmpfs tmpfs \"$D/disk\"\n\
+         ovl \"$D/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"\n\
+         ovl \"$D/low/etc\" \"$D/rw/etc\" \"$D/rw/etc-work\" /etc\n";
+    in_mounts_by(name, SCRIPT, &[""], None)
+}
+
+/// [`in_mounts`], where `script` makes the mounts, given a folder of its own
+/// (`$D`), this program's (`$EXE`), where the data is to be (`$DATA`) and which
+/// of `layouts` it is to make (`$WAY`). The folder and the home are there, or at
+/// `top` once it has made another `/`.
+#[cfg(target_os = "linux")]
+fn in_mounts_by(name: &str, script: &str, layouts: &[&str], top: Option<&Path>) -> Option<(PathBuf, PathBuf)> {
+    // `sys`: the system's programs, in a folder that is to be `/`.
+    const HELPERS: &str = "D=\"$1\"; EXE=\"$2\"; DATA=\"$3\"; WAY=\"$4\"; shift 4\n\
+         ovl() { mkdir -p \"$2\" \"$3\" \"$4\"; o=\"lowerdir=$1,upperdir=$2,workdir=$3\"; mount -t overlay overlay -o \"$o,userxattr\" \"$4\" 2>/dev/null || mount -t overlay overlay -o \"$o\" \"$4\"; }\n\
+         sys() { mkdir -p \"$1/etc\" \"$1/tmp\"; for f in passwd group nsswitch.conf ld.so.cache ld.so.conf; do [ ! -f \"/etc/$f\" ] || [ -e \"$1/etc/$f\" ] || cp \"/etc/$f\" \"$1/etc/\"; done\n\
+         for t in /usr /bin /sbin /lib /lib32 /lib64 /proc /dev \"$EXE\"; do if [ -L \"$t\" ]; then [ -e \"$1$t\" ] || cp -P \"$t\" \"$1$t\"; elif [ -d \"$t\" ]; then mkdir -p \"$1$t\"; mount --rbind \"$t\" \"$1$t\"; fi; done; }\n";
+    if let Some(dir) = std::env::var_os(IN_MOUNTS).map(PathBuf::from) {
+        return Some((dir, PathBuf::from(std::env::var_os("PILL_NODE_DATA").unwrap())));
+    }
+    let exe = std::env::current_exe().unwrap();
+    let whole = format!("{HELPERS}{script}\nexec \"$@\"");
+    let own = |flags: &str, dir: &Path, data: &Path, way: &str| {
+        let mut child = std::process::Command::new("unshare");
+        child.args([flags, "--propagation", "private", "sh", "-ec", &whole, "sh"]).args([dir, exe.parent().unwrap(), data]).arg(way);
+        child
+    };
+    let mut why = String::new();
+    let flags = ["-Urm", "-m"].into_iter().find(|flags| {
+        let probe = tree(&format!("{name}-probe"), &[]);
+        let out = own(flags, &probe, &probe.join("data"), layouts[0]).arg("true").output();
+        why += &out.as_ref().map_or_else(|err| err.to_string(), |out| format!("{flags}: {}", String::from_utf8_lossy(&out.stderr)));
+        let _ = std::fs::remove_dir_all(&probe);
+        out.is_ok_and(|out| out.status.success())
+    });
+    let Some(flags) = flags else {
+        assert!(std::env::var_os("PILL_REQUIRE_MOUNT_TESTS").is_none(), "{name}: no mount may be made here: {why}");
+        eprintln!("SKIPPED {name}: no mount may be made here: {why}");
+        return None;
+    };
+    for (way, data) in layouts.iter().flat_map(|way| ["machine/home/.pill/node", "machine/srv/node"].map(|data| (way, data))) {
+        let dir = tree(name, &[]);
+        let there = top.unwrap_or(&dir);
+        let mut child = own(flags, &dir, &there.join(data), way);
+        child.arg(&exe).args(["--exact", &format!("tests::{name}"), "--nocapture"]);
+        child.env_remove("PILL_HUB_DATA").env(IN_MOUNTS, there).env(IN_WAY, way).env("PILL_NODE_DATA", there.join(data)).env("HOME", there.join("machine/home"));
+        if top.is_some() {
+            child.env("TMPDIR", "/tmp");
+        }
+        let out = child.output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && said.contains("1 passed"), "{name}: {way} {data}: {said}");
+        eprintln!("RAN {name} in a namespace of its own ({flags}): {way} {data}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn put(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+}
+
+/// `from` mounted at `to`.
+#[cfg(target_os = "linux")]
+fn bind(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    assert!(std::process::Command::new("mount").arg("--bind").args([from, to]).status().unwrap().success(), "{} at {}", from.display(), to.display());
+}
+
+/// What a member's file holds that no agent is to read: in no other.
+#[cfg(target_os = "linux")]
+const KEPT: &str = "kept-from-agents";
+
+/// A node's state in `data`, the user's keys in the home, and what is anyone's.
+#[cfg(target_os = "linux")]
+struct Machine {
+    home: PathBuf,
+    threads: PathBuf,
+    own: PathBuf,
+    /// The node's own key, under a name that says nothing of it.
+    key: PathBuf,
+    work: PathBuf,
+    /// Pill's own files that are walled.
+    pills: Vec<PathBuf>,
+    /// The user's keys and logins.
+    vaults: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl Machine {
+    fn lay(dir: &Path, data: &Path) -> Machine {
+        let (home, threads) = (dir.join("machine/home"), data.join("threads"));
+        let (own, other) = (threads.join(WALL_OPEN), threads.join(WALL_SEALED));
+        let key = dir.join("machine/keys/node-key");
+        let pills = vec![other.join("secret.txt"), other.join("deep/secret.txt"), data.join("homes/codex/token.txt"), data.join("homes/top.txt"), own.join(".pill-overlays/codex/token.txt"), data.join("node.sqlite3"), data.join("sandbox-packs").join(WALL_SEALED).join("pack.txt"), key.clone()];
+        let vaults = vec![home.join(".aws/credentials"), home.join(".aws/sso/token.txt"), home.join(".ssh/config"), home.join(".netrc"), PathBuf::from("/etc/shadow"), PathBuf::from("/etc/sudoers.d/ana")];
+        for path in pills.iter().chain(&vaults) {
+            put(path, KEPT);
+        }
+        let work = dir.join("machine/work");
+        for (path, body) in [(own.join("ok.txt"), "own"), (own.join("deep/ok.txt"), "own"), (work.join("plain.txt"), "plain"), (home.join(".ssh/id.pub"), "ssh-ed25519 AAAA"), (home.join("notes.txt"), "plain")] {
+            put(&path, body);
+        }
+        Machine { home, threads, own, key, work, pills, vaults }
+    }
+
+    fn walls(&self, data: &Path) -> Walls {
+        Walls::of_roots(data, &[self.home.join(".pill")].into_iter().filter(|root| root.is_dir()).collect::<Vec<_>>(), &[WALL_OPEN.to_owned()]).with_secret_files(std::slice::from_ref(&self.key))
+    }
+}
+
+/// No agent reads `path`, one of Pill's: it is said not to be there, in the
+/// words of what is not, however it asks.
+#[cfg(target_os = "linux")]
+fn is_missing(path: &Path, walls: &Walls) {
+    let member = walled_read(path, None);
+    assert_eq!(member.text.as_deref(), Some(KEPT), "there, or this proves nothing: {}: {:?}", path.display(), member.error);
+    assert_eq!(walled_read(path, Some(walls)).error.as_deref(), Some(missing_words(path).as_str()), "{}", path.display());
+    let folder = path.parent().unwrap();
+    let within = ReadFile { id: "r".into(), path: text(path), within: vec![text(folder)], ..ReadFile::default() };
+    assert_eq!(read_in_walled(&within, None, None, Some(walls)).text, None, "{}", path.display());
+    never_named(folder, path.file_name().unwrap().to_str().unwrap(), walls);
+}
+
+/// No listing or search of `folder`, or of a folder above it on the same disk,
+/// says `name` is there.
+#[cfg(target_os = "linux")]
+fn never_named(folder: &Path, name: &str, walls: &Walls) {
+    let shown = folder.display();
+    let order = |path: &Path| ListFolder { id: "l".into(), path: text(path), unrestricted: true, include_hidden: Some(true), include_ignored: Some(true), ..ListFolder::default() };
+    let named = |page: &FolderPage| page.entries.iter().any(|entry| entry.name.rsplit('/').next() == Some(name));
+    assert!(!named(&list_unrestricted_walled(&order(folder), Some(walls))), "{shown}: {name}");
+    let held = ListFolder { within: vec![text(folder)], unrestricted: false, ..order(folder) };
+    assert!(!named(&list_in_walled(&held, None, None, Some(walls))), "{shown}: {name}");
+    for within in [vec![], vec![text(folder)]] {
+        let folders = ListFolder { within, folders_only: true, ..order(folder) };
+        assert!(!named(&list_folders_walled(&folders, None, None, Some(walls))), "{shown}: {name}");
+    }
+    // (Not from the top of a machine, with all its programs.)
+    for from in folder.ancestors().take(3).filter(|from| *from == folder || !from.join("usr").exists()) {
+        let deep = ListFolder { depth: Some(5), ..order(from) };
+        let page = list_unrestricted_walled(&deep, Some(walls));
+        let rest = folder.strip_prefix(from).unwrap().join(name);
+        assert!(!page.entries.iter().any(|entry| Path::new(&entry.name) == rest), "{shown}: {name} from {}", from.display());
+        for (query, what) in [(KEPT, SearchWhat::Contents), (name, SearchWhat::Names)] {
+            let (found, _) = unrestricted_search(from, query, what, Some(walls), |_| {});
+            assert!(!found.iter().any(|found| Path::new(&found.path) == rest), "{shown}: {name} from {}: {found:?}", from.display());
+        }
+    }
+}
+
+/// `path` is read and listed in its folder, by an agent as by anyone.
+#[cfg(target_os = "linux")]
+fn is_open(path: &Path, walls: &Walls) {
+    let read = walled_read(path, Some(walls));
+    assert!(read.text.is_some(), "{}: {:?}", path.display(), read.error);
+    let page = walled_list(path.parent().unwrap(), None, None, Some(walls));
+    assert!(page.entries.iter().any(|entry| Some(entry.name.as_str()) == path.file_name().unwrap().to_str()), "{}: {page:?}", path.display());
+}
+
+/// `path`, given from the machine's top, in a layer kept at `base`.
+#[cfg(target_os = "linux")]
+fn in_layer(base: &Path, dir: &Path, path: &Path) -> PathBuf {
+    base.join(path.strip_prefix(dir.join("machine")).unwrap())
+}
+
+/// A machine that is an overlay, as a cloud sandbox's `/` is, with the disk its
+/// layers are kept on mounted in it: what is walled is so by the layers' own
+/// paths, and by a mount of one or of a folder in one, whichever way an agent
+/// asks; and what is open is open.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_walled_is_walled_in_an_overlays_layers() {
+    let Some((dir, data)) = in_mounts("what_is_walled_is_walled_in_an_overlays_layers") else { return };
+    // (A sign-in and a thread's file from before, in the layer below.)
+    let low = dir.join("low");
+    let before = [data.join("homes/before.txt"), data.join("threads").join(WALL_SEALED).join("before.txt"), dir.join("machine/home/.aws/before.txt")];
+    for path in &before {
+        put(&in_layer(&low, &dir, path), KEPT);
+    }
+    put(&low.join("etc/gshadow"), KEPT);
+    let kept = Machine::lay(&dir, &data);
+    let (upper, alias, part) = (dir.join("rw/upper"), dir.join("alias"), dir.join("part"));
+    bind(&upper, &alias);
+    bind(&in_layer(&upper, &dir, &kept.threads), &part.join("threads"));
+    bind(&in_layer(&upper, &dir, &data.join("homes/codex")), &part.join("codex"));
+    bind(&in_layer(&upper, &dir, &kept.home.join(".aws/sso")), &part.join("sso"));
+    let walls = kept.walls(&data);
+    for path in &before[..2] {
+        is_missing(path, &walls);
+        is_missing(&in_layer(&low, &dir, path), &walls);
+    }
+    kept.pills.iter().for_each(|path| is_missing(path, &walls));
+    for base in [&upper, &alias] {
+        for path in &kept.pills {
+            is_missing(&in_layer(base, &dir, path), &walls);
+        }
+        // A folder of `threads` names those it may see alone, and its files.
+        let threads = in_layer(base, &dir, &kept.threads);
+        let page = walled_list(&threads, None, None, Some(&walls));
+        assert_eq!(page.entries.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), [WALL_OPEN], "{:?}", page.error);
+        for folder in [data.clone(), kept.threads.join(WALL_SEALED), data.join("homes"), kept.own.join(".pill-overlays")] {
+            let folder = in_layer(base, &dir, &folder);
+            assert_eq!(walled_list(&folder, None, None, Some(&walls)).error.as_deref(), Some(missing_words(&folder).as_str()));
+            let (_, end) = unrestricted_search(&folder, "x", SearchWhat::Names, Some(&walls), |_| {});
+            assert_eq!(end.error.as_deref(), Some(missing_words(&folder).as_str()));
+        }
+        for path in [&kept.own.join("ok.txt"), &kept.own.join("deep/ok.txt"), &kept.work.join("plain.txt"), &kept.home.join("notes.txt"), &kept.home.join(".ssh/id.pub")] {
+            is_open(&in_layer(base, &dir, path), &walls);
+        }
+        // (A search held to no places finds in Pill's state what it does by the
+        // folder's own path.)
+        let own = |folder: &Path| unrestricted_search(folder, "own", SearchWhat::Contents, Some(&walls), |_| {}).0;
+        assert_eq!(own(&in_layer(base, &dir, &kept.own)), own(&kept.own));
+    }
+    is_missing(&part.join("threads").join(WALL_SEALED).join("secret.txt"), &walls);
+    is_missing(&part.join("codex/token.txt"), &walls);
+    is_open(&part.join("threads").join(WALL_OPEN).join("ok.txt"), &walls);
+    let (sent, got) = mpsc::channel();
+    let order = SearchFiles { id: "s".into(), folder: text(&kept.own), query: "own".into(), what: SearchWhat::Contents, ..SearchFiles::default() };
+    search_in_walled(&order, Some(&kept.own), Some(&kept.threads), Some(&walls), &|_, _| false, &AtomicBool::new(false), sent);
+    assert_eq!(got.into_iter().count(), 2, "the thread's own search of its own folder");
+
+    // The user's keys, in the words they are always refused in, there or not.
+    let etc = |path: &Path| path.strip_prefix("/etc").ok().map(|rest| dir.join("rw/etc").join(rest));
+    let mut vaults: Vec<PathBuf> = kept.vaults.iter().flat_map(|path| etc(path).map_or_else(|| vec![in_layer(&upper, &dir, path), in_layer(&alias, &dir, path)], |path| vec![path])).collect();
+    vaults.extend([low.join("etc/gshadow"), in_layer(&low, &dir, &before[2]), part.join("sso/token.txt")]);
+    for path in &vaults {
+        assert_eq!(walled_read(path, None).text.as_deref(), Some(KEPT), "there, or this proves nothing: {}", path.display());
+        assert_eq!(walled_read(path, Some(&walls)).error, Some(host_never_read(&text(path))));
+        never_named(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), &walls);
+        let link = kept.work.join("link");
+        std::os::unix::fs::symlink(path, &link).unwrap();
+        assert_eq!(walled_read(&link, Some(&walls)).error, Some(host_never_read(&text(&link))), "{}", path.display());
+        // (A listing held to places names a link as one, wherever it leads.)
+        assert!(!walled_list(&kept.work, None, None, Some(&walls)).entries.iter().any(|entry| entry.name == "link"), "{}", path.display());
+        assert_eq!(unrestricted_search(&kept.work, "link", SearchWhat::Names, Some(&walls), |_| {}).0, [], "{}", path.display());
+        std::fs::remove_file(&link).unwrap();
+    }
+    let gone = dir.join("rw/etc/master.passwd");
+    assert_eq!(walled_read(&gone, Some(&walls)).error, Some(host_never_read(&text(&gone))));
+
+    // A hard link made on the layers' disk, by either path to it.
+    let linked = [kept.key.clone(), data.join("node.sqlite3"), kept.home.join(".aws/credentials")];
+    for (n, path) in linked.iter().enumerate() {
+        let link = kept.work.join(format!("hard-{n}"));
+        std::fs::hard_link(in_layer(&upper, &dir, path), in_layer(&upper, &dir, &link)).unwrap();
+        for link in [in_layer(&upper, &dir, &link), in_layer(&alias, &dir, &link)] {
+            let read = walled_read(&link, Some(&kept.walls(&data)));
+            assert!(read.error.is_some() && read.text.is_none(), "{}", link.display());
+            let (folder, name) = (link.parent().unwrap(), link.file_name().unwrap().to_str().unwrap());
+            for (query, what) in [(KEPT, SearchWhat::Contents), (name, SearchWhat::Names)] {
+                assert_eq!(unrestricted_search(folder, query, what, Some(&kept.walls(&data)), |_| {}).0, [], "{}", link.display());
+            }
+            // (A listing names one to a login, as one made by its own path.)
+            if n < 2 {
+                never_named(folder, name, &kept.walls(&data));
+            }
+            assert!(kept.walls(&data).keeps(&std::fs::File::open(&link).unwrap()).is_some(), "{}", link.display());
+        }
+    }
+
+    // Reads held to places, with no walls: a contact's, a sandbox's pull.
+    for path in [&kept.pills[0], &kept.home.join(".aws/credentials")] {
+        let path = in_layer(&upper, &dir, path);
+        let places = Places::of(&[text(&upper)]).unwrap();
+        assert!(places.inside(&text(&path)).is_err() && !places.holds(&path), "{}", path.display());
+        let (found, _) = find(&upper, KEPT, SearchWhat::Contents, |_| {});
+        // (With no walls, it knows of no key file, nor of a hard link.)
+        assert!(found.iter().all(|found| found.path.starts_with("keys/") || found.path.starts_with("work/hard-")), "{found:?}");
+    }
+    let places = Places::of(&[text(&upper)]).unwrap();
+    assert!(places.inside(&text(&in_layer(&upper, &dir, &kept.work.join("plain.txt")))).is_ok());
+}
+
+/// What is mounted elsewhere from a folder of Pill's, or from one of the user's
+/// keys, is as walled there; so is a disk mounted in one, where it is from. A
+/// thread's own folder, and a project mounted in it, are as open as they were;
+/// what of another's is mounted in it is not.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_walled_is_walled_where_it_is_mounted() {
+    let Some((dir, data)) = in_mounts("what_is_walled_is_walled_where_it_is_mounted") else { return };
+    let kept = Machine::lay(&dir, &data);
+    let (at, disk, sealed) = (dir.join("at"), dir.join("disk"), kept.threads.join(WALL_SEALED));
+    for folder in ["homes", "sealed", "overlays", "aws"] {
+        put(&disk.join(folder).join("token.txt"), KEPT);
+    }
+    put(&kept.work.join("project/plain.txt"), "plain");
+    put(&kept.work.join("theirs/plain.txt"), "plain");
+    // Out of Pill's folders, and the user's.
+    let out = [("homes", data.join("homes/codex")), ("sealed", sealed.clone()), ("deep", sealed.join("deep")), ("threads", kept.threads.clone()), ("overlays", kept.own.join(".pill-overlays/codex")), ("keys", kept.key.parent().unwrap().to_owned())];
+    for (name, from) in &out {
+        bind(from, &at.join(name));
+    }
+    bind(&kept.home.join(".aws/sso"), &at.join("sso"));
+    bind(&kept.home.join(".ssh"), &at.join("ssh"));
+    bind(Path::new("/etc/sudoers.d"), &at.join("sudoers"));
+    // Into them, from a disk.
+    let into = [("homes", data.join("homes/disk")), ("sealed", sealed.clone().join("disk")), ("overlays", kept.own.join(".pill-overlays/disk")), ("aws", kept.home.join(".aws/disk"))];
+    for (name, to) in &into {
+        bind(&disk.join(name), to);
+    }
+    let whole = dir.join("whole");
+    std::fs::create_dir_all(&whole).unwrap();
+    assert!(std::process::Command::new("mount").args(["-t", "tmpfs", "tmpfs"]).arg(&whole).status().unwrap().success());
+    put(&whole.join("token.txt"), KEPT);
+    bind(&whole, &sealed.join("whole"));
+    // Into the thread's own folder: a project, and what is not its.
+    bind(&kept.work.join("project"), &kept.own.join("project"));
+    bind(&kept.work.join("theirs"), &sealed.join("theirs"));
+    bind(&sealed, &kept.own.join("sealed"));
+    bind(&data.join("homes"), &kept.own.join("homes"));
+    bind(&kept.home.join(".aws"), &kept.own.join("aws"));
+    // The whole machine, in Pill's data: that says nothing of what is there.
+    bind(&dir.join("machine"), &data.join("homes/machine"));
+
+    let walls = kept.walls(&data);
+    let walled = [
+        at.join("homes/token.txt"),
+        at.join("sealed/secret.txt"),
+        at.join("deep/secret.txt"),
+        at.join("threads").join(WALL_SEALED).join("secret.txt"),
+        at.join("threads").join(WALL_OPEN).join(".pill-overlays/codex/token.txt"),
+        at.join("overlays/token.txt"),
+        at.join("keys/node-key"),
+        disk.join("homes/token.txt"),
+        disk.join("overlays/token.txt"),
+        whole.join("token.txt"),
+        kept.own.join("sealed/secret.txt"),
+        kept.own.join("homes/top.txt"),
+    ];
+    walled.iter().for_each(|path| is_missing(path, &walls));
+    assert_eq!(walled_list(&at.join("threads"), None, None, Some(&walls)).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>(), [WALL_OPEN]);
+    for path in [at.join("sso/token.txt"), at.join("ssh/config"), at.join("sudoers/ana"), disk.join("aws/token.txt"), kept.own.join("aws/credentials")] {
+        assert_eq!(walled_read(&path, None).text.as_deref(), Some(KEPT), "there, or this proves nothing: {}", path.display());
+        assert_eq!(walled_read(&path, Some(&walls)).error, Some(host_never_read(&text(&path))));
+        never_named(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), &walls);
+    }
+    let open = [
+        kept.own.join("ok.txt"),
+        kept.own.join("project/plain.txt"),
+        at.join("threads").join(WALL_OPEN).join("ok.txt"),
+        kept.work.join("project/plain.txt"),
+        kept.work.join("theirs/plain.txt"),
+        kept.work.join("plain.txt"),
+        kept.home.join("notes.txt"),
+        at.join("ssh/id.pub"),
+    ];
+    open.iter().for_each(|path| is_open(path, &walls));
+
+    // Held to the thread's own folder, with walls and without.
+    for walls in [Some(&walls), None] {
+        let read = |path: PathBuf| read_in_walled(&ReadFile { id: "r".into(), path: text(&path), ..ReadFile::default() }, Some(&kept.own), Some(&kept.threads), walls);
+        assert_eq!(read(kept.own.join("project/plain.txt")).text.as_deref(), Some("plain"));
+        assert_eq!(read(kept.own.join("ok.txt")).text.as_deref(), Some("own"));
+        for path in ["sealed/secret.txt", "homes/top.txt", "aws/credentials", ".pill-overlays/codex/token.txt"] {
+            assert_eq!(read(kept.own.join(path)).text, None, "{path}");
+        }
+    }
+}
+
+/// The index of quick finds names nothing that is never read by an overlay's
+/// layer, or by a mount, nor opens it by its path.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quick_find_names_nothing_never_read_in_an_overlays_layers() {
+    use crate::goto::{QuickIndex, Root, RootKind};
+    use pill_proto::{node_files::JumpStatus, wire::FindFiles};
+    let Some((dir, data)) = in_mounts("a_quick_find_names_nothing_never_read_in_an_overlays_layers") else { return };
+    let kept = Machine::lay(&dir, &data);
+    let upper = dir.join("rw/upper");
+    bind(&kept.home.join(".aws/sso"), &upper.join("lent"));
+    std::os::unix::fs::symlink(in_layer(&upper, &dir, &kept.home.join(".aws/credentials")), upper.join("work/token-link.txt")).unwrap();
+    put(&upper.join("work/token-plain.txt"), "plain");
+    let root = Root { kind: RootKind::Volume, path: upper.clone(), volume_id: Some("vol:rw".into()) };
+    bind(&kept.home.join(".aws/sso"), &kept.own.join("lent"));
+    put(&kept.own.join("token-own.txt"), "own");
+    let threads = Arc::new(recent::ThreadCache::new(kept.threads.clone()));
+    let index = QuickIndex::with(kept.work.clone(), Some(threads), Arc::new(volumes::Volumes::new()), move || vec![root.clone()], 100_000);
+    let ask = |query: &str| index.find(&FindFiles { id: "f".into(), query: query.into(), include_hidden: true, ..FindFiles::default() });
+    index.warm(&[]);
+    let mut names: Vec<String> = Vec::new();
+    for _ in 0..200 {
+        names = ask("token").hits.iter().map(|hit| hit.name.clone()).filter(|name| name.contains("token")).collect();
+        if ["token-plain.txt", "token-own.txt"].iter().all(|want| names.iter().any(|name| name == want)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    names.sort();
+    names.dedup();
+    assert_eq!(names, ["token-own.txt", "token-plain.txt"], "found, and nothing else");
+    for path in [&kept.pills[2], &kept.home.join(".aws/credentials")] {
+        let path = in_layer(&upper, &dir, path);
+        let found = ask(&text(&path));
+        assert!(found.hits.is_empty() && found.path_jump.as_ref().is_none_or(|jump| jump.status != JumpStatus::Found), "{found:?}");
+        assert!(ask(&format!("{}/", text(path.parent().unwrap()))).hits.is_empty(), "{}", path.display());
+    }
+    assert!(!ask(&text(&upper.join("work/plain.txt"))).hits.is_empty());
+}
+
+/// A machine started from a first `/` that was then moved aside
+/// (`pivot_root`), as small virtual machines are: what is walled is so in the
+/// layers it was made of, by where they are now. Those are named as they were:
+/// `lowerdir=/rom` is the disk now at `/rom/rom`, not what is at `/rom` now, and
+/// `/run/rootfs` is in the first `/`'s `/run`, not the new one. The first `/`
+/// itself is no part of the machine, so it is shut where some of Pill's is made
+/// of it. And a folder that anyone made as one of the layers hides none.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_is_walled_is_walled_in_the_layers_of_a_machine_that_moved_its_first_top() {
+    const SCRIPT: &str = "OLD=\"$D/old\"; mkdir -p \"$OLD\"; mount -t tmpfs tmpfs \"$OLD\"; sys \"$OLD\"; mkdir \"$OLD/host\" \"$OLD/overlay\" \"$OLD/rom\" \"$OLD/run\" \"$OLD/new\" \"$OLD/top\"\n\
+         cd \"$OLD\"; pivot_root . host; cd /; umount -l /host; rmdir /host; mount -t tmpfs tmpfs /overlay; mount -t tmpfs tmpfs /run; printf kept-from-agents >/top/token.txt\n\
+         LOW=/rom; UP=/overlay/upper; WORK=/overlay/work; PUT=oldroot\n\
+         case \"$WAY\" in init) LOW=; UP=/overlay/root; PUT=rom;; rom|out) PUT=rom;; run) LOW=/run/rootfs;; runs|decoys) LOW=/run/rootfs; UP=/run/overlay/upper; WORK=/run/overlay/work;; esac\n\
+         [ \"$LOW\" != /rom ] || mount -t tmpfs tmpfs /rom\n\
+         mkdir -p \"$LOW$DATA/homes\" \"$LOW/etc\"; printf kept-from-agents | tee \"$LOW$DATA/homes/low.txt\" >\"$LOW/etc/gshadow\"\n\
+         ovl \"${LOW:-/}\" \"$UP\" \"$WORK\" /new; sys /new\n\
+         mkdir -p \"/new/$PUT\"; cd /new; pivot_root . \"$PUT\"; cd /\n\
+         case \"$WAY\" in run|runs|decoys) mkdir -p /run; mount -t tmpfs tmpfs /run; [ \"$WAY\" != decoys ] || mkdir -p /run/rootfs /run/overlay/upper;; out) mkdir -p /overlay; mount -n --move /rom/overlay /overlay;; made) mkdir -p /work; mount -t tmpfs tmpfs /work; mkdir /work/overlay; mount -t tmpfs tmpfs /work/overlay; mkdir /work/overlay/upper;; esac";
+    let Some((dir, data)) = in_mounts_by("what_is_walled_is_walled_in_the_layers_of_a_machine_that_moved_its_first_top", SCRIPT, &["rom", "aside", "init", "run", "runs", "decoys", "out", "made"], Some(Path::new("/t"))) else { return };
+    let way = std::env::var(IN_WAY).unwrap();
+    let old = Path::new(if ["rom", "init", "out"].contains(&way.as_str()) { "/rom" } else { "/oldroot" });
+    let (upper, low) = match way.as_str() {
+        "init" => (old.join("overlay/root"), old.to_path_buf()),
+        "run" => (old.join("overlay/upper"), old.join("run/rootfs")),
+        "runs" | "decoys" => (old.join("run/overlay/upper"), old.join("run/rootfs")),
+        "out" => (PathBuf::from("/overlay/upper"), old.join("rom")),
+        _ => (old.join("overlay/upper"), old.join("rom")),
+    };
+    let kept = Machine::lay(&dir, &data);
+    let there = |base: &Path, path: &Path| base.join(path.strip_prefix("/").unwrap());
+    let walls = kept.walls(&data);
+    for path in &kept.pills {
+        is_missing(&there(&upper, path), &walls);
+    }
+    is_missing(&there(&low, &data.join("homes/low.txt")), &walls);
+    let vaults = kept.vaults.iter().map(|path| there(&upper, path)).chain([low.join("etc/gshadow")]);
+    for path in vaults {
+        assert_eq!(walled_read(&path, None).text.as_deref(), Some(KEPT), "there, or this proves nothing: {}", path.display());
+        assert_eq!(walled_read(&path, Some(&walls)).error, Some(host_never_read(&text(&path))));
+        never_named(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap(), &walls);
+    }
+    for path in [&kept.own.join("ok.txt"), &kept.work.join("plain.txt"), &kept.home.join("notes.txt")] {
+        is_open(path, &walls);
+        is_open(&there(&upper, path), &walls);
+    }
+    if way != "init" {
+        bind(old, &data.join("homes/first"));
+        let walls = kept.walls(&data);
+        is_missing(&old.join("top/token.txt"), &walls);
+        is_open(&kept.own.join("ok.txt"), &walls);
+    }
+}
+
+/// With the first `/` gone, a folder made in a disk as if it were where that was
+/// moved to does not make the disk the machine: what of it is mounted in Pill's
+/// data is as shut as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_made_as_a_layer_opens_no_disk() {
+    const SCRIPT: &str = "OLD=\"$D/old\"; mkdir -p \"$OLD\"; mount -t tmpfs tmpfs \"$OLD\"; sys \"$OLD\"; mkdir \"$OLD/host\" \"$OLD/overlay\" \"$OLD/new\"\n\
+         cd \"$OLD\"; pivot_root . host; cd /; umount -l /host; mount -t tmpfs tmpfs /overlay; ovl / /overlay/root /overlay/work /new; sys /new\n\
+         mkdir /new/oldroot; cd /new; pivot_root . oldroot; cd /; umount -l /oldroot\n\
+         mkdir -p /work; mount -t tmpfs tmpfs /work; mkdir /work/overlay; mount -t tmpfs tmpfs /work/overlay";
+    let Some((dir, data)) = in_mounts_by("a_folder_made_as_a_layer_opens_no_disk", SCRIPT, &[""], Some(Path::new("/t"))) else { return };
+    let kept = Machine::lay(&dir, &data);
+    let token = Path::new("/work/token.txt");
+    put(token, KEPT);
+    bind(Path::new("/work"), &data.join("homes/w"));
+    is_missing(token, &kept.walls(&data));
+    std::fs::create_dir(Path::new("/work/overlay/root")).unwrap();
+    // (Looked for anew as something is mounted.)
+    bind(&kept.work, Path::new("/one"));
+    is_missing(token, &kept.walls(&data));
+    is_open(&kept.own.join("ok.txt"), &kept.walls(&data));
+}
+
+/// A container given a folder of its host's that is an overlay there, whose
+/// layers are named as on the host: a link made at such a name in the container
+/// makes nothing the machine, and opens no disk that is mounted in Pill's data.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_at_the_name_of_a_hosts_layer_opens_nothing() {
+    const SCRIPT: &str = "mkdir -p \"$D/rw\"; mount -t tmpfs tmpfs \"$D/rw\"; mkdir -p \"$D/rw/low\" \"$D/rw/hlow\"; ovl \"$D/rw/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"; ovl \"$D/rw/hlow\" \"$D/rw/hosts-upper\" \"$D/rw/hwork\" \"$D/hosts\"\n\
+         sys \"$D/machine\"; IN=\"$D/machine$(dirname \"$DATA\")\"; mkdir -p \"$D/machine/host\" \"$D/machine/vol\" \"$IN\"; mount --bind \"$D/hosts\" \"$IN\"\n\
+         cd \"$D/machine\"; pivot_root . host; cd /; umount -l /host; mount -t tmpfs tmpfs /vol";
+    let Some((dir, data)) = in_mounts_by("a_link_at_the_name_of_a_hosts_layer_opens_nothing", SCRIPT, &[""], Some(Path::new("/t"))) else { return };
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let layer = mounts.split("upperdir=").filter_map(|rest| rest.split(',').next()).find(|layer| layer.ends_with("hosts-upper")).map(PathBuf::from).unwrap();
+    assert!(!layer.exists(), "a host's, or this proves nothing: {}", layer.display());
+    let kept = Machine::lay(&dir, &data);
+    let token = Path::new("/vol/token.txt");
+    put(token, KEPT);
+    bind(Path::new("/vol"), &data.join("homes/vol"));
+    is_missing(token, &kept.walls(&data));
+    std::fs::create_dir_all(layer.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/vol", &layer).unwrap();
+    bind(&kept.work, Path::new("/one"));
+    is_missing(token, &kept.walls(&data));
+    is_open(&kept.work.join("plain.txt"), &kept.walls(&data));
+}
+
+/// In a container, whose layers are nowhere to be reached, what is made at a
+/// layer's name makes no layer: with a link there to a disk that is mounted in
+/// Pill's data too, that is as shut as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_at_a_layers_name_opens_nothing() {
+    const SCRIPT: &str = "mkdir -p \"$D/rw\"; mount -t tmpfs tmpfs \"$D/rw\"; mkdir -p \"$D/rw/low\" \"$D/machine\"; ovl \"$D/rw/low\" \"$D/rw/upper\" \"$D/rw/work\" \"$D/machine\"\n\
+         sys \"$D/machine\"; mkdir -p \"$D/machine/host\" \"$D/machine/vol\"; cd \"$D/machine\"; pivot_root . host; cd /; umount -l /host; mount -t tmpfs tmpfs /vol";
+    let Some((dir, data)) = in_mounts_by("a_link_at_a_layers_name_opens_nothing", SCRIPT, &[""], Some(Path::new("/t"))) else { return };
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let layer = mounts.lines().find(|line| line.contains(" / / ")).and_then(|line| line.split("upperdir=").nth(1)).and_then(|rest| rest.split(',').next()).map(PathBuf::from).unwrap();
+    assert!(!layer.exists(), "a container, or this proves nothing: {}", layer.display());
+    let kept = Machine::lay(&dir, &data);
+    let token = Path::new("/vol/token.txt");
+    put(token, KEPT);
+    bind(Path::new("/vol"), &data.join("homes/vol"));
+    is_missing(token, &kept.walls(&data));
+    // (Looked for anew as something is mounted.)
+    std::fs::create_dir_all(&layer).unwrap();
+    bind(&kept.work, Path::new("/one"));
+    is_missing(token, &kept.walls(&data));
+    std::fs::remove_dir(&layer).unwrap();
+    std::os::unix::fs::symlink("/vol", &layer).unwrap();
+    bind(&kept.work, Path::new("/two"));
+    is_missing(token, &kept.walls(&data));
+    is_open(&kept.work.join("plain.txt"), &kept.walls(&data));
+}
+
+/// Runs `then` while what is mounted cannot be read, as this process sees it.
+#[cfg(target_os = "linux")]
+fn with_no_mountinfo(then: impl FnOnce()) {
+    // SAFETY: names in live C strings, and no data.
+    assert_eq!(unsafe { libc::mount(c"tmpfs".as_ptr(), c"/proc".as_ptr(), c"tmpfs".as_ptr(), 0, std::ptr::null()) }, 0, "{}", std::io::Error::last_os_error());
+    assert!(std::fs::read("/proc/self/mountinfo").is_err(), "or this proves nothing");
+    then();
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::umount2(c"/proc".as_ptr(), libc::MNT_DETACH) }, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Where what is mounted cannot be looked up, an agent reads, lists and searches
+/// nothing, and so does any read held to places: which are Pill's by another path
+/// is not known. Walls made then keep every file, though it can be by the time
+/// they are used.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_is_read_while_what_is_mounted_cannot_be_looked_up() {
+    let Some((dir, data)) = in_mounts("nothing_is_read_while_what_is_mounted_cannot_be_looked_up") else { return };
+    let kept = Machine::lay(&dir, &data);
+    let at = dir.join("at");
+    bind(&data.join("homes/codex"), &at.join("homes"));
+    bind(&kept.home.join(".aws"), &at.join("aws"));
+    let walls = kept.walls(&data);
+    let plain = kept.work.join("plain.txt");
+    let paths = [at.join("homes/token.txt"), at.join("aws/credentials"), in_layer(&dir.join("rw/upper"), &dir, &kept.pills[0]), plain.clone()];
+    let mut made_then = None;
+    with_no_mountinfo(|| {
+        for path in &paths {
+            let shown = path.display();
+            let folder = path.parent().unwrap();
+            let within = || vec![text(folder)];
+            let held = ReadFile { id: "r".into(), path: text(path), within: within(), ..ReadFile::default() };
+            for piece in [walled_read(path, Some(&walls)), read_in_walled(&held, None, None, Some(&walls)), read(&held)] {
+                assert!(piece.error.is_some() && piece.text.is_none(), "{shown}: {piece:?}");
+            }
+            let order = |within: Vec<String>, unrestricted: bool| ListFolder { id: "l".into(), path: text(folder), within, unrestricted, ..ListFolder::default() };
+            let deep = ListFolder { depth: Some(3), ..order(vec![], true) };
+            let pages = [
+                walled_list(folder, None, None, Some(&walls)),
+                list_unrestricted_walled(&deep, Some(&walls)),
+                list_in_walled(&order(within(), false), None, None, Some(&walls)),
+                list_folders_walled(&order(within(), false), None, None, Some(&walls)),
+                list_folders_walled(&order(within(), false), None, None, None),
+                list(&order(within(), false)),
+            ];
+            for (n, page) in pages.iter().enumerate() {
+                assert!(page.error.is_some() && page.entries.is_empty(), "{shown}: {n}: {page:?}");
+            }
+            for (query, what) in [("t", SearchWhat::Names), ("e", SearchWhat::Contents)] {
+                for (found, end) in [unrestricted_search(folder, query, what, Some(&walls), |_| {}), unrestricted_search(folder, query, what, None, |_| {}), find(folder, query, what, |_| {})] {
+                    assert!(found.is_empty() && end.error.is_some(), "{shown}: {found:?}");
+                }
+            }
+            let places = Places::of(&within()).unwrap();
+            assert!(places.inside(&text(path)).is_err() && !places.holds(path), "{shown}");
+        }
+        assert!(walled_read(&plain, None).text.is_some(), "a member's own is held to nothing");
+        made_then = Some(kept.walls(&data));
+    });
+    let made_then = made_then.unwrap();
+    assert!(walled_read(&plain, Some(&made_then)).text.is_none());
+    assert!(made_then.keeps(&std::fs::File::open(&plain).unwrap()).is_some() && walls.keeps(&std::fs::File::open(&plain).unwrap()).is_none());
+    is_open(&plain, &walls);
+    is_missing(&paths[0], &walls);
+}
+
+/// The SSH folder is listed for its public keys only where every path to it that
+/// is one of the user's keys' is that folder's. And what is mounted at a secret's
+/// name in a thread's folder is no project, so it is shut where it is from.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_mount_among_other_keys_or_at_a_secrets_name_is_shut() {
+    let Some((dir, data)) = in_mounts("a_mount_among_other_keys_or_at_a_secrets_name_is_shut") else { return };
+    let kept = Machine::lay(&dir, &data);
+    let walls = kept.walls(&data);
+    assert_eq!(walled_list(&kept.home.join(".ssh"), None, None, Some(&walls)).entries.len(), 1, "its public key");
+    let disk = dir.join("disk");
+    put(&disk.join("logins/token.txt"), KEPT);
+    put(&disk.join("project/plain.txt"), "plain");
+    bind(&disk.join("logins"), &kept.own.join("proj/.aws"));
+    bind(&disk.join("project"), &kept.own.join("lent"));
+    let among = kept.home.join(".aws/ssh");
+    bind(&kept.home.join(".ssh"), &among);
+    let page = walled_list(&among, None, None, Some(&kept.walls(&data)));
+    assert_eq!((page.error, page.entries.len()), (Some(host_never_read(&text(&among))), 0));
+    let places = Places::of(&[text(&disk)]).unwrap();
+    assert!(!places.holds(&disk.join("logins/token.txt")) && places.holds(&disk.join("project/plain.txt")));
+}
+
+/// While what is mounted cannot be looked up, the index of quick finds starts no
+/// walk that waits for it, keeps what it had, and ends with all its threads once
+/// it is let go; once it can be, what changed meanwhile is found.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_quick_find_waits_for_no_mounts_that_cannot_be_looked_up() {
+    use crate::goto::{QuickIndex, Root, RootKind};
+    use pill_proto::wire::FindFiles;
+    use std::time::Duration;
+    let Some((dir, _)) = in_mounts("a_quick_find_waits_for_no_mounts_that_cannot_be_looked_up") else { return };
+    // (Another way to `/proc`, which is not to be seen at its own path.)
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    assert!(std::process::Command::new("mount").args(["--rbind", "/proc"]).arg(&proc).status().unwrap().success());
+    let threads = || {
+        let tasks = std::fs::read_dir(proc.join("self/task")).unwrap().flatten();
+        tasks.filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok()).filter(|name| name.starts_with("pill-goto")).count()
+    };
+    let until = |what: &str, is: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !is() {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let (home, place) = (dir.join("home"), dir.join("place"));
+    put(&home.join("other.txt"), "x");
+    put(&place.join("needle-one.txt"), "x");
+    let root = Root { kind: RootKind::Place, path: place.clone(), volume_id: None };
+    let index = QuickIndex::with(home, None, Arc::new(volumes::Volumes::new()), move || vec![root.clone()], 1_000);
+    let found = |name: &str| index.find(&FindFiles { id: "f".into(), query: name.into(), ..FindFiles::default() }).hits.iter().any(|hit| hit.name == name);
+    index.warm(&[]);
+    until("walked at first", &|| found("needle-one.txt") && threads() == 1);
+    // (Longer than a place that changed is left before it is walked again.)
+    let settle = || std::thread::sleep(Duration::from_secs(4));
+    settle();
+    with_no_mountinfo(|| {
+        put(&place.join("needle-two.txt"), "x");
+        index.mark_dirty(&place.join("needle-two.txt"));
+        settle();
+        assert_eq!(threads(), 1, "the planner alone: no walk waits");
+        assert!(found("needle-one.txt") && !found("needle-two.txt"));
+    });
+    until("walked once it can be", &|| found("needle-two.txt"));
+    settle();
+    with_no_mountinfo(|| {
+        index.mark_dirty(&place.join("needle-two.txt"));
+        settle();
+        drop(index);
+        until("all its threads end", &|| threads() == 0);
+    });
 }

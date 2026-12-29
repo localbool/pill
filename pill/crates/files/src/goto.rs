@@ -647,7 +647,8 @@ impl QuickIndex {
     /// Whether a path may be said, and the thread whose own folder it is
     /// in: inside a thread's folder, only what holds no secret there; else
     /// nothing that is never read ([`crate::denied`]) nor named as a secret.
-    fn visible(&self, path: &Path) -> Option<Option<String>> {
+    /// By any path that leads there ([`crate::Beside::shut`]).
+    fn visible(&self, path: &Path, look: &crate::Beside) -> Option<Option<String>> {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if secret_name(&name) {
             return None;
@@ -658,10 +659,10 @@ impl QuickIndex {
                 let thread = parts.next()?.as_os_str().to_str()?.to_owned();
                 pill_proto::ThreadId::parse(&thread).ok()?;
                 let inside = parts.as_path().to_string_lossy().replace('\\', "/");
-                return (!pill_proto::path_is_secret(&inside)).then_some(Some(thread));
+                return (!pill_proto::path_is_secret(&inside) && !look.shut(path, Some(&cache.root().join(&thread)))).then_some(Some(thread));
             }
         }
-        (!crate::denied(path)).then_some(None)
+        (!crate::denied(path) && !look.shut(path, None)).then_some(None)
     }
 
     /// [`QuickIndex::jump`], on a worker given [`JUMP_WAIT`]: a path on a
@@ -717,14 +718,20 @@ impl QuickIndex {
         };
         let ends_open = query.ends_with('/') || query.ends_with('\\');
         let mut hits = Vec::new();
+        let look = crate::Beside::now();
+        // What is mounted not known: nor is whether it may be said.
+        if let Some(code) = look.unread() {
+            refused(&mut jump, &std::io::Error::from_raw_os_error(code), &typed);
+            return (jump, hits);
+        }
         match std::fs::symlink_metadata(&typed) {
             Ok(meta) => {
                 let real = crate::canonical(&typed).unwrap_or_else(|_| typed.clone());
-                let Some(thread) = self.visible(&real) else { return (jump, hits) };
+                let Some(thread) = self.visible(&real, &look) else { return (jump, hits) };
                 // A link: the path as written must be one that may be said
                 // as well as where it leads, and where it leads says the
                 // kind (a linked folder is a folder, listed).
-                if typed != real && self.visible(&typed).is_none() {
+                if typed != real && self.visible(&typed, &look).is_none() {
                     return (jump, hits);
                 }
                 let meta = if meta.file_type().is_symlink() { std::fs::metadata(&typed).unwrap_or(meta) } else { meta };
@@ -784,7 +791,11 @@ impl QuickIndex {
     /// as hits found by path, best first.
     fn children(&self, folder: &Path, prefix: &str, filter: &Filter, limit: usize, now: i64) -> std::io::Result<Vec<FindHit>> {
         let real = crate::canonical(folder)?;
-        if self.visible(&real).is_none() && real != self.shared.home {
+        let look = crate::Beside::now();
+        if let Some(code) = look.unread() {
+            return Err(std::io::Error::from_raw_os_error(code));
+        }
+        if self.visible(&real, &look).is_none() && real != self.shared.home {
             return Ok(Vec::new());
         }
         let wanted = prefix.to_lowercase();
@@ -808,8 +819,8 @@ impl QuickIndex {
             if !filter.kind_ok(hit_kind) || (is_dir && pruned(&name)) {
                 continue;
             }
-            let Some(thread) = self.visible(&real.join(&name)) else { continue };
-            if led.as_ref().is_some_and(|to| self.visible(to).is_none()) {
+            let Some(thread) = self.visible(&real.join(&name), &look) else { continue };
+            if led.as_ref().is_some_and(|to| self.visible(to, &look).is_none()) {
                 continue;
             }
             let meta = if kind.is_symlink() { None } else { entry.metadata().ok() };
@@ -900,13 +911,21 @@ fn plan(weak: Weak<Shared>) {
         };
         let asked = shared.state().planned < target;
         if asked || in_use {
+            let look = crate::Beside::now();
+            // What is mounted not known, nothing may be named: the roots stay as
+            // they are, and all of it is tried again soon.
+            if look.unread().is_some() {
+                drop(shared);
+                std::thread::sleep(TICK);
+                continue;
+            }
             places.sort();
             let volumes = (shared.volume_roots)();
             let kept = last.as_ref().filter(|(p, v, at, _)| !fresh && *p == places && *v == volumes && at.elapsed() < RESOLVE_KEPT).map(|(_, _, _, w)| w.clone());
             let wanted = match kept {
                 Some(wanted) => wanted,
                 None => {
-                    let wanted = wanted(&shared, &places, volumes.clone(), &mut known);
+                    let wanted = wanted(&shared, &places, volumes.clone(), &mut known, &look);
                     last = Some((places, volumes, Instant::now(), wanted.clone()));
                     wanted
                 }
@@ -937,7 +956,7 @@ fn plan(weak: Weak<Shared>) {
 /// another, nor one that is Home or a volume), and threads' own folders.
 /// The planner's: it looks at the disk, each project folder for at most
 /// [`RESOLVE_WAIT`], passed over while one does not answer.
-fn wanted(shared: &Arc<Shared>, places: &[String], volumes: Vec<Root>, known: &mut HashMap<PathBuf, PathBuf>) -> Vec<Root> {
+fn wanted(shared: &Arc<Shared>, places: &[String], volumes: Vec<Root>, known: &mut HashMap<PathBuf, PathBuf>, look: &crate::Beside) -> Vec<Root> {
     let mut roots = vec![Root { kind: RootKind::Home, path: shared.home.clone(), volume_id: Some(HOME_ID.into()) }];
     for volume in volumes {
         if !roots.iter().any(|r| r.path == volume.path) {
@@ -960,15 +979,16 @@ fn wanted(shared: &Arc<Shared>, places: &[String], volumes: Vec<Root>, known: &m
             }
         }
     }
+    let shut = |path: &Path| crate::denied(path) || look.shut(path, None);
     for path in cloud {
-        if !crate::denied(&path) && !roots.iter().any(|r| r.path == path) {
+        if !shut(&path) && !roots.iter().any(|r| r.path == path) {
             roots.push(Root { kind: RootKind::Cloud, path, volume_id: Some(HOME_ID.into()) });
         }
     }
     let mut found: Vec<PathBuf> = places
         .iter()
         .filter_map(|place| resolve(shared, &crate::expand(place.trim()), known))
-        .filter(|path| !crate::denied(path))
+        .filter(|path| !shut(path))
         .filter(|path| !bases.iter().any(|(base, _)| base == path))
         .filter(|path| threads.as_ref().is_none_or(|threads| !path.starts_with(threads)))
         .collect();
@@ -1070,14 +1090,32 @@ fn refresh(shared: &Arc<Shared>, state: &mut State, in_use: bool) {
         let segment = Arc::new(Segment::new(root));
         let slot = &mut state.slots[n];
         slot.next = Some(segment.clone());
+        let marked = (slot.dirty, slot.force);
         slot.dirty = false;
         slot.force = false;
         let (shared_for, cache) = (shared.clone(), shared.threads.clone());
         let started = std::thread::Builder::new().name("pill-goto-walk".into()).spawn(move || {
+            let look = crate::Beside::now();
+            // What is mounted not known, a walk would name nothing, and be kept
+            // as that of an empty root: it is left due, for the planner to start
+            // again. The walk before is read meanwhile.
+            if look.unread().is_some() {
+                let mut state = shared_for.state();
+                if let Some(slot) = state.slots.iter_mut().find(|slot| slot.next.as_ref().is_some_and(|next| Arc::ptr_eq(next, &segment))) {
+                    slot.next = None;
+                    slot.dirty |= marked.0;
+                    slot.force |= marked.1;
+                }
+                // (Asked again: with no query since, only what is asked is planned.)
+                if marked.0 || marked.1 {
+                    state.nudged += 1;
+                }
+                return;
+            }
             match (segment.root.kind, &cache) {
-                (RootKind::Threads, Some(cache)) => fill_threads(&segment, cache, budget),
+                (RootKind::Threads, Some(cache)) => fill_threads(&segment, cache, budget, &look),
                 (RootKind::Threads, None) => Filler::new(&segment, 0).finish(),
-                _ => walk(&segment, &skip, budget, cache.as_ref().map(|c| c.root())),
+                _ => walk(&segment, &skip, budget, cache.as_ref().map(|c| c.root()), &look),
             }
             let mut state = shared_for.state();
             if let Some(slot) = state.slots.iter_mut().find(|slot| slot.next.as_ref().is_some_and(|next| Arc::ptr_eq(next, &segment))) {
@@ -1123,7 +1161,7 @@ fn pruned_path(path: &Path) -> bool {
 /// A root walked breadth first, so what is near its top is indexed first
 /// when its share runs out; `skip` (roots of their own inside it) and
 /// `threads` (the node's threads' folders) left to their own segments.
-fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Path>) {
+fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Path>, look: &crate::Beside) {
     let mut fill = Filler::new(segment, budget);
     let top = segment.root.kind;
     let mut queue: VecDeque<(PathBuf, bool, u32)> = VecDeque::from([(segment.root.path.clone(), false, 0)]);
@@ -1145,7 +1183,7 @@ fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Pat
             if (is_dir && pruned_path(&path)) || skip.contains(&path) || threads.is_some_and(|t| path == t) {
                 continue;
             }
-            if secret_name(&name) || crate::denied(&path) || (kind.is_symlink() && crate::leads_to_secret(&path)) {
+            if secret_name(&name) || crate::denied(&path) || look.shut(&path, None) || (kind.is_symlink() && crate::leads_to_secret_beside(&path, None, look)) {
                 continue;
             }
             let Some(text) = path.to_str() else { continue };
@@ -1169,12 +1207,16 @@ fn walk(segment: &Segment, skip: &[PathBuf], budget: usize, threads: Option<&Pat
 
 /// Threads' own folders, the newest first, as the cache keeps them: each
 /// looked at again only when it changed; dot names included (given only
-/// when asked), secrets never.
-fn fill_threads(segment: &Segment, cache: &ThreadCache, budget: usize) {
+/// when asked), secrets never, nor what is never read that is mounted in one.
+fn fill_threads(segment: &Segment, cache: &ThreadCache, budget: usize, look: &crate::Beside) {
     let mut fill = Filler::new(segment, budget);
+    let shut = |path: &Path| {
+        let own = path.strip_prefix(cache.root()).ok().and_then(|rest| rest.components().next()).map(|thread| cache.root().join(thread));
+        look.shut(path, own.as_deref())
+    };
     let newest = cache.newest(THREADS_SCANNED);
     'all: for scan in cache.scans(&newest, budget) {
-        for entry in &scan.entries {
+        for entry in scan.entries.iter().filter(|entry| !shut(Path::new(&entry.path))) {
             let name_at = entry.path.len() - entry.name.len();
             if !fill.push(&entry.path, name_at, entry.kind == HitKind::Folder, entry.hidden, entry.size, entry.modified) {
                 break 'all;

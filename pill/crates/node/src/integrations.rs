@@ -5068,20 +5068,27 @@ pub fn names_host_proof(data: &Path, path: &str) -> bool {
     let raw = path.trim();
     let raw = raw.strip_prefix("file://").unwrap_or(raw);
     let expanded = pill_files::expand(raw);
-    // The same file by another name (a hard link): the same device and inode.
+    // What is mounted not known: nor is what other paths lead to it. Looked up
+    // once for all that is asked below, so that none of it goes without.
+    let at = pill_files::Whereabouts::of(&root);
+    if at.looked(path).is_err() {
+        return true;
+    }
+    // The same file by another name (a hard link): the same device and inode,
+    // or those it has in an overlay's layer.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(asked), Ok(proof)) = (std::fs::metadata(&expanded), std::fs::metadata(root.join(HOST_PROOF)))
+        if let Ok(asked) = std::fs::metadata(&expanded)
             && asked.is_file()
-            && (asked.dev(), asked.ino()) == (proof.dev(), proof.ino())
+            && at.beside(&root.join(HOST_PROOF)).numbers().contains(&(asked.dev(), asked.ino()))
         {
             return true;
         }
     }
+    let is_proof = |name: Option<&std::ffi::OsStr>| name.map(|n| n.to_string_lossy()).is_some_and(|n| n == HOST_PROOF || n.starts_with(&format!(".{HOST_PROOF}.")));
     let named = |dir: Option<&Path>, name: Option<&std::ffi::OsStr>, roots: &[PathBuf]| {
-        let is_proof = name.map(|n| n.to_string_lossy()).is_some_and(|n| n == HOST_PROOF || n.starts_with(&format!(".{HOST_PROOF}.")));
-        is_proof && dir.is_some_and(|dir| roots.iter().any(|root| dir == root.as_path()))
+        is_proof(name) && dir.is_some_and(|dir| roots.iter().any(|root| dir == root.as_path()))
     };
     let mut roots = vec![root.clone()];
     if let Ok(real) = std::fs::canonicalize(&root) {
@@ -5095,7 +5102,10 @@ pub fn names_host_proof(data: &Path, path: &str) -> bool {
         let parent = std::fs::canonicalize(expanded.parent()?).ok()?;
         Some(parent.join(expanded.file_name()?))
     });
-    real.is_some_and(|real| named(real.parent(), real.file_name(), &roots))
+    // And by every other path that leads there: a mount of its folder or of one
+    // above it, or the layers an overlay keeps it in.
+    let elsewhere = |real: &Path| at.beside(real).below_by_any_path(std::slice::from_ref(&root)).iter().any(|rest| rest.components().count() == 1 && is_proof(rest.file_name()));
+    real.is_some_and(|real| named(real.parent(), real.file_name(), &roots) || elsewhere(&real))
 }
 
 /// Makes a new host proof at start: 256 random bits from the system's own

@@ -80,6 +80,8 @@ const STAGE_FOLDERS_MOST: usize = 512;
 struct Seen {
     /// Where the threads' own folders are ([`FileWriteState::threads_dir`]).
     threads: Whereabouts,
+    /// The node's own data.
+    data: PathBuf,
     /// [`FileWriteState::data_roots`].
     roots: Vec<PathBuf>,
     /// [`threads_kept_unread`], once asked for.
@@ -89,6 +91,8 @@ struct Seen {
     /// Each path that leads to a folder of Pill's state, or to the home, and
     /// that folder by its own path, once asked for ([`Seen::known`]).
     names: std::cell::OnceCell<HashMap<PathBuf, PathBuf>>,
+    /// [`crate::files::pill_folders`], once asked for.
+    pills: std::cell::OnceCell<Vec<PathBuf>>,
     /// [`FileWriteState::keys`], once asked for.
     keys: std::cell::OnceCell<Vec<PathBuf>>,
 }
@@ -101,6 +105,13 @@ impl Seen {
 
     fn threads(&self) -> &Path {
         self.threads.path()
+    }
+
+    /// Refused where what is mounted could not be looked up for this order: what
+    /// other names a place goes by is then not known. Said of `path`, whatever
+    /// is there.
+    fn looked(&self, path: &str) -> Result<(), WriteError> {
+        self.threads.looked(path).map_err(WriteError::Refused)
     }
 
     /// Every folder of Pill's own state.
@@ -141,13 +152,31 @@ impl Seen {
 
     /// The folder that says whose `there` is, another path to the thread's own
     /// folder `own`: the one highest up it is found by with `own`
-    /// ([`Whereabouts::found_with`]). Or the home, by any path to it, where
-    /// `there` is where a home keeps that thread's own folder: the node's data,
-    /// kept on another disk, is mounted there to be found.
+    /// ([`Whereabouts::found_with`]). Or, where `there` is where Pill keeps that
+    /// thread's own folder by another path to this node's data, the folder that
+    /// data is kept for: the home, by any path to it, or the one a folder of
+    /// Pill's lies in ([`KEPT_IN_PILLS`]). The data, kept on another disk or in
+    /// another of those, is mounted there to be found; so what is there is that
+    /// thread's as it is by its own path. Only where all of the data is: another
+    /// node's, with this one's `threads` alone mounted in it, is Pill's.
     fn found_by(&self, there: &Path, own: &Path) -> PathBuf {
-        let is_home = |folder: &&Path| self.home().is_some_and(|home| *folder == home || self.names().get(*folder).is_some_and(|of| of == home));
-        let kept = own.file_name().and_then(|thread| KEPT_IN_HOME.iter().find_map(|data| above(there, &Path::new(data).join("threads").join(thread)).filter(is_home)));
+        let kept = own.file_name().and_then(|thread| above(there, &Path::new("threads").join(thread))).filter(|data| self.is_data(data)).and_then(|data| {
+            let is_home = |folder: &&Path| self.home().is_some_and(|home| *folder == home || self.names().get(*folder).is_some_and(|of| of == home));
+            let in_home = KEPT_IN_HOME.iter().find_map(|kept| above(data, Path::new(kept)).filter(is_home));
+            in_home.or_else(|| KEPT_IN_PILLS.iter().find_map(|kept| above(data, Path::new(kept)).filter(|pills| self.is_pills(pills))?.parent()))
+        });
         kept.map_or_else(|| self.threads.found_with(there, own), Path::to_path_buf)
+    }
+
+    /// Whether `folder` is the node's data, by another path.
+    fn is_data(&self, folder: &Path) -> bool {
+        self.at(folder).below(&self.data).is_some_and(|rest| rest.as_os_str().is_empty())
+    }
+
+    /// Whether `folder` is one Pill keeps its own in, by the path it is given
+    /// ([`crate::files::pill_folders`]): never one it is only mounted at.
+    fn is_pills(&self, folder: &Path) -> bool {
+        self.pills.get_or_init(|| crate::files::pill_folders(self.home())).iter().any(|pills| pills == folder)
     }
 
     /// What is mounted at `on` by another path to a thread's own folder, when
@@ -185,6 +214,10 @@ fn refused_alone(seen: &Seen, name: &Path, refused: fn(&str) -> Option<&'static 
 
 /// Where a home keeps a node's data.
 const KEPT_IN_HOME: [&str; 2] = [".pill/node", ".pill/hub/local-node/data"];
+
+/// Where a folder of Pill's keeps a node's data: one of its own, in one that
+/// holds a hub's beside it, or a hub's own node's.
+const KEPT_IN_PILLS: [&str; 3] = ["node", "hub/local-node/data", "local-node/data"];
 
 /// The folder `path` is `rest` below, when it ends so.
 fn above<'a>(path: &'a Path, rest: &Path) -> Option<&'a Path> {
@@ -383,6 +416,7 @@ impl FileWriteState {
         if *authority == WriteAuthority::None {
             return Err(no_one());
         }
+        seen.looked(path)?;
         let path = match authority {
             WriteAuthority::Scoped { thread: Some(thread), .. } => in_folder(path, &self.data.join("threads").join(thread.as_str())),
             _ => as_named(path).to_owned(),
@@ -507,7 +541,7 @@ impl FileWriteState {
 
     /// Pill's own state, looked up for one order ([`Seen`]).
     fn seen(&self) -> Seen {
-        Seen { threads: Whereabouts::of(&self.threads_dir()), roots: self.data_roots(), kept_unread: Default::default(), home: Default::default(), names: Default::default(), keys: Default::default() }
+        Seen { threads: Whereabouts::of(&self.threads_dir()), data: self.data.clone(), roots: self.data_roots(), pills: Default::default(), kept_unread: Default::default(), home: Default::default(), names: Default::default(), keys: Default::default() }
     }
 
     /// The files of Pill's keys kept outside its data
@@ -981,6 +1015,7 @@ impl FileWriteState {
             }
             named_by_number(&order.args.path)?;
             let seen = self.seen();
+            seen.looked(&order.args.path)?;
             // Made in an allowed folder, or one of them there already.
             let refused = fw::ByPlaceOrLink {
                 place: |path: &Path, itself: bool| {
@@ -1008,6 +1043,7 @@ impl FileWriteState {
             [&args.from, &args.to].into_iter().try_for_each(|path| named_by_number(path))?;
             let walls = self.walls_for(&order.authority);
             let seen = self.seen();
+            [&args.from, &args.to].into_iter().try_for_each(|path| seen.looked(path))?;
             let link = |link: &Path| self.agent_link_refused(&seen, allowed, roots.as_ref(), link);
             // A folder takes what it holds with it: held to more, chosen by
             // what `from` resolved to there ([`fw::MoveRules`]).
@@ -1057,6 +1093,7 @@ impl FileWriteState {
             args.check().map_err(WriteError::Refused)?;
             named_by_number(&args.path)?;
             let seen = self.seen();
+            seen.looked(&args.path)?;
             // Deleted whole: never one that holds what is never read or Pill's state.
             let refused = fw::ByPlaceOrLink {
                 place: |path: &Path, itself: bool| {
@@ -1158,6 +1195,7 @@ impl FileWriteState {
         let held = matches!(authority, WriteAuthority::Agent { roots: Some(_), .. });
         let nothing = || WriteError::Refused(format!("{path} {}", if held { OUTSIDE_ALLOWED } else { TOLD_NOTHING }));
         let seen = self.seen();
+        seen.looked(path)?;
         if !self.tells_of(&seen, authority, path) {
             return Err(nothing());
         }
@@ -1777,7 +1815,7 @@ fn in_home(rest: &Path) -> String {
 const HUB_AGENT_KEYS_UNWRITABLE: &str = "the hub keeps its projects' server keys there, and they are never written through Pill";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pill_proto::node_files::{FileCommitArgs, FileCommitOutcome, FileHistoryArgs, FileRestoreArgs, FileStageArgs, FileStatArgs};
     use pill_proto::ThreadId;
@@ -3312,7 +3350,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn again_with_mounts(name: &str, how: &str, mounts: &[(PathBuf, PathBuf)], envs: &[(&str, &Path)]) {
         const BIND: &str = "while [ \"$1\" != -- ]; do mount \"$BIND\" \"$1\" \"$2\"; shift 2; done; shift; exec \"$@\"";
-        let probe = scratch("mount-probe");
+        // (Of its own: many tests may try at once.)
+        let probe = scratch(&format!("mount-probe-{}", name.rsplit("::").next().unwrap_or(name)));
         let args: Vec<&Path> = mounts.iter().flat_map(|(from, to)| [from.as_path(), to.as_path()]).chain([Path::new("--")]).collect();
         again_in_namespace(name, BIND, &[("BIND", Path::new(how))], &[&probe, &probe, Path::new("--")], &args, envs);
         let _ = std::fs::remove_dir_all(&probe);
@@ -3324,7 +3363,7 @@ mod tests {
     /// for a child. Passed over, and said so, where the system lets none be
     /// made; never with `PILL_REQUIRE_MOUNT_TESTS` set.
     #[cfg(target_os = "linux")]
-    fn again_in_namespace(name: &str, script: &str, set: &[(&str, &Path)], probe: &[&Path], args: &[&Path], envs: &[(&str, &Path)]) {
+    pub(crate) fn again_in_namespace(name: &str, script: &str, set: &[(&str, &Path)], probe: &[&Path], args: &[&Path], envs: &[(&str, &Path)]) {
         let own = |flags: &str| {
             let mut child = std::process::Command::new("unshare");
             child.args([flags, "--propagation", "private", "sh", "-ec", script, "sh"]).envs(set.iter().copied());
@@ -3993,7 +4032,7 @@ mod tests {
     /// Makes an overlay of `lowerdir` `$1`, `upperdir` `$2` and `workdir` `$3`
     /// at `$4`: in a user's own namespace what it notes of files is a user's.
     #[cfg(target_os = "linux")]
-    const OVERLAY: &str = "ovl() { mkdir -p \"$2\" \"$3\" \"$4\"; o=\"lowerdir=$1,upperdir=$2,workdir=$3\"; mount -t overlay overlay -o \"$o,userxattr\" \"$4\" 2>/dev/null || mount -t overlay overlay -o \"$o\" \"$4\"; }\n";
+    pub(crate) const OVERLAY: &str = "ovl() { mkdir -p \"$2\" \"$3\" \"$4\"; o=\"lowerdir=$1,upperdir=$2,workdir=$3\"; mount -t overlay overlay -o \"$o,userxattr\" \"$4\" 2>/dev/null || mount -t overlay overlay -o \"$o\" \"$4\"; }\n";
 
     /// A folder is not moved with a disk mounted in it some of which is mounted
     /// where Pill keeps its own, or where nothing is read; with one a thread's
@@ -4478,6 +4517,177 @@ mod tests {
                 shut(&state, &authority, &folder, &laid.work);
             }
         }
+    }
+
+    /// Where the folder a home keeps the node's data in is mounted from another
+    /// of Pill's own (`/var/lib/pill`, say), a thread's own folder and a project
+    /// in it are as open; and all else that is Pill's, or never written, as shut,
+    /// by both paths.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_own_folder_stays_open_where_a_homes_pill_is_kept_in_another_of_pills() {
+        const NAME: &str = "file_write::tests::an_own_folder_stays_open_where_a_homes_pill_is_kept_in_another_of_pills";
+        // (`/var/lib` is a disk here, so that anyone may make what is in it.)
+        const SCRIPT: &str = "FROM=\"$1\"; TO=\"$2\"; shift 2\n\
+             mount -t tmpfs tmpfs /var/lib; mkdir -p \"$FROM\" \"$TO\"; mount --bind \"$FROM\" \"$TO\"; exec \"$@\"";
+        const FROM: &str = "PILL_TEST_KEPT_FROM";
+        const TO: &str = "PILL_TEST_KEPT_TO";
+        let Some((dir, laid)) = Laid::again() else {
+            for (from, to, data) in [("/var/lib/pill", ".pill", ".pill/node"), (".local/share/pill", ".pill", ".pill/node"), ("/var/lib/pill/node", ".pill/node", ".pill/node"), ("/var/lib/pill-hub", ".pill/hub", ".pill/hub/local-node/data")] {
+                let (dir, probe) = (scratch("kept-in-pills"), scratch("kept-in-pills-probe"));
+                let home = dir.join("homes/ana");
+                std::fs::create_dir_all(&home).unwrap();
+                // (Joined to it, a full path is that path.)
+                let (from, to) = (home.join(from), home.join(to));
+                again_in_namespace(NAME, SCRIPT, &[], &[&probe.join("from"), &probe.join("to")], &[&from, &to], &[(Laid::DIR, &dir), (Laid::DATA, &home.join(data)), ("HOME", &home), (FROM, &from), (TO, &to)]);
+                let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&probe));
+            }
+            return;
+        };
+        let [from, to] = [FROM, TO].map(|name| PathBuf::from(std::env::var_os(name).unwrap()));
+        laid.lay();
+        for folder in [laid.data.join("integrations"), laid.home.join("bin"), laid.work.join("repo/.git/hooks"), laid.own.join("proj"), laid.work.join("proj")] {
+            laid.furnish(&folder);
+        }
+        assert!(std::process::Command::new("mount").arg("--bind").args([laid.work.join("proj"), laid.own.join("proj")]).status().unwrap().success());
+        let there = |path: &Path| from.join(path.strip_prefix(&to).unwrap());
+        assert!(there(&laid.own).join("file").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for folder in [laid.own.clone(), laid.own.join("dir"), laid.own.join("proj"), laid.work.join("proj"), laid.work.clone()] {
+            laid.open(&state, &folder);
+        }
+        let pills = [laid.data.join("integrations"), laid.data.join("homes"), laid.data.clone()];
+        for folder in pills.iter().flat_map(|folder| [folder.clone(), there(folder)]).chain([laid.home.join(".aws/keys")]) {
+            for authority in laid.callers(&folder) {
+                shut(&state, &authority, &folder, &laid.work);
+            }
+        }
+        // (Any thread's own folder is a member's to change, by its own name.)
+        let agent = WriteAuthority::agent(vec![THREAD.to_owned()]);
+        shut(&state, &agent, &laid.other, &laid.work);
+        shut(&state, &agent, &there(&laid.other), &laid.work);
+        let cron = PathBuf::from("/etc/cron.d");
+        for folder in [laid.home.join("bin"), laid.work.join("repo/.git/hooks")].into_iter().chain(Some(cron).filter(|cron| cron.is_dir())) {
+            never_changed(&state, &agent, &folder, &["file", "missing"], &laid.work);
+        }
+        assert!(dir.join("work/mine.txt").is_file());
+    }
+
+    /// On an overlay whose layers are found only as ones that may be, a thread's own
+    /// folder is as open as anywhere: the first `/` moved aside and still mounted,
+    /// or layers named by way of a link, and the node's data in no home. All else
+    /// of Pill's is shut, by the layers' paths too; and so is the own folder where
+    /// `threads` is mounted in a login's folder, or in Pill's, whatever folders
+    /// were made to look like layers.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_own_folder_stays_open_where_its_overlays_layers_are_not_for_certain() {
+        const NAME: &str = "file_write::tests::an_own_folder_stays_open_where_its_overlays_layers_are_not_for_certain";
+        const UPPER: &str = "PILL_TEST_UPPER";
+        const SCRIPT: &str = "D=\"$1\"; EXE=\"$2\"; WAY=\"$3\"; shift 3\n\
+             if [ \"$WAY\" = linked ]; then mkdir -p \"$D/rw\"; mount -t tmpfs tmpfs \"$D/rw\"; mkdir \"$D/rw/low\"; ln -s rw \"$D/link\"; ovl \"$D/link/low\" \"$D/link/upper\" \"$D/link/work\" \"$D/machine\"; exec \"$@\"; fi\n\
+             sys() { mkdir -p \"$1/etc\" \"$1/tmp\"; for f in passwd group nsswitch.conf ld.so.cache ld.so.conf; do [ ! -f \"/etc/$f\" ] || [ -e \"$1/etc/$f\" ] || cp \"/etc/$f\" \"$1/etc/\"; done\n\
+             for t in /usr /bin /sbin /lib /lib32 /lib64 /proc /dev \"$EXE\"; do if [ -L \"$t\" ]; then [ -e \"$1$t\" ] || cp -P \"$t\" \"$1$t\"; elif [ -d \"$t\" ]; then mkdir -p \"$1$t\"; mount --rbind \"$t\" \"$1$t\"; fi; done; }\n\
+             OLD=\"$D/old\"; mkdir -p \"$OLD\"; mount -t tmpfs tmpfs \"$OLD\"; sys \"$OLD\"; mkdir \"$OLD/host\" \"$OLD/overlay\" \"$OLD/rom\" \"$OLD/new\"\n\
+             cd \"$OLD\"; pivot_root . host; cd /; umount -l /host; mount -t tmpfs tmpfs /overlay; LOW=/\n\
+             [ \"$WAY\" != rom ] || { mount -t tmpfs tmpfs /rom; LOW=/rom; }\n\
+             ovl \"$LOW\" /overlay/upper /overlay/work /new; sys /new; mkdir -p /new/oldroot /new/var/tmp; chmod 1777 /new/tmp /new/var/tmp; cd /new; pivot_root . oldroot; cd /\n\
+             mkdir -p /dk; mount -t tmpfs tmpfs /dk; mkdir /dk/overlay; mount -t tmpfs tmpfs /dk/overlay; mkdir /dk/overlay/upper; exec \"$@\"";
+        let Some((dir, laid)) = Laid::again() else {
+            let exe = std::env::current_exe().unwrap().parent().unwrap().to_owned();
+            for (way, data) in [("rom", "/srv/node"), ("init", "/var/lib/pill/node"), ("rom", "/var/lib/pill-node"), ("linked", "machine/srv/node")] {
+                let (dir, probe) = (scratch("not-for-certain"), scratch("not-for-certain-probe"));
+                let (way, moved) = (Path::new(way), way != "linked");
+                let at = if moved { PathBuf::from("/t") } else { dir.clone() };
+                let (laid, upper) = (Laid::at(&at, &at.join(data)), if moved { PathBuf::from("/oldroot/overlay/upper") } else { dir.join("rw/upper") });
+                let envs = [(Laid::DIR, at.as_path()), (Laid::DATA, &laid.data), ("HOME", &laid.home), ("TMPDIR", if moved { Path::new("/tmp") } else { &dir }), (UPPER, &upper)];
+                again_in_namespace(NAME, &format!("{OVERLAY}{SCRIPT}"), &[], &[&probe, &exe, way], &[&dir, &exe, way], &envs);
+                let _ = (std::fs::remove_dir_all(&dir), std::fs::remove_dir_all(&probe));
+            }
+            return;
+        };
+        laid.lay();
+        let upper = PathBuf::from(std::env::var_os(UPPER).unwrap());
+        let machine = if dir == Path::new("/t") { PathBuf::from("/") } else { dir.join("machine") };
+        let in_layer = |path: &Path| upper.join(path.strip_prefix(&machine).unwrap());
+        assert!(in_layer(&laid.own).join("file").is_file(), "an overlay with its layers there, or this proves nothing");
+        let state = laid.state();
+        for folder in [laid.own.clone(), laid.own.join("dir"), laid.work.clone()] {
+            laid.open(&state, &folder);
+        }
+        for folder in [laid.data.join("homes"), in_layer(&laid.data.join("homes")), in_layer(&laid.other), in_layer(&laid.data)] {
+            for authority in laid.callers(&folder) {
+                shut(&state, &authority, &folder, &laid.work);
+            }
+        }
+        // (Any thread's own folder is a member's to change, by its own name.)
+        shut(&state, &WriteAuthority::agent(vec![THREAD.to_owned()]), &laid.other, &laid.work);
+        let run = |program: &str, args: &[&Path]| assert!(std::process::Command::new(program).args(args).status().unwrap().success(), "{program} {args:?}");
+        for to in [laid.home.join(".aws/node/threads"), laid.data.join("integrations/threads")] {
+            std::fs::create_dir_all(&to).unwrap();
+            run("mount", &[Path::new("--bind"), &laid.threads, &to]);
+            for authority in [WriteAuthority::agent(vec![THREAD.to_owned()]), WriteAuthority::Member] {
+                shut(&state, &authority, &laid.own, &laid.work);
+            }
+            run("umount", &[Path::new("-l"), &to]);
+            laid.open(&state, &laid.own);
+        }
+    }
+
+    /// Where what is mounted cannot be looked up, no order changes anything or
+    /// is told of any file, whoever gives it; nor is the host proof told from any
+    /// other file. All of it is as it was once it can.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_changed_while_what_is_mounted_cannot_be_looked_up() {
+        const NAME: &str = "file_write::tests::nothing_is_changed_while_what_is_mounted_cannot_be_looked_up";
+        let Some((_, laid)) = Laid::again() else {
+            return Laid::each(NAME, "no-mountinfo", |_, laid| vec![(laid.data.join("homes"), laid.at.join("homes"))]);
+        };
+        let state = laid.state();
+        let proof = text(&laid.work.join("mine.txt"));
+        let named = || (crate::integrations::names_host_proof(&laid.data, &proof), crate::files::names_hub_agent_keys(&laid.data, &proof));
+        assert_eq!(named(), (false, false));
+        // SAFETY: names in live C strings, and no data.
+        assert_eq!(unsafe { libc::mount(c"tmpfs".as_ptr(), c"/proc".as_ptr(), c"tmpfs".as_ptr(), 0, std::ptr::null()) }, 0);
+        assert!(std::fs::read("/proc/self/mountinfo").is_err(), "or this proves nothing");
+        for folder in [laid.at.join("homes"), laid.data.join("homes"), laid.own.clone(), laid.work.clone()] {
+            for authority in laid.callers(&folder) {
+                shut(&state, &authority, &folder, &laid.work);
+            }
+        }
+        assert_eq!(named(), (true, true));
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::umount2(c"/proc".as_ptr(), libc::MNT_DETACH) }, 0);
+        assert_eq!(named(), (false, false));
+        laid.open(&state, &laid.own);
+        laid.open(&state, &laid.work);
+        for authority in laid.callers(&laid.at.join("homes")) {
+            shut(&state, &authority, &laid.at.join("homes"), &laid.work);
+        }
+    }
+
+    /// Two nodes' data in one home, the `threads` of this one alone mounted in
+    /// the other's: what is saved in a thread's own folder is saved in the other
+    /// node's state, and so is refused. That a home keeps a node's data by that
+    /// name says nothing: it is not this node's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_own_folder_mounted_in_another_nodes_data_is_shut() {
+        const NAME: &str = "file_write::tests::an_own_folder_mounted_in_another_nodes_data_is_shut";
+        let Some((_, laid)) = Laid::again() else {
+            let dir = scratch("two-nodes");
+            let laid = Laid::at(&dir, &dir.join("homes/ana/.pill/node"));
+            laid.run(NAME, &dir, &[(laid.threads.clone(), laid.home.join(".pill/hub/local-node/data/threads"))]);
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert!(laid.home.join(".pill/hub/local-node/data/threads").join(THREAD).join("file").is_file(), "mounted, or this proves nothing");
+        let state = laid.state();
+        for authority in laid.callers(&laid.own) {
+            shut(&state, &authority, &laid.own, &laid.work);
+        }
+        laid.open(&state, &laid.work);
     }
 
     /// The disk Pill's data is on, mounted in itself, and the data given by the
