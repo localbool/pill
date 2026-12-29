@@ -59,9 +59,9 @@ const byId = (id) => CAT.find((e) => e.id === id);
 
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
-const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D });
-const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
 const W = await loadTsx("settings/integrations/PluginRuns");
+const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": W });
+const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
 const R = await loadTsx("settings/integrations/AccessRequestCard", { "./catalog": C, "./Detail": D, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 
 const detail = source("settings/integrations/Detail.tsx");
