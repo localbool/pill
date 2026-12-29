@@ -4261,6 +4261,11 @@ fn machines_named(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<(NodeId, 
         C::ProjectSetDiscussionTarget(a) => target(&a.target),
         C::RoleCreate(a) => target(&a.target),
         C::RoleUpdate(a) => target(&a.target),
+        // Who may use a machine's Isolated VM: the VM's, by its own reach.
+        C::ReachSet(a) => match &a.target {
+            ReachTarget::NodeVm { node } => vec![(node.clone(), true)],
+            _ => Vec::new(),
+        },
         C::ConnectionMake(a) => reader(&a.runs_on),
         C::ConnectionUpdate(a) => a.runs_on.as_ref().map(reader).unwrap_or_default(),
         C::GitAccountAdd(a) => sign_in(&a.sign_in),
@@ -9563,6 +9568,15 @@ mod tests {
         assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered);
         let folders = fleet.store.find::<Project>(project.as_str()).unwrap().unwrap().settings.sent.folders;
         assert_eq!(folders, [SentFolder::on_node("/srv/books", tower.clone()), SentFolder::on_node("/srv/films", studio.clone())]);
+        // One a project it does not see holds is refused as one that project
+        // does not, or on a machine that is not there: nothing says it is held.
+        let sealed = fleet.project("Client A");
+        fleet.member_sends("project.set_sent", json!({ "project": sealed, "sent": { "folders": [had] } }));
+        let sent = |path: &str, node: &str| json!({ "project": sealed, "sent": { "folders": [{ "path": path, "node": node }] } });
+        let not_there = fleet.send(&launch, "project.set_sent", sent("/srv/books", MISSING)).unwrap_err();
+        assert!(matches!(&not_there, Rejected::Invalid { reason } if reason.contains("not one of the workspace's")), "{not_there:?}");
+        assert_eq!(fleet.send(&launch, "project.set_sent", sent("/srv/books", tower.as_str())).unwrap_err(), not_there, "held");
+        assert_eq!(fleet.send(&launch, "project.set_sent", sent("/srv/books", office.as_str())).unwrap_err(), not_there, "not held");
         // Another folder on it is new, and so is one another project shares.
         for (who, path) in [("Launch", "/srv/ledgers"), ("Office", "/srv/books")] {
             let [refused, not_there] = [tower.as_str(), MISSING].map(|node| fleet.send(&launch, "project.set_sent", json!({ "project": fleet.project(who), "sent": { "folders": [{ "path": path, "node": node }] } })).unwrap_err());
@@ -9616,6 +9630,171 @@ mod tests {
             .unwrap();
     }
 
+    /// Machines an integration may be used on in a place already may be sent
+    /// again, though the thread is not told of them, only where it sees the
+    /// place; one it adds, or one kept in a place it does not see, is refused
+    /// as a machine that is not there, so nothing says it is held.
+    #[test]
+    fn an_integrations_machines_are_weighed_as_the_thread_adds_them() {
+        use super::super::plain::fleet::{self, command, Fleet, MISSING};
+
+        let fleet = Fleet::new();
+        let (tower, office, studio) = (fleet.machine("Tower A"), fleet.machine("Office mac"), fleet.machine("Studio"));
+        let (launch_project, sealed) = (fleet.project("Launch"), fleet.project("Client A"));
+        let Fleet { mut store, askers, machines, blank, .. } = fleet;
+        let on = |nodes: &[&str]| json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": nodes }, "sandboxes": false, "vms": false });
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let home = IntegrationPlace::Home;
+                let [at_launch, at_sealed] = [&launch_project, &sealed].map(|project| IntegrationPlace::Project { project: project.clone() });
+                let sent = |ctx: &mut Ctx, who: &str, place: &IntegrationPlace, nodes: &[&str]| -> R<Option<Rejected>> {
+                    ctx.actor = askers.iter().find(|a| a.name == who).expect("an asker").actor.clone();
+                    let row: Thread = ctx.need(ctx.actor.thread().unwrap().clone().as_str())?;
+                    match machines_seen(ctx, &row, &command("integration.set_access", json!({ "place": place, "integration_id": "github", "runtime": on(nodes) }))) {
+                        Ok(()) => Ok(None),
+                        Err(Stop::No(why)) => Ok(Some(why)),
+                        Err(other) => Err(other),
+                    }
+                };
+                let not_there = |id: &str| Some(Rejected::NotFound { row: RowRef::new(RowKind::Node, id) });
+
+                assert_eq!(sent(ctx, "Launch", &at_launch, &[tower.as_str()])?, not_there(tower.as_str()), "none held yet");
+                for place in [&home, &at_launch, &at_sealed] {
+                    let mut kept: IntegrationAccessPolicy = serde_json::from_value(json!({ "place": place, "integration_id": "github", "runtime": on(&[tower.as_str()]), "updated_at": 0, "rev": 0, "created_rev": 0 })).unwrap();
+                    ctx.put(&mut kept)?;
+                }
+                for place in [&home, &at_launch] {
+                    assert_eq!(sent(ctx, "Launch", place, &[tower.as_str()])?, None, "{place:?}: held already");
+                    assert_eq!(sent(ctx, "Launch", place, &[tower.as_str(), studio.as_str()])?, None, "{place:?}: beside one it is told of");
+                    assert_eq!(sent(ctx, "Launch", place, &[tower.as_str(), office.as_str()])?, not_there(office.as_str()), "{place:?}: the thread's own word");
+                }
+                // Not seen: held or not, or not there at all, each the same.
+                for (who, place) in [("Launch", &at_sealed), ("Client B", &at_sealed), ("Client B", &at_launch), ("Client B", &home), ("a contact", &home)] {
+                    for id in [tower.as_str(), office.as_str(), MISSING] {
+                        assert_eq!(sent(ctx, who, place, &[id])?, not_there(id), "{who}, {place:?}");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Who may use a machine's Isolated VM is a thread's to ask, or on the
+    /// member's word to change, only where it is told of the VM, by the VM's
+    /// own reach: any other is refused as one that is not there, before what
+    /// is wrong with it (revoked, a provider's sandbox, an Agent-Managed
+    /// server, a sealed project's too) would name it. Told of it, the ask
+    /// names it.
+    #[test]
+    fn who_may_use_an_isolated_vm_is_changed_only_by_a_thread_told_of_it() {
+        use super::super::plain::fleet::{self, command, Fleet, MISSING};
+
+        for who in ["Launch", "Office", "Client A", "Client B"] {
+            for on_his_word in [false, true] {
+                let mut fleet = Fleet::new();
+                let (asker, project, sealed) = (fleet.asker(who), fleet.project(who), fleet.project("Client B"));
+                if on_his_word {
+                    fleet.his_turn(&asker, "Sort the machines out");
+                }
+                let Fleet { mut store, askers, machines, blank, .. } = fleet;
+                store
+                    .in_test_ctx(Actor::Hub, |ctx| {
+                        fleet::dress(ctx, &askers, &machines, &blank)?;
+                        // A sealed project's own Agent-Managed server.
+                        let rented: Node = ctx.need(machines.iter().find(|m| m.name == "Rented server").unwrap().id.as_str())?;
+                        let mut server: Node = ctx.need(machines.iter().find(|m| m.name == "Tower B").unwrap().id.as_str())?;
+                        server.agent_managed = rented.agent_managed;
+                        server.agent_managed.as_mut().unwrap().owner_project = Some(sealed.clone());
+                        ctx.put(&mut server)?;
+                        for place in ctx.list::<Place>("1", &[])?.into_iter().filter(|p| p.node.as_ref() == Some(&server.id)) {
+                            ctx.remove(RowKind::Place, place.id.as_str())?;
+                        }
+
+                        ctx.actor = asker.clone();
+                        let row: Thread = ctx.need(asker.thread().unwrap().as_str())?;
+                        let mine = crate::reduce::reach::reaching(ctx, &row)?;
+                        assert_eq!(super::super::direct::effective_direct_auth(ctx, &row)?.is_some(), on_his_word, "{who}: the premise");
+                        let reach = Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() };
+                        for (name, id) in machines.iter().map(|m| (m.name, m.id.as_str())).chain([("one not there", MISSING)]) {
+                            let at = format!("{who}, on his word {on_his_word}: {name}");
+                            let sent = command("reach.set", json!({ "target": { "kind": "node_vm", "node": id }, "reach": reach }));
+                            let was = ctx.get::<Node>(id)?;
+                            if !machines.iter().any(|m| m.id.as_str() == id && m.told(true, who)) {
+                                let not_there = Rejected::NotFound { row: RowRef::new(RowKind::Node, id) };
+                                let refused = |out: Option<Stop>, by: &str| match out {
+                                    Some(Stop::No(why)) => assert_eq!(why, not_there, "{at}, {by}"),
+                                    _ => panic!("{at}, {by}: not refused"),
+                                };
+                                assert!(would_apply_directly(ctx, &row, &sent)?.is_none(), "{at}: the hub acts on it");
+                                refused(guard(ctx, &sent).err(), "before anything");
+                                refused(by_thread(ctx, &sent).err(), "applied or asked");
+                                refused(bundle_checked(ctx, &row, &mine, &sent).err(), "in a bundle");
+                                refused(asked_rows_seen(ctx, &row, &sent).err(), "on the yes");
+                                assert!(ctx.get::<Node>(id)? == was, "{at}: changed");
+                                continue;
+                            }
+                            // Told of one that has no VM of its own: why not.
+                            if was.as_ref().is_some_and(|node| node.agent_managed.is_some()) {
+                                assert!(matches!(by_thread(ctx, &sent), Err(Stop::No(Rejected::Invalid { reason })) if reason.contains(name)), "{at}");
+                                continue;
+                            }
+                            guard(ctx, &sent)?;
+                            asked_rows_seen(ctx, &row, &sent)?;
+                            let made = on_his_word && matches!(who, "Launch" | "Office");
+                            match by_thread(ctx, &sent)? {
+                                Output::Raised { ask } => {
+                                    assert!(!made, "{at}: asked");
+                                    assert_eq!(ask.title, format!("Change who may use the Isolated VM on {name}"));
+                                    let PartSpec::Change { after, .. } = &ask.parts[0].spec else { panic!("a change") };
+                                    assert!(after.contains(&format!("Target: Isolated VM on {name}")) && !after.contains("not found"), "{at}: {after}");
+                                }
+                                other => assert!(made, "{at}: not asked: {other:?}"),
+                            }
+                            let now = ctx.get::<Node>(id)?;
+                            if made {
+                                assert_eq!(now.unwrap().vm_reach.as_ref(), Some(&reach), "{at}");
+                            } else {
+                                assert!(now == was, "{at}: changed though only asked");
+                            }
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Asked of an Isolated VM open to the thread though its machine is not:
+    /// his yes changes it, but not once the VM itself is kept for other work,
+    /// open or sealed.
+    #[test]
+    fn a_yes_changes_who_may_use_an_isolated_vm_only_while_the_thread_is_told_of_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for kept_for in [None, Some("Office"), Some("Client A")] {
+            let mut fleet = Fleet::new();
+            let (launch, wide) = (fleet.asker("Launch"), fleet.machine("Wide"));
+            let only = |fleet: &Fleet, name: &str| Reach { projects: ProjectReach::Only { projects: vec![fleet.project(name)] }, ..Reach::nowhere() };
+            let wanted = only(&fleet, "Launch");
+            let ask = raised(&mut fleet, &launch, "reach.set", json!({ "target": { "kind": "node_vm", "node": wide }, "reach": wanted }));
+            assert_eq!(ask.title, "Change who may use the Isolated VM on Wide");
+            let left = match kept_for {
+                Some(other) => {
+                    let reach = only(&fleet, other);
+                    fleet.member_sends("reach.set", json!({ "target": { "kind": "node_vm", "node": wide }, "reach": reach, "force": true }));
+                    reach
+                }
+                None => wanted,
+            };
+            let ask = said_yes_to(&mut fleet, &ask);
+            assert_eq!(ask.state, if kept_for.is_some() { AskState::Withdrawn } else { AskState::Answered }, "kept for {kept_for:?}");
+            let note = ask.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
+            assert!(!note.contains("Wide"), "{note}");
+            assert_eq!(fleet.store.find::<Node>(wide.as_str()).unwrap().unwrap().vm_reach, Some(left), "kept for {kept_for:?}");
+        }
+    }
+
     /// The settings a thread may send that name a machine and weigh it by
     /// themselves, each before it is asked and again on the member's yes, or
     /// that name none of the thread's choosing; each with where.
@@ -9625,7 +9804,6 @@ mod tests {
         ("node.set_folder_access", "`folder_access::seen`"),
         ("project.set_folder_access", "`folder_access::seen`"),
         ("node.remote_commands_configure", "`remote::configure_seen`"),
-        ("reach.set", "`reach_seen`, by the reach the VM has"),
         ("routine.create", "`routine::precheck`"),
         ("routine.update", "`routine::precheck`"),
         ("node.pair", "a new row's id, refused (`names_chosen_id`)"),
@@ -9666,6 +9844,7 @@ mod tests {
             ("project.set_sent", json!({ "project": project, "sent": { "folders": [{ "path": "/srv/books", "node": it }] } })),
             ("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Builder", "target": target })),
             ("role.update", json!({ "role": id(RoleId::PREFIX), "target": target })),
+            ("reach.set", json!({ "target": { "kind": "node_vm", "node": it }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } })),
             ("connection.make", json!({ "name": "Probe", "runs_on": on, "backend": probe })),
             ("connection.update", json!({ "connection": id(ConnectionId::PREFIX), "runs_on": on })),
             ("git_account.add", json!({ "forge": "github", "login": "ada", "sign_in": cli })),
@@ -9739,8 +9918,14 @@ mod tests {
                 let was = rows(&fleet);
                 let ids: Vec<String> = hidden.iter().map(|name| fleet.machine(name).to_string()).chain([MISSING.to_owned()]).collect();
                 for id in ids {
+                    let vm_told = fleet.machines.iter().any(|m| m.id.as_str() == id && m.told(true, who));
                     for sent in each_naming(&id, &project) {
                         let name = sent.name();
+                        // The VM on "Wide" is open work's, though its machine
+                        // is not: weighed below, with what is done of it.
+                        if name == "reach.set" && vm_told {
+                            continue;
+                        }
                         let not_there = match name {
                             "source.remove" | "source.rescan" => Rejected::NotFound { row: RowRef::new(RowKind::SessionSource, format!("{id}:/srv/past")) },
                             "project.set_sent" => Rejected::Invalid { reason: "`/srv/books` is bound to a machine that is not one of the workspace's: pick another, or any machine".into() },
@@ -9803,6 +9988,7 @@ mod tests {
                 ("connection.make", json!({ "name": "Probe", "runs_on": { "on": "node", "node": studio }, "backend": { "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] } })),
                 ("project.set_target", json!({ "project": project, "target": target })),
                 ("workspace.set_target", json!({ "target": target })),
+                ("reach.set", json!({ "target": { "kind": "node_vm", "node": studio }, "reach": Reach { projects: ProjectReach::Only { projects: vec![project.clone()] }, ..Reach::nowhere() } })),
             ]
             .into_iter()
             .map(|(name, args)| (name, raised(&mut fleet, &launch, name, args)))
@@ -9814,7 +10000,7 @@ mod tests {
             let made = |fleet: &Fleet| {
                 let store = &fleet.store;
                 let node = store.find::<Node>(studio.as_str()).unwrap().unwrap();
-                let settings = (node.name, node.cua, node.vm, node.retention, node.spotlight);
+                let settings = (node.name, node.cua, node.vm, node.retention, node.spotlight, node.vm_reach);
                 let project = store.find::<Project>(project.as_str()).unwrap().unwrap();
                 (settings, project.settings.sent.folders, project.target, store.all::<Connection>().unwrap(), store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_target)
             };
@@ -9831,7 +10017,7 @@ mod tests {
             }
             let now = made(&fleet);
             if kept_for.is_none() {
-                assert!(!now.0.1.enabled && !now.0.2.enabled && now.0.3.enabled == Some(false) && now.0.4.enabled, "{:?}", now.0);
+                assert!(!now.0.1.enabled && !now.0.2.enabled && now.0.3.enabled == Some(false) && now.0.4.enabled && now.0.5.is_some(), "{:?}", now.0);
                 assert!(now.1.len() == 1 && now.2.is_some() && now.3.len() == 1 && now.4.is_some(), "{:?}", (now.1, now.2, now.3, now.4));
                 continue;
             }

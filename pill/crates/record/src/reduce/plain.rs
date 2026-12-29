@@ -406,7 +406,9 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
     let subject_key = subject_key(name, args);
     let mut subject = subject_key.and_then(|key| args.get(key)).and_then(Value::as_str).and_then(row);
     if subject_key.is_none() {
-        if let Some(target) = args.get("target").filter(|t| t.is_object()) {
+        if let Some(vm) = args.get("target").and_then(|target| vm_named(target, named)) {
+            subject = vm.known().map(|machine| format!("the Isolated VM on {machine}"));
+        } else if let Some(target) = args.get("target").filter(|t| t.is_object()) {
             subject = SUBJECTS.iter().find_map(|key| target.get(*key).and_then(Value::as_str)).and_then(row);
         }
     }
@@ -451,6 +453,13 @@ pub(crate) fn fields_with(name: &str, args: &Value, named: &dyn Fn(&str) -> Name
             }
             if name == "rule.add" && rule_default(key, value) {
                 continue;
+            }
+            // The Isolated VM a reach is set on, by its machine's name.
+            if key == "target" {
+                if let Some(vm) = vm_named(value, named) {
+                    said.push((label_in(name, key), format!("Isolated VM on {}", vm.known().unwrap_or_else(|| "one not found".to_owned()))));
+                    continue;
+                }
             }
             if key == "skip_when_inactive" && matches!(name, "project.set_hive_heartbeat" | "wiki.review_schedule_set") {
                 if let Some(on) = skip {
@@ -992,6 +1001,17 @@ pub(super) fn machine_name(ctx: &Ctx, id: &str, isolated: bool, sight: Option<&S
 /// Before a machine's id, where [`name_of`] is asked for the name of the
 /// one an Isolated VM is on, which is told by the VM's own reach.
 const VM_ON: &str = "vm-on:";
+
+/// The name of the machine whose Isolated VM a reach is set on
+/// (`ReachTarget::NodeVm`), asked for as that ([`VM_ON`]). None for any
+/// other target.
+fn vm_named(target: &Value, named: &dyn Fn(&str) -> Name) -> Option<Name> {
+    if target.get("kind").and_then(Value::as_str) != Some("node_vm") {
+        return None;
+    }
+    let node = target.get("node").and_then(Value::as_str)?;
+    Some(named(&format!("{VM_ON}{node}")))
+}
 
 /// Where threads run, in words: on a machine, or in the Isolated VM on it,
 /// named only to whoever is told of it ([`machine_name`]) and otherwise "a
@@ -3260,6 +3280,43 @@ mod tests {
                     assert_eq!(said(ExecTarget::Node { node: server.clone() })?, format!("on {name}"), "{actor:?}");
                     assert_eq!(said(ExecTarget::Vm { node: server.clone() })?, format!("in the Isolated VM on {name}"), "{actor:?}");
                     assert_eq!(said(ExecTarget::SandboxAuto)?, super::super::routine::target_words(ctx, &ExecTarget::SandboxAuto)?);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// Who may use a machine's Isolated VM is asked about by the machine's
+    /// name, in the title and in what it is of, to whoever is told of the VM
+    /// by its own reach, though not of the machine itself; to a thread told
+    /// of the machine but not of its VM, as one that is not there is.
+    #[test]
+    fn who_may_use_an_isolated_vm_is_said_by_its_machine_only_where_the_vm_is_told_of() {
+        use fleet::{command, Fleet, MISSING};
+
+        let Fleet { mut store, member, askers, machines, blank, .. } = Fleet::new();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let mut said = |actor: &Actor, node: &str| -> R<(String, String)> {
+                    ctx.actor = actor.clone();
+                    let command = command("reach.set", serde_json::json!({ "target": { "kind": "node_vm", "node": node }, "inherit": true }));
+                    let (title, _, after) = words(ctx, &command)?;
+                    let target = fields(ctx, &command)?.unwrap().into_iter().find(|(label, _)| label == "Target").expect("what it is of").1;
+                    assert!(after.contains(&format!("Target: {target}")), "{after}");
+                    Ok((title, target))
+                };
+                let named = |name: &str| (format!("Change who may use the Isolated VM on {name}"), format!("Isolated VM on {name}"));
+                let not_there = ("Change who may use it".to_owned(), "Isolated VM on one not found".to_owned());
+                for machine in &machines {
+                    assert_eq!(said(&member, machine.id.as_str())?, named(machine.name), "the member");
+                    for asker in &askers {
+                        let expected = if machine.told(true, asker.name) { named(machine.name) } else { not_there.clone() };
+                        assert_eq!(said(&asker.actor, machine.id.as_str())?, expected, "{}: {}", asker.name, machine.name);
+                    }
+                }
+                for actor in askers.iter().map(|a| &a.actor).chain([&member]) {
+                    assert_eq!(said(actor, MISSING)?, not_there);
                 }
                 Ok(())
             })
