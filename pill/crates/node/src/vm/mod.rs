@@ -4274,10 +4274,12 @@ mod share_tests {
         let (settled, moving, gone) = ("thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002", "thr_01JD0000000000000000000003");
         left(&w, "vm-a", settled, 1);
         left(&w, "vm-b", moving, 1);
-        // Its move into the VM failed part-way.
-        std::fs::write(w.data.join("vm").join(KEPT_IN).join(moving), b"").unwrap();
         kept_in(&w, gone);
         let node = manager(&w);
+        // Its move into the VM failed part-way, with this node up: one that starts
+        // settles every thread whose VM it finds, for nothing of it runs then.
+        assert!(node.is_settled_in_vm(moving));
+        std::fs::write(w.data.join("vm").join(KEPT_IN).join(moving), b"").unwrap();
         assert!([settled, moving, gone].iter().all(|key| node.is_kept_in(key)));
         assert!(node.id_for(moving).is_some() && node.id_for(gone).is_none());
         assert_eq!([settled, moving, gone, "thr_other"].map(|key| node.is_settled_in_vm(key)), [true, false, false, false]);
