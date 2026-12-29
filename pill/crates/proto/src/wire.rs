@@ -12008,6 +12008,7 @@ mod tests {
             via_from: None,
             sender_name: None,
             attached: None,
+            silent: false,
         };
         let text = serde_json::to_string(&message).unwrap();
         assert_eq!(serde_json::from_str::<TurnMessage>(&text).unwrap(), message, "{text}");
