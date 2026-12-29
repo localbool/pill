@@ -424,11 +424,12 @@ async function walk(app, tag, w) {
   } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
   if (w.thread) {
     await go(app, { kind: "thread", id: w.thread }, w.threadProject);
-    // Each picture waits for its card to be there and still, in the middle of the view.
+    // Each picture waits for its card to be there and still, in the middle of the view. A wheel first: a thread lets go
+    // of its end for the reader's own input alone (follow.ts), and puts any other scroll back while it opens.
     const card = async (name, selector) => {
       await app.until(`!!document.querySelector(${J(selector)})`, 15_000).catch(() => {});
       for (let i = 0; i < 3; i++) {
-        await app.run(`(() => { const c = document.querySelector(${J(selector)}); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
+        await app.run(`(() => { const c = document.querySelector(${J(selector)}); c?.closest('.msgs')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -300, bubbles: true })); c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
         await wait(300);
       }
       await shot(app, name, `(() => { const r = document.querySelector(${J(selector)})?.getBoundingClientRect(); return !!r && r.height > 0 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; })()`, tag);
