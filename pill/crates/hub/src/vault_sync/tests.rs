@@ -5513,6 +5513,46 @@ async fn a_locked_items_conflict_is_not_pushed_unread() {
     assert_eq!(there_now("PushLocked-One").password, "one");
 }
 
+/// SEC-7A: whether a delete or an edit is owed tells what a push sends, so a
+/// conflict where that cannot be read, nor one whose value cannot, is not
+/// pushed: refused, its conflict as it was. Read again it goes, and upstream's
+/// can be kept meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_whose_writeback_cannot_be_read_is_not_pushed() {
+    let h = Hub::start("push-unread").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushUnread", &[]).await;
+    let item = |label: &str, password: &str| in_vault("PushUnread", &format!("PushUnread-{label}"), label, password);
+    let name = deleted_in_conflict(&h, &id, item("One", "one"), item("One", "two")).await;
+    let before = keys.provenance(&name).unwrap();
+    let push = || h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" }));
+    let as_it_was = |what: &str| {
+        assert_eq!((keys.provenance(&name).unwrap(), owed_for(&h, &name)), (before.clone(), 1), "{what}");
+        assert_eq!(there_now("PushUnread-One").password, "two", "{what}");
+    };
+    for (column, was) in [("op", "delete"), ("source_id", id.as_str())] {
+        queue_reads(&h, &name, column, None);
+        not_read(push().await.expect_err(column));
+        as_it_was(column);
+        queue_reads(&h, &name, column, Some(was));
+    }
+    let value: rusqlite::types::Value = keys.test_conn().query_row("SELECT value FROM secret WHERE name = ?1", [&name], |row| row.get(0)).unwrap();
+    let put = |value: &rusqlite::types::Value| assert_eq!(keys.test_conn().execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    put(&rusqlite::types::Value::Blob(vec![0xff; 40]));
+    let refused = push().await.expect_err("its value is not read");
+    assert!(matches!(refused, Rejected::Failed { .. }), "{refused:?}");
+    as_it_was("value");
+    put(&value);
+    push().await.unwrap();
+    assert_eq!((there_now("PushUnread-One").password.as_str(), owed_for(&h, &name)), ("one", 0));
+
+    let name = deleted_in_conflict(&h, &id, item("Two", "one"), item("Two", "two")).await;
+    queue_reads(&h, &name, "op", None);
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "keep_upstream" })).await.unwrap();
+    assert_eq!((keys.provenance(&name).unwrap().sync_state, owed_for(&h, &name)), (SyncState::Synced, 0));
+    assert!(keys.try_secret_raw(&name).unwrap().unwrap().0.contains("two"), "upstream's is kept");
+}
+
 /// #87895 M2: a source disconnected, its items kept, while a conflict of one
 /// waits for its run: the item is the owner's own by then, and is never given
 /// back to a source that is gone.

@@ -781,6 +781,28 @@ mod tests {
         assert!(keys.try_writebacks("vs_b").is_err() && keys.writebacks("vs_b").is_empty());
     }
 
+    /// One owed to nobody known is replaced by what is owed next, however that
+    /// is owed: left beside it, what is owed for the secret could not be read.
+    #[test]
+    fn what_is_owed_replaces_one_owed_to_nobody_known() {
+        let dir = scratch("owed-nobody");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let prov = Provenance { source_id: "vs_a".into(), external_id: "ext".into(), ..Default::default() };
+        keys.put_synced_secret("1p/one", r#"{"v":2}"#, 5, &Typed::default(), &prov).unwrap();
+        for with_provenance in [false, true] {
+            keys.queue_writeback("vs_a", "1p/one", "delete", None, 10).unwrap();
+            keys.file().execute("UPDATE vault_sync_queue SET source_id = x'ff'", []).unwrap();
+            assert!(keys.try_writeback_of("vs_a", "1p/one").is_err(), "the premise");
+            if with_provenance {
+                assert!(keys.owe_upsert_as("1p/one", &prov, 11).unwrap());
+            } else {
+                keys.queue_writeback("vs_a", "1p/one", "upsert", None, 11).unwrap();
+            }
+            assert_eq!(keys.try_writeback_of("vs_a", "1p/one").unwrap().unwrap().op, "upsert");
+            assert_eq!(keys.file().query_row("SELECT count(*) FROM vault_sync_queue", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        }
+    }
+
     /// What is owed for a secret goes with it, in one write: neither goes where
     /// the other would not.
     #[test]
