@@ -129,6 +129,8 @@ test("the line under the title follows the pick: never what the answer passed ov
   assert.equal(R.pickSays(choices(ask(choice()), () => ({ picked: ["a"] }))), "Does a");
   assert.equal(R.pickSays(choices(ask(choice({ recommended: undefined })))), null, "nothing picked");
   assert.equal(R.pickSays(null), null);
+  const named = choice({}, { options: [{ id: "a", label: "A", consequence: "Updates tax_rate to 4 decimals." }, { id: "b", label: "B" }] });
+  assert.equal(R.pickSays(choices(ask(named), () => ({ picked: ["a"] }))), "Updates tax_rate to 4 decimals.", "a name keeps its underscore");
 });
 
 /** The line under the title, as both lists print it (`NeedsYou.tsx`, `MobileInbox.tsx`). */

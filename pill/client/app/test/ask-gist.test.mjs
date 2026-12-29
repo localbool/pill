@@ -46,7 +46,7 @@ test("with nothing of its own to say: the first sentence of its context, else it
 });
 
 test("markdown reads as words, a sentence ends where the next begins, and a title loses its code ticks", () => {
-  assert.equal(plain("## Plan\n- [the page](https://x.dev) uses `a_b`\n```js\nno()\n```"), "Plan the page uses ab");
+  assert.equal(plain("## Plan\n- [the page](https://x.dev) uses `a_b`\n```js\nno()\n```"), "Plan the page uses a_b");
   assert.equal(firstSentence("Uses v1.2 now. Then more."), "Uses v1.2 now.");
   assert.equal(firstSentence("no end mark"), "no end mark");
   assert.equal(titleOf({ title: "Sign in to `Antigravity Ultra` again" }), "Sign in to Antigravity Ultra again");
@@ -54,4 +54,47 @@ test("markdown reads as words, a sentence ends where the next begins, and a titl
   assert.equal(titleOf({ title: "2. Fix __init__.py" }), "2. Fix __init__.py", "a name keeps what is its own");
   assert.equal(titleOf({ title: "---" }), "---", "never nothing");
   assert.equal(gistOf(ask({ kind: "approve", does: "Restart the proxy" }, { title: "**Restart** the `proxy`" })), "", "the title said again, its marks aside");
+});
+
+test("an identifier keeps its underscores, and sums and sizes their marks; real emphasis still goes", () => {
+  const asked = (context) => gistOf(ask({ kind: "text", question: "Approve it?" }, { brief: { context } }));
+  const pr = "导出账单时，tax_rate 从 2 位小数改为 4 位。";
+  assert.equal(plain(pr), pr);
+  assert.equal(asked(pr), pr);
+  assert.equal(asked("导出账单时，tax_rate 和 vat_rate 改为 4 位。"), "导出账单时，tax_rate 和 vat_rate 改为 4 位。");
+  assert.equal(asked("导出账单时，`tax_rate` 改为 4 位。"), "导出账单时，tax_rate 改为 4 位。");
+  assert.equal(plain("Takes **2 s**, _maybe_ ~~five~~ three, for foo_bar_baz"), "Takes 2 s, maybe five three, for foo_bar_baz");
+  assert.equal(plain("2 * 3 rows in ~5 min"), "2 * 3 rows in ~5 min");
+  for (const [spec, says] of [
+    [{ kind: "approve", does: "Renames tax_rate to vat_rate." }, "Renames tax_rate to vat_rate."],
+    [{ kind: "draft", recipient: "ops_team", text: "tax_rate is live" }, "To ops_team: tax_rate is live"],
+    [{ kind: "secret", what: "The STRIPE_API_KEY" }, "The STRIPE_API_KEY"],
+    [{ kind: "text", question: "Keep tax_rate?" }, "Keep tax_rate?"],
+  ])
+    assert.equal(gistOf(ask(spec)), says, spec.kind);
+});
+
+test("a fenced block is dropped, its neighbours kept apart; three ticks inside a line are code, and stay", () => {
+  for (const [md, says] of [
+    ["Before\n```js\nno()\n```\nAfter", "Before After"],
+    ["Before\r\n```js\r\nno()\r\n```\r\nAfter", "Before After"],
+    ["Before\n~~~ a `tick`\nno()\n```\nno()\n~~~\nAfter", "Before After"],
+    ["Before\n````md\n```js\nno()\n```\n````  \nAfter", "Before After"],
+    ["Before\n```\nno()\n``` js\n    ```\nno()", "Before"],
+    ["*Before\n```\nno()\n```\nAfter*", "*Before After*"],
+    ["> Before\n> ```\n> no()\n> ```\n> After", "Before After"],
+    ["> ```\n> no()\nAfter", "After"],
+    ["```\n> no()\n> ```\nno()\n```\nAfter", "After"],
+    ["Set ```a_b``` first", "Set a_b first"],
+    ["```a_b```\nthen this", "a_b then this"],
+  ])
+    assert.equal(plain(md), says, JSON.stringify(md));
+});
+
+test("words are read once: marks that code or a backslash kept are the asker's own", () => {
+  const context = "Set `*raw*` first. Next sentence.";
+  assert.equal(gistOf(ask({ kind: "text", question: "Ready?" }, { brief: { context } })), "Set *raw* first.");
+  assert.equal(gistOf(ask({ kind: "approve", does: "Writes `**bold**` and \\*raw\\*" })), "Writes **bold** and *raw*");
+  assert.equal(gistOf(ask({ kind: "text", question: "Keep `__all__`?" })), "Keep __all__?");
+  assert.equal(gistOf(ask({ kind: "draft", recipient: "Jordan", text: "```\nno()\n```\nPlease run `*this*`." })), "To Jordan: Please run *this*.", "a draft that opens on code");
 });

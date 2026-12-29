@@ -9,7 +9,7 @@ import { isCardApprovalPart } from "./cardApprovalKind";
 import { contextOf } from "./lead";
 import { openAsked } from "./quick";
 import { isLinkSpendSpec, linkSpendFor, linkSpendTitled } from "./spendApproval";
-import { plainMarkdownTitle } from "../kit/plainMarkdown";
+import { plainMarkdownLine, plainMarkdownTitle } from "../kit/plainMarkdown";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 import { labelled } from "../i18n/join";
@@ -20,15 +20,41 @@ const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 /** The longest a gist runs before its row cuts it: about two lines on a phone. */
 const MOST = 180;
 
-/** Markdown read as words: no emphasis, code ticks, heading or list marks, and a link as its label. */
+/** A line that may open or close a fence: three marks or more, at most three spaces in. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^]*)$/;
+const QUOTE = /^ {0,3}> ?/;
+
+/**
+ * Markdown without its fenced code, a blank line in each block's place, so the words on its two sides stay apart. As
+ * CommonMark reads them: a backtick fence's info string holds no backtick (```` ```a_b``` ```` is code in a line), only
+ * its own mark, as long or longer, closes it, and one left open ends with its quote, or with the text.
+ */
+function unfenced(md: string): string {
+  const out: string[] = [];
+  let open: { mark: string; depth: number } | null = null;
+  for (const line of md.split("\n")) {
+    let rest = line;
+    let depth = 0;
+    // Inside a fence only its own quote's marks are marks: any more are its code.
+    while ((!open || depth < open.depth) && QUOTE.test(rest)) {
+      rest = rest.replace(QUOTE, "");
+      depth++;
+    }
+    if (open && depth < open.depth) open = null;
+    const [, mark = "", after = ""] = FENCE.exec(rest) ?? [];
+    if (open) {
+      if (mark[0] === open.mark[0] && mark.length >= open.mark.length && !after.trim()) open = null;
+    } else if (mark && !(mark[0] === "`" && after.includes("`"))) {
+      open = { mark, depth };
+      out.push("");
+    } else out.push(line);
+  }
+  return out.join("\n");
+}
+
+/** Markdown read as one line of words: fenced code dropped, every other mark read as a toast reads it (`tax_rate` stays). */
 export function plain(md: string): string {
-  return md
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/^\s{0,3}(?:#{1,6}|[-*+]|\d+[.)]|>)\s+/gm, "")
-    .replace(/[*_~`]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return plainMarkdownLine(unfenced(md));
 }
 
 /** The first sentence of some words; all of them when they are one. */
@@ -47,31 +73,37 @@ const same = (a: string, b: string): boolean => {
 /** A spend's amount as the ask page says it (`Questions.tsx` `spendAmount`): given, so this stays pure. */
 export type Amount = (amount: unknown, currency: string) => string;
 
-/** What answering `part` as offered does, in words; empty when its kind has nothing to say. `title`: its ask's. */
+/**
+ * What answering `part` as offered does, in plain words; empty when its kind has nothing to say. `title`: its ask's.
+ * Each of the asker's words is read as markdown once, before any are joined: a draft may open on a fence.
+ */
 function effectOf(part: Row, title: string, amount?: Amount): string {
   const s = obj(part.spec);
   switch (text(s.kind)) {
     case "approve":
-      return text(s.does);
+      return plain(text(s.does));
     case "choice": {
       const options = Array.isArray(s.options) ? s.options.map(obj) : [];
       const rec = text(part.recommended);
-      return rec ? text(options.find((o) => text(o.id) === rec)?.consequence) : "";
+      return rec ? plain(text(options.find((o) => text(o.id) === rec)?.consequence)) : "";
     }
-    case "draft":
-      return text(s.recipient) && text(s.text) ? labelled(t("inbox.gist.to", { who: text(s.recipient) }), text(s.text)) : text(s.recipient) ? t("inbox.gist.to", { who: text(s.recipient) }) : text(s.text);
+    case "draft": {
+      const to = plain(text(s.recipient)) && t("inbox.gist.to", { who: plain(text(s.recipient)) });
+      const said = plain(text(s.text));
+      return to && said ? labelled(to, said) : to || said;
+    }
     case "spend": {
       // The hub titles a Link spend `Pay 86.00 USD to Lakeside Print` itself: the amount and payee again would say nothing.
       // Unless the request was changed since: the title keeps the old amount, so the row says the one it is for now.
-      const what = isLinkSpendSpec(s) && linkSpendTitled(s, title) ? linkSpendFor(s) : "";
+      const what = isLinkSpendSpec(s) && linkSpendTitled(s, title) ? plain(linkSpendFor(s)) : "";
       if (what) return what;
       const sum = amount ? amount(s.amount, text(s.currency)) : "";
-      return [sum, text(s.vendor) && t("inbox.gist.toVendor", { who: text(s.vendor) })].filter(Boolean).join(" ");
+      return [sum, plain(text(s.vendor)) && t("inbox.gist.toVendor", { who: plain(text(s.vendor)) })].filter(Boolean).join(" ");
     }
     case "card_save":
       return text(s.vendor) ? t("inbox.gist.cardSave", { who: text(s.vendor) }) : "";
     case "secret":
-      return text(s.what);
+      return plain(text(s.what));
     default:
       return "";
   }
@@ -84,8 +116,8 @@ export function gistOf(ask: Row, amount?: Amount): string {
   // A share's title, and what its row says in the answer's place, say it all: what allowing it does is the title again.
   if (isCardApprovalPart(part)) return "";
   const s = obj(part?.spec);
-  const says = [part ? effectOf(part, text(ask.title), amount) : "", firstSentence(plain(contextOf(ask))), text(s.question)];
-  const line = says.map(plain).find((w) => w && !same(w, title));
+  const says = [part ? effectOf(part, text(ask.title), amount) : "", firstSentence(plain(contextOf(ask))), plain(text(s.question))];
+  const line = says.find((w) => w && !same(w, title));
   return line ? cut(line) : "";
 }
 
