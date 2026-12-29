@@ -2879,7 +2879,7 @@ pub(crate) mod tests {
         "reads_only", "chart", "table", "html-view", "pill-attached", "rules", "playbooks/", "kind: way", "origin", "collection: routines", "scope: workspace", "id", "choice",
         "[id: ...]", "reply_to", "choices", "message_ids", "collection: connections", "context", "[name](path)", "![name](path)", "use_when",
         "read_only: true", "blocking: false", "claim_item", "project: \"all\"", "project", "parent: {thread, as: \"helper\"}", "model",
-        "holder: member", "claim: {}", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend",
+        "holder: member", "claim: {}", "deliverables", "description", "collection: projects", "job_id", "target", "harness", "metadata", "setup_thread", "[[pill:card:crd_...]]", "crd_...", "mode", "vault_locked", "vault_unlock", "recommended", "approve", "spend", "ttl_secs",
     ];
 
     /// Every tool offered: what a thread of work with the full list is.

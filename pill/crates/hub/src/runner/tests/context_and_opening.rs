@@ -1916,7 +1916,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
     // Every snake_case name in backticks is a tool, or one of the
     // arguments the rules name (`job_id` being a field of a job's receipt,
     // not an argument a tool takes).
-    let arguments = ["use_when", "watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock"];
+    let arguments = ["use_when", "watch_paths", "source_threads", "from_thread", "first_message", "reads_only", "claim_item", "job_id", "metadata", "setup_thread", "vault_locked", "vault_unlock", "ttl_secs"];
     for rule in every {
         for (at, piece) in rule.split('`').enumerate() {
             let looks_like_a_tool = piece.contains('_') && piece.chars().all(|c| c.is_ascii_lowercase() || c == '_');
