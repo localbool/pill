@@ -2610,7 +2610,7 @@ mod tests {
             for host in &hosts {
                 assert_eq!(never_reaches(entry, &host.replace('*', "any")), None, "{}: {host}", entry.id);
             }
-            let Ok(run) = super::super::plan_run(entry, "default", &["x".to_owned()]) else { continue };
+            let run = super::super::plan_run(entry, "default", &["x".to_owned()]).unwrap_or_else(|why| panic!("{}: {why}", entry.id));
             assert_eq!(run.allowed_hosts, hosts, "{}", entry.id);
             for way in entry.manifest.auth.ways() {
                 ways += 1;

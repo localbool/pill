@@ -15052,7 +15052,7 @@ pub(crate) mod tests {
         hosted.permissions.network = v(&["api.example.com"]);
         assert!(!runs_offline(&hosted));
         let mut sited = pandoc.clone();
-        sited.auth.fields = catalog.get("gitlab").unwrap().manifest.auth.ways().iter().flat_map(|way| way.fields.iter()).filter(|field| matches!(field.field_type, FieldType::Url | FieldType::Host)).cloned().collect();
+        sited.auth.fields = catalog.get("gitlab").unwrap().manifest.auth.ways().iter().flat_map(|way| way.fields.iter()).filter(|field| names_a_host(field)).cloned().collect();
         assert!(!sited.auth.fields.is_empty() && !runs_offline(&sited), "a profile may name a host");
         let mut ranged = pandoc.clone();
         ranged.permissions.network_cidrs = v(&["149.154.160.0/20"]);
