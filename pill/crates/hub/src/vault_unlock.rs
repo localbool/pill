@@ -1985,6 +1985,16 @@ pub(crate) mod moving {
     }
 }
 
+/// The hub's own socket at `path`, connected to as `pill-hub` itself does: on
+/// Windows, the named pipe its file names. Flush what is written to it.
+#[cfg(test)]
+pub(crate) async fn connected_to(path: &std::path::Path) -> impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {
+    #[cfg(unix)]
+    return tokio::net::UnixStream::connect(path).await.unwrap();
+    #[cfg(windows)]
+    return tokio::fs::File::from_std(crate::win_os::connect_pipe_from_file_sync(path, std::time::Duration::from_secs(5)).unwrap());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1999,8 +2009,9 @@ mod tests {
         request["do"] = "secret".into();
         request["as"] = serde_json::json!({ "kind": "member", "member": member, "key": hub.keys.local_key() });
         Box::pin(async move {
-            let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
+            let mut line = tokio::io::BufReader::new(connected_to(&path).await);
             line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+            line.get_mut().flush().await.unwrap();
             let mut answer = String::new();
             line.read_line(&mut answer).await.unwrap();
             let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();

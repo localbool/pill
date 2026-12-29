@@ -4401,8 +4401,9 @@ fn dropped_on_the_socket(h: &Hub, name: &str) -> tokio::task::JoinHandle<Result<
     let request = json!({ "do": "secret", "name": name, "drop": true, "as": { "kind": "member", "member": member, "key": h.hub.keys.local_key() } });
     let path = h.hub.config.socket.clone();
     tokio::spawn(async move {
-        let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
+        let mut line = tokio::io::BufReader::new(crate::vault_unlock::connected_to(&path).await);
         line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        line.get_mut().flush().await.unwrap();
         let mut answer = String::new();
         line.read_line(&mut answer).await.unwrap();
         let answer: Value = serde_json::from_str(&answer).unwrap();
