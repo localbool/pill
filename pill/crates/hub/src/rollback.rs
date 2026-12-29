@@ -62,7 +62,7 @@ const REISSUED_MOST: usize = 10;
 const NAME_CHARS: usize = 80;
 
 /// How far past the record's revision it goes on where what the failed run
-/// gave out is not known, for good or still not a day on
+/// gave out is not known, as it never will be, or still is not a day later
 /// ([`Undone::revs_unread`]): past any revision it can have reached by
 /// what it wrote. It may have gone on so far itself, for a rollback before
 /// it: so it is so far for each rollback the watchdog still names
@@ -353,12 +353,17 @@ struct LostRevs {
 /// rollback that lost `revs` (`unread`: and more, not known), the record
 /// being at `now`: those after the first answered and before the second.
 /// Where none is known to be lost, those after `copied`, the last the record
-/// can share with the failed run. Past `now` too: where a build before this one wrote the record since, it
-/// gave the lost ones again, and whose a client has cannot be told. None
-/// where none was lost, or what is `noted` for the rollback says it all: a
-/// start cut short after that has written past it since. One noted from later
-/// than `copied` (by a build that measured it from where the record then was)
-/// does not.
+/// can share with the failed run. Past `now` too: where a build before this
+/// one wrote the record since, it gave the lost ones again, and whose a
+/// client has cannot be told. None where none was lost, or what is `noted`
+/// for the rollback says it all: a start cut short after that has written
+/// past it since.
+///
+/// One noted far enough on, but from later than the last they share, is only
+/// widened down to that, and the record goes no further: it went past all
+/// that was lost as that was noted. A build that measured it from where the
+/// record then was noted it so; and what they share is found earlier than it
+/// was once the events it was found by are compacted.
 ///
 /// `among`: how many rollbacks the watchdog names, this one included, and
 /// `began`: where the record was before any of them was gone past. Not known,
@@ -371,20 +376,21 @@ fn dead_revs(revs: Option<LostRevs>, unread: bool, copied: Revision, now: Revisi
         return None;
     }
     let on = |from: Revision, jumps: usize| Revision(from.0.saturating_add(UNREAD_REV_FLOOR_JUMP.saturating_mul(jumps as u64)));
-    let said = noted.is_some_and(|(restored, floor)| {
-        revs.map_or(restored <= copied, |lost| restored <= lost.common && floor > lost.highest)
+    let shared = revs.map_or(copied, |lost| lost.common).min(now);
+    let far_enough = noted.filter(|(restored, floor)| {
+        revs.is_none_or(|lost| *floor > lost.highest)
             // Not known: as far past the last known to be lost, and past
             // where it began, as it goes below.
-            && (!unread || (floor >= on(restored, among) && revs.is_none_or(|lost| floor >= on(lost.highest, 1))))
+            && (!unread || (*floor >= on(*restored, among) && revs.is_none_or(|lost| *floor >= on(lost.highest, 1))))
     });
-    if said {
-        return None;
+    if let Some((restored, floor)) = far_enough {
+        return (restored > shared).then_some((shared, floor));
     }
     let mut floor = Revision(revs.map_or(now, |lost| lost.highest.max(now)).0.saturating_add(1));
     if unread {
         floor = floor.max(on(began, among)).max(revs.map_or(Revision::ZERO, |lost| on(lost.highest, 1)));
     }
-    Some((revs.map_or(copied, |lost| lost.common).min(now), floor))
+    Some((shared, floor))
 }
 
 /// The sandbox jobs undone by `restore` that `Jobs::sweep` tells a thread
@@ -1698,7 +1704,7 @@ mod tests {
         w.record.record_rollback_rev_gap("r1".into(), late, floor, w.clock.now()).await.unwrap();
         w.reconcile().await;
         assert!(w.put_right("r1").await);
-        assert_eq!(gap_of(&w, "r1").await.map(|(from, _)| from), Some(restored));
+        assert_eq!((w.rev(), gap_of(&w, "r1").await), (floor.0, Some((restored, floor.0))), "no further on");
     }
 
     /// Where the copy's last revision is looked for by when it was made,
@@ -1884,6 +1890,48 @@ mod tests {
         assert_eq!((w.head().await, w.told(&a).await), (lost, Vec::new()));
     }
 
+    /// A kept record that stays unreadable for weeks: the events the copy's
+    /// last revision was found by are compacted meanwhile, so it is found
+    /// earlier. What is dead is widened down to it, and the record goes no
+    /// further on.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_copys_last_revision_lost_to_compaction_moves_the_record_no_further() {
+        let mut w = World::new("compacted-since").await;
+        w.thread("Kept").await;
+        let earlier = w.rev();
+        w.thread("Kept too").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        assert!(earlier < restored);
+        w.thread("Lost").await;
+        let aside = w.rolled_back("r1", &copy);
+        let kept = aside.join("record.db");
+        std::fs::remove_file(&kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept).unwrap();
+        w.clock.advance(pill_proto::wire::HUB_RESTORE_RECENT_MS);
+        w.reconcile().await;
+        let floor = restored + UNREAD_REV_FLOOR_JUMP;
+        assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]));
+        w.thread("Since").await;
+        let since = w.rev();
+        assert!(since > floor);
+
+        // Down to the event before, then to none from before the copy.
+        for (gone_after, from) in [(earlier, earlier), (0, 0)] {
+            let live = Connection::open(w.dir.join("record.db")).unwrap();
+            assert!(live.execute("DELETE FROM events WHERE rev > ?1 AND rev <= ?2", [gone_after as i64, restored as i64]).unwrap() > 0);
+            assert_eq!(rev_copied(&live, copy.1), Some(Revision(from)), "the premise: it is found earlier");
+            drop(live);
+            for start in 0..2 {
+                w.restart();
+                w.reconcile().await;
+                assert!(!w.put_right("r1").await, "it may yet be read");
+                assert_eq!((w.rev(), w.gaps().await), (since, vec![(from, floor)]), "from {from}, start {start}");
+            }
+        }
+    }
+
     /// Nor do the dead revisions another kept record had noted wait for it
     /// any longer: the folder they are in may be deleted before it is read.
     #[cfg(unix)]
@@ -1984,9 +2032,8 @@ mod tests {
         assert_eq!(dead_revs(of(90, 150), true, now, None), gap(90, 150 + UNREAD_REV_FLOOR_JUMP));
         // What is noted says it all, or not.
         assert_eq!(dead_revs(of(100, 150), false, Revision(170), gap(100, 151)), None);
-        for short in [gap(100, 150), gap(101, 151)] {
-            assert_eq!(dead_revs(of(100, 150), false, Revision(170), short), gap(100, 171));
-        }
+        assert_eq!(dead_revs(of(100, 150), false, Revision(170), gap(100, 150)), gap(100, 171));
+        assert_eq!(dead_revs(of(100, 150), false, Revision(170), gap(101, 151)), gap(100, 151), "far enough, from too late");
         assert_eq!(dead_revs(None, true, now, gap(100, 100 + UNREAD_REV_FLOOR_JUMP)), None);
         assert_eq!(dead_revs(None, true, now, gap(90, 151)), gap(100, 100 + UNREAD_REV_FLOOR_JUMP));
         // As far past the last known to be lost, however many those are.
@@ -1998,10 +2045,12 @@ mod tests {
         // those after the copy's last are dead, as far as is not known.
         assert_eq!(super::dead_revs(None, true, Revision(60), now, None, now, 1), gap(60, 100 + UNREAD_REV_FLOOR_JUMP));
         assert_eq!(super::dead_revs(of(90, 150), false, Revision(60), now, None, now, 1), gap(90, 151), "what is known to be shared is");
-        // Noted from later than the copy's last, however far: those between
-        // are dead too.
+        // Noted from later than the copy's last: those between are dead too,
+        // and where it was noted far enough on, it goes no further.
         let far = 200 + UNREAD_REV_FLOOR_JUMP;
-        assert_eq!(super::dead_revs(None, true, Revision(60), now, gap(61, far), now, 1), gap(60, 100 + UNREAD_REV_FLOOR_JUMP));
+        assert_eq!(super::dead_revs(None, true, Revision(60), Revision(far + 9), gap(61, far), Revision(far + 9), 1), gap(60, far));
+        assert_eq!(super::dead_revs(of(60, 150), true, now, Revision(far + 9), gap(61, far), Revision(far + 9), 1), gap(60, far));
+        assert_eq!(super::dead_revs(None, true, Revision(60), now, gap(61, 60 + UNREAD_REV_FLOOR_JUMP), now, 1), gap(60, 100 + UNREAD_REV_FLOOR_JUMP), "not far enough");
         assert_eq!(super::dead_revs(None, true, Revision(60), now, gap(60, far), now, 1), None);
         // As far again for each rollback there is, from where the record
         // began and no further for those gone past already; and what a run
