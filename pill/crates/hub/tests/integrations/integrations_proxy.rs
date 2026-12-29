@@ -3825,6 +3825,11 @@ async fn a_built_in_with_a_broken_plugins_id_tells_a_thread_nothing_of_a_machine
             // the plugin is gone, and the thread asks once more.
             let why = refusal(w.client.cmd("ask.answer", json!({ "ask": id, "part": part, "value": { "kind": "yes" } })).unwrap_err());
             assert!(why.contains(BROKEN), "{why}");
+            // Spent, and the thread is told nothing of why.
+            let given = w.client.ask_row(&id)["parts"][0]["answer"].clone();
+            assert!(given["used"].is_number(), "the yes was not spent: {given}");
+            let row = w.client.get("row", json!({ "kind": "thread", "id": w.thread }))["row"].to_string();
+            assert!(!given.to_string().contains(BROKEN) && !row.contains(BROKEN), "the thread was told why: {given} {row}");
             w.client.done("integration.plugin_remove", json!({ "plugin": on_studio }));
         } else {
             w.client.done("ask.answer", json!({ "ask": id, "part": part, "value": { "kind": "yes" } }));
@@ -3833,6 +3838,145 @@ async fn a_built_in_with_a_broken_plugins_id_tells_a_thread_nothing_of_a_machine
     }
     assert_ne!(asked[0].0, asked[1].0, "asked twice");
     assert_eq!((&asked[0].1, &asked[0].2), (&asked[1].1, &asked[1].2), "told apart from one with no plugin kept");
+}
+
+/// The owner's yes to such a built-in is refused, and why is told the owner
+/// alone: never the thread that asked, the notices every open thread lists,
+/// nor the owner's assistant, though it gave the yes. The yes is spent, so
+/// a later start connects nothing once the plugin is gone; one the hub was
+/// stopped in the middle of says no more as it is finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_yes_to_a_built_in_with_a_broken_plugins_id_is_spent_and_told_the_owner_alone() {
+    use pill_hub::{Config, Hub, ManualClock};
+    use pill_proto::{Actor, Ask, Command, Envelope, MemberId, Thread};
+    const T0: i64 = 1_900_000_000_000;
+    const ID: &str = "docker";
+    /// What only the refusal's own words say.
+    const LEAKS: [&str; 2] = ["passes its checks", "remove it, then add it again"];
+    /// An ask as it is kept, and all its thread was told: its queued
+    /// messages, and the ask's answers and updates.
+    async fn kept(hub: &Hub, thread: &str, ask: &str) -> (Ask, String) {
+        let (thread, ask) = (thread.to_owned(), ask.to_owned());
+        hub.record
+            .read(move |store| {
+                let queued = store.find::<Thread>(&thread)?.expect("the thread").queued;
+                let ask = store.find::<Ask>(&ask)?.expect("the ask");
+                let told = json!([queued, ask.parts.iter().map(|part| &part.answer).collect::<Vec<_>>(), ask.updates]).to_string();
+                Ok((ask, told))
+            })
+            .await
+            .unwrap()
+    }
+    fn connected(client: &mut Client) -> bool {
+        client.get("rows", json!({ "kind": "integration_connection" })).as_array().unwrap().iter().any(|row| row["row"]["integration_id"] == ID)
+    }
+    /// The Inbox's notices, as a thread lists them.
+    fn notices(thread: &mut Client) -> String {
+        let listed = thread.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "notices" } }));
+        assert_eq!(listed["ok"], true, "{listed}");
+        listed.to_string()
+    }
+
+    let scratch = Scratch::new("integrations-own-plugins-refused-yes");
+    let data = scratch.dir.join("hub");
+    let folder = data.join("integrations");
+    std::fs::create_dir_all(&folder).unwrap();
+    let broken = json!({ "id": ID, "node": "not a machine", "file": PLUGIN_FILE, "state": "test", "from": "file", "manifest_sha256": "sha256:00", "manifest_json": own_plugin(ID).to_string(), "added_at": 1 });
+    std::fs::write(folder.join(pill_hub::custom_plugins::FILE), json!({ "version": 1, "plugins": [broken] }).to_string()).unwrap();
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock).await.unwrap();
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.harness("a-harness");
+    member.done("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true }));
+    let workspace = member.get("row", json!({ "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }));
+    let assistant = workspace["row"]["assistant_thread"].as_str().unwrap_or_else(|| panic!("no assistant thread: {workspace}")).to_owned();
+    let mut mine = connect_thread(&hub, &thread_id(&assistant), T0);
+    let listed = member.get("read", json!({ "name": "integration.catalog", "args": {} }))["plugins"].clone();
+    assert!(listed.as_array().is_some_and(|rows| rows.len() == 1 && rows[0]["state"] == "error"), "it is broken: {listed}");
+
+    // Each ask is a thread's of its own, so what one was told is its ask's.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Yes {
+        Owners,
+        Assistants,
+        /// The owner's, the hub stopped before it was finished.
+        Interrupted,
+    }
+    let mut asks = Vec::new();
+    for yes in [Yes::Owners, Yes::Assistants, Yes::Interrupted] {
+        let thread = member.created("thread.create", json!({ "title": format!("Set up {yes:?}"), "harness": "a-harness" }));
+        let mut worker = connect_thread(&hub, &thread_id(&thread), T0);
+        let sent = worker.done("integration.connect", json!({ "integration_id": ID }));
+        let raised = &sent["output"]["ask"];
+        let ask = raised["id"].as_str().unwrap_or_else(|| panic!("{yes:?}: asked of the owner: {sent}")).to_owned();
+        for leak in LEAKS {
+            assert!(!sent.to_string().contains(leak), "{yes:?}: {sent}");
+        }
+        let answer = json!({ "ask": ask, "part": raised["parts"][0]["id"], "value": { "kind": "yes" } });
+        let told = match yes {
+            Yes::Owners => {
+                let why = refusal(member.cmd("ask.answer", answer).expect_err("connected beside the broken plugin"));
+                assert!(why.contains("no longer passes its checks") && why.contains("remove it, then add it again"), "the owner is told why: {why}");
+                "could not be done: it was refused"
+            }
+            Yes::Assistants => {
+                let why = mine.cmd("ask.answer", answer).expect_err("connected beside the broken plugin").to_string();
+                assert!(why.contains("could not be done: it was refused; the member can try it again from Settings to see why"), "{why}");
+                for leak in LEAKS {
+                    assert!(!why.contains(leak), "the assistant was told {leak:?}: {why}");
+                }
+                assert!(notices(&mut worker).contains("could not be done: it was refused. Try it again from Settings to see why."), "the owner has a notice of it");
+                "could not be done: it was refused"
+            }
+            Yes::Interrupted => {
+                // The yes as the record holds it when the hub stops before
+                // finishing it: said, not used.
+                let command: Command = serde_json::from_value(json!({ "name": "ask.answer", "args": answer })).unwrap();
+                let by = Actor::Member { member: MemberId::parse(&owner).unwrap() };
+                hub.record.apply(Envelope::new(format!("left:{ask}"), by, command)).await.expect("the yes");
+                assert!(kept(&hub, &thread, &ask).await.0.parts[0].answer.as_ref().is_some_and(|given| given.used.is_none()), "the premise: left unfinished");
+                hub.way.finish_interrupted().await;
+                assert!(notices(&mut worker).contains("could not be done after the hub restarted: it was refused. Try it again from Settings to see why."), "the owner has a notice of it");
+                "was refused after a restart: it was refused"
+            }
+        };
+        let (row, to_thread) = kept(&hub, &thread, &ask).await;
+        assert!(row.parts[0].answer.as_ref().is_some_and(|given| given.used.is_some()), "{yes:?}: the yes was not spent: {to_thread}");
+        assert!(to_thread.contains(told), "{yes:?}: the thread was not told: {to_thread}");
+        for leak in LEAKS {
+            assert!(!to_thread.contains(leak), "{yes:?}: the thread was told {leak:?}: {to_thread}");
+        }
+        assert!(!connected(&mut member), "{yes:?}");
+        asks.push((yes, thread, ask, to_thread, worker));
+    }
+
+    // Started again, with the plugin still kept and then removed: nothing is
+    // left to finish, nobody is told more, and nothing is connected.
+    let listed = notices(&mut mine);
+    for removed in [false, true] {
+        if removed {
+            member.done("integration.plugin_remove", json!({ "plugin": ID }));
+        }
+        assert!(hub.way.left_unfinished().await.is_empty(), "removed: {removed}");
+        hub.way.finish_interrupted().await;
+        assert!(!connected(&mut member), "removed: {removed}: connected on a yes refused before");
+        for (yes, thread, ask, before, worker) in &mut asks {
+            assert_eq!(&kept(&hub, thread, ask).await.1, before, "{yes:?}, removed: {removed}: told more");
+            let listed = notices(worker);
+            for leak in LEAKS {
+                assert!(!listed.contains(leak), "{yes:?}, removed: {removed}: a notice says {leak:?}: {listed}");
+            }
+        }
+    }
+    assert_eq!(listed.matches("it was refused").count(), 2, "one for the assistant's yes, one for the interrupted: {listed}");
+
+    // The premise of the last: with the plugin gone, a yes does connect it.
+    member.done("integration.connect", json!({ "integration_id": ID }));
+    assert!(connected(&mut member));
+    drop((asks, mine, member));
+    hub.stop().await;
 }
 
 /// A plugin still in test is the owner's alone: a setup tool or ask of a
