@@ -2,6 +2,10 @@
    tablet's share it, so its rules load with the sheet itself, wherever it is drawn. On the desktop and the tablet the
    sheet is the kit's wide window (720px); its words read on the sheet's own measure. Tokens only. */
 
+/* The one link a notice is for (`noticePrimaryLink`), in the foot: a button's words, so no underline. */
+.u-sheet.mbi-sheet a.u-btn.pri {
+  text-decoration: none;
+}
 /* Its words start where the page reads from (the board's own is the left): right to left, who sent it stands by its mark. */
 .u-sheet.mbi-sheet {
   text-align: start;

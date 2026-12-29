@@ -178,6 +178,7 @@ test("a denied spend's open page says what Link did as the hub hears it, and the
     await app.until(`!!${foot}?.querySelector('a.btn.pri')`, 15_000);
     assert.deepEqual(await app.run(`[...${foot}.querySelectorAll('a, button')].slice(0, 2).map((b) => [b.tagName, b.textContent.trim(), b.classList.contains('pri')])`), [["A", "Open in Link", true], ["BUTTON", "Dismiss", false]]);
     assert.deepEqual(await app.run(`(() => { const a = ${foot}.querySelector('a.btn.pri'); return [a.href, a.target, a.rel, document.querySelectorAll('.akn-focus .rbk-link').length]; })()`), [`https://app.link.com/spend-requests/${request}`, "_blank", "noopener noreferrer", 0]);
+    assert.equal(await app.run(`getComputedStyle(${foot}.querySelector('a.btn.pri')).textDecorationLine`), "none", "a button's words, never underlined as a link's");
     // An agent's notice with one link: a card with its address, and Dismiss the filled button.
     cmd(hub, "notice.post", { text: "The proofs are up\n\nLook when you can.", project, links: [{ url: "https://example.com/proofs", title: "Open in Link" }] }, thread);
     const theirs = rows(hub, "notice").find((n) => n.text.startsWith("The proofs are up")).id;

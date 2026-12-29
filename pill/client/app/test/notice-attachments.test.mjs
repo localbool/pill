@@ -190,6 +190,11 @@ describe("every surface reads every file and the links (source)", () => {
     assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && \(replies\(\) \|\| !\(comment\.open\(\) && from\.opens\(\)\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
   });
 
+  test("the one link in a notice's foot is a button, never underlined, on its page and in its sheet", () => {
+    assert.match(read("asks/ask-view.css"), /\.akn-actions>a\.btn\{[^}]*text-decoration:none[^}]*\}/);
+    assert.match(read("asks/notice-sheet.css"), /\.u-sheet\.mbi-sheet a\.u-btn\.pri \{\s*text-decoration: none;\s*\}/);
+  });
+
   test("the desktop's, the tablet's and the phone's rows say files and links in one line; links alone open the sheet", () => {
     for (const [src, cls] of [
       [needs, "akno-att"],
