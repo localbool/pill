@@ -267,6 +267,9 @@ struct Undone {
     revs: Option<LostRevs>,
     /// A kept record's revisions are not known, and never will be.
     revs_unread: bool,
+    /// A kept record's revisions are not known yet: they may be at the next
+    /// start.
+    revs_waiting: bool,
     /// The last revision the record has from when the copy put back was
     /// made: no kept record shares a later one. None where that is not known,
     /// nor asked: where [`Undone::revs`] says what they share.
@@ -289,6 +292,15 @@ impl Undone {
             self.unread.push(unread);
         }
         lasting
+    }
+
+    /// As [`Undone::unread`], of what says which revisions were lost.
+    fn revs_unread(&mut self, unread: Unread) {
+        if self.unread(unread) {
+            self.revs_unread = true;
+        } else {
+            self.revs_waiting = true;
+        }
     }
 }
 
@@ -412,32 +424,46 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
     let folders = match failed_folders_for(data, rollback_id) {
         Ok((folders, gone)) => {
             for unread in gone {
-                undone.revs_unread |= undone.unread(unread);
+                undone.revs_unread(unread);
             }
             folders
         }
         Err(err) => {
-            undone.revs_unread = undone.unread(err);
+            undone.revs_unread(err);
             Vec::new()
         }
     };
     let all_there = undone.unread.is_empty();
     let name = live.file_name().unwrap_or_else(|| "record.db".as_ref());
     let swept = writes_at.map(|now| swept_jobs(data, restore, last, now));
-    let mut found = false;
-    for path in folders.iter().map(|dir| dir.join(name)).filter(|path| path.is_file()) {
-        found = true;
+    let log = format!("{}-wal", name.to_string_lossy());
+    let (mut found, mut apart) = (false, false);
+    for dir in &folders {
+        let path = dir.join(name);
+        match std::fs::metadata(&path) {
+            Ok(is) if is.is_file() => found = true,
+            // There, for all that is known: never taken for one not kept.
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                found = true;
+                undone.revs_unread(Unread::io(&path, &err));
+                continue;
+            }
+            _ => {
+                apart |= dir.join(&log).is_file();
+                continue;
+            }
+        }
         let kept = match open_failed_sqlite(&path) {
             Ok(kept) => kept,
             Err(err) => {
-                undone.revs_unread |= undone.unread(Unread::sql(&path, &err));
+                undone.revs_unread(Unread::sql(&path, &err));
                 continue;
             }
         };
         let record = match &record {
             Ok(record) => Some(record),
             Err(err) => {
-                undone.revs_unread |= undone.unread(Unread::sql(live, err));
+                undone.revs_unread(Unread::sql(live, err));
                 None
             }
         };
@@ -448,7 +474,7 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
                 *all = LostRevs { common: all.common.min(lost.common), highest: all.highest.max(lost.highest) };
             }
             Ok(None) => {}
-            Err(broke) => undone.revs_unread |= undone.unread(broke.unread(&path, live)),
+            Err(broke) => undone.revs_unread(broke.unread(&path, live)),
         }
         if let Err(broke) = inspect_one(&kept, record, swept.as_ref(), &mut undone) {
             undone.unread(broke.unread(&path, live));
@@ -456,8 +482,7 @@ fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, last:
     }
     // A rollback cut short between the two left them apart, and the log is
     // read only beside its database.
-    let log = format!("{}-wal", name.to_string_lossy());
-    if folders.iter().any(|dir| dir.join(&log).is_file() && !dir.join(name).is_file()) {
+    if apart {
         undone.unread(Unread::lasting(format!("the log of {} was kept apart from it, so a board seq given in that log alone may be given again", name.to_string_lossy())));
         undone.revs_unread = true;
     }
@@ -918,7 +943,6 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
             return None;
         }
     };
-    let of_gap = id.clone();
     let mut again = false;
     for unread in &undone.unread {
         again |= unread.passing;
@@ -936,6 +960,17 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
             eprintln!("pill-hub: the boards could not be moved past what rollback {id} undid: {err}");
         }
     }
+    again |= !past_revs(record, &id, among, &mut undone).await;
+    // Told once, so told whole: not before all of it is read, nor while a
+    // lost seq may still be given again.
+    (!again).then_some((restore, tells, undone))
+}
+
+/// Moves the record past the revisions the rollback `id` lost, and notes
+/// them as dead; then those the failed run alone had noted ([`carry_over`]),
+/// left for the next start while nothing can be said of its own. False where
+/// any is left so, or could not be noted.
+async fn past_revs(record: &Record, id: &str, among: &Among<'_>, undone: &mut Undone) -> bool {
     // What could be read is noted though the rest may yet be, as with the
     // boards: the hub writes from here on.
     let now = record.revision();
@@ -943,9 +978,10 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
     // where nothing else moved it. Another restore may have: then none is
     // known to be shared, and every client takes everything afresh.
     let copied = undone.copied.unwrap_or(if among.restores == 1 { now } else { Revision::ZERO });
-    let gap = match record.read(move |store| store.rollback_rev_gap(&of_gap)).await {
+    let of = id.to_owned();
+    let gap = match record.read(move |store| store.rollback_rev_gap(&of)).await {
         Ok(noted) => match dead_revs(undone.revs, undone.revs_unread, copied, now, noted, among.began, among.restores) {
-            Some((restored, floor)) => match record.record_rollback_rev_gap(id.clone(), restored, floor, record.now()).await {
+            Some((restored, floor)) => match record.record_rollback_rev_gap(id.to_owned(), restored, floor, record.now()).await {
                 Ok(at) => {
                     eprintln!("pill-hub: rollback {id}: the revisions between {} and {} are not given again, and the record goes on from {}", restored.0, floor.0, at.0);
                     true
@@ -955,17 +991,16 @@ async fn go_past<'a>(record: &Record, restore: &'a HubRestored, among: &Among<'_
                     false
                 }
             },
-            None => true,
+            // None known to be lost is not yet none lost, where some could
+            // not be read.
+            None => noted.is_some() || !undone.revs_waiting,
         },
         Err(err) => {
             eprintln!("pill-hub: the revisions noted of rollback {id} could not be read, so they are looked at again at the next start: {err}");
             false
         }
     };
-    again |= !(gap && carry_over(record, &id, std::mem::take(&mut undone.forgotten)).await);
-    // Told once, so told whole: not before all of it is read, nor while a
-    // lost seq may still be given again.
-    (!again).then_some((restore, tells, undone))
+    gap && carry_over(record, id, std::mem::take(&mut undone.forgotten)).await
 }
 
 /// Notes in the record the dead revisions of rollbacks before `id` that only
@@ -1358,6 +1393,57 @@ mod tests {
         assert_eq!((w.rev(), w.gaps().await), (lost + 1, both));
     }
 
+    /// A read that fails in passing once the failed run's notes are read:
+    /// none of them is noted again before this rollback's own lost revisions
+    /// are, or the next start would take the floor it noted for one both
+    /// records had, and begin its own from there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_revisions_are_not_noted_again_before_this_rollbacks_own_are() {
+        let mut w = World::new("forgotten-passing").await;
+        let first = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        w.rolled_back("r1", &first);
+        for n in 0..3 {
+            w.thread(&format!("Since {n}")).await;
+        }
+        let second = w.copied();
+        let at_copy = w.rev();
+        w.restart();
+        w.reconcile().await;
+        let noted = (restored, at_copy + 1);
+        assert_eq!(w.gaps().await, [noted]);
+        w.thread("In the second failed run").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r2", &second);
+
+        // Its events alone are held by another: the notes before them are read.
+        let (kept, live) = (aside.join("record.db"), w.dir.join("record.db"));
+        let shared = || {
+            let conn = Connection::open(format!("file:{}?cache=shared", kept.display())).unwrap();
+            conn.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+            conn
+        };
+        let (held, reads) = (shared(), shared());
+        held.execute_batch("BEGIN; UPDATE events SET at = at;").unwrap();
+        let mut undone = Undone::default();
+        let Err(broke) = inspect_revs(&reads, &open_failed_sqlite(&live).unwrap(), &mut undone.forgotten) else { panic!("the premise: its events cannot be read") };
+        undone.revs_unread(broke.unread(&kept, &live));
+        assert!(undone.revs_waiting && !undone.revs_unread, "the premise: it may pass: {:?}", undone.unread);
+        assert_eq!(undone.forgotten.len(), 1, "the premise: the note was read");
+        let restores = crate::transcripts::read_restores(&w.dir);
+        let among = Among { last: restores.last().unwrap(), began: w.record.revision(), restores: restores.len() };
+        assert!(!past_revs(&w.record, "r2", &among, &mut undone).await, "it is looked at again");
+        assert_eq!((w.rev(), w.gaps().await), (at_copy, Vec::new()));
+        held.execute_batch("ROLLBACK").unwrap();
+        drop((held, reads));
+
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r2").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![noted, (at_copy, lost + 1)]));
+    }
+
     /// One the failed run noted is noted again though that run gave out no
     /// revision the record has not.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1693,6 +1779,32 @@ mod tests {
         let empty = w.dir.join("backups/empty");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [empty, aside] }).to_string()).unwrap();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+    }
+
+    /// A kept record that cannot be looked at for now is not one that was
+    /// never kept: it is read at the next start.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_record_that_cannot_be_looked_at_is_not_missing() {
+        let mut w = World::new("unseen").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r1", &copy);
+        let (kept, away) = (aside.join("record.db"), aside.join("away.db"));
+        std::fs::rename(&kept, &away).unwrap();
+        std::os::unix::fs::symlink(&kept, &kept).unwrap();
+        w.reconcile().await;
+        assert!(!w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()));
+
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::rename(&away, &kept).unwrap();
+        w.restart();
         w.reconcile().await;
         assert!(w.put_right("r1").await);
         assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));

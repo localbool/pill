@@ -2586,8 +2586,10 @@ pub struct BoardFrame {
 
 /// More changed than a frame carries: the client reads `from`..`to`.
 /// `from` is always one past the newest seq this board's frames reached,
-/// `to` the board's head: `from > to` says only older messages changed
-/// (edits, replies), and the client reads its newest page again.
+/// `to` the board's head: `from > to` says there is no range to page, and
+/// the client reads its newest page again in place of all it holds. Either
+/// only older messages changed (edits, replies), or what it holds is of a
+/// record since rolled back, and may be gone: it is to read the board afresh.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BoardGap {
     pub project: ProjectId,
