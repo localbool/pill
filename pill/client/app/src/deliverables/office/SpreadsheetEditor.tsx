@@ -251,7 +251,7 @@ type Clip = { text: string; sheet: string; from: Sel; rows: number[]; inputs: Pr
  * columns of the selection (`s0..s1`, empty when `s0 > s1`), the cell that takes Tab (`f`), the one typed in (`e`),
  * the one with a list (`l`), the fill handle's (`k`), the refused one (`b`), and the fill's preview (`p0..p1`); -1
  * where none is in this row. For the selection's ring: whether the row is its first (`t`), how many rows drawn are left to
- * its last (`d`, 0 for more than a merge spans) and the sides it stands inside of (`i`, `ringAt`). A cell reads only its
+ * its last (`d`, 0 for more than a merge spans) and how far in its sides stand (`i`, `ringAt`). A cell reads only its
  * row's marks, so a pick, a keystroke's commit or a save's busy spell wakes the rows it changes and not every cell of the
  * grid.
  */
@@ -2361,25 +2361,49 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The most rows a merge drawn spans: how far up from the selection's foot a cell can reach it. */
   const tallest = createMemo(() => Math.max(1, ...[...mergeGrid().spans.values()].map((x) => x.rows)));
   /**
-   * The ring round the selection: its first and last rows drawn (a filter may hide the ends of the range), and `inside`,
-   * the sides it stands in from, a bit each (top 1, right 2, bottom 4, left 8). It lies on the gridline round the range; on
-   * a side where the file has a border of its own, or that is the heads', it stands inside that line, all along it, so the
-   * border stays in sight and the ring is one line, never stepped from cell to cell.
+   * The ring round the selection: its first and last rows drawn (a filter may hide the ends of the range), and `inside`, how
+   * many px each side stands in from its line, two bits a side (`t r b l`, the first lowest). It lies on the gridline round
+   * the range; on a side where the file has a border of its own, or that is the heads', it stands inside that line, all along
+   * it, so the border stays in sight and the ring is one line, never stepped from cell to cell. So it does beside a cell of
+   * the frozen panes that draws that line over it: one with a border there (a medium one lies 1px further in too), or one
+   * in both panes, which draws its gridlines over the cells past it (`freezeCss`). `at`: the same of the active cell's own
+   * lines, inside the range.
    */
   const ringAt = createMemo(
     () => {
       const s = range();
       if (!s) return null;
-      const at = drawnRows().filter((r) => r >= s.r0 && r <= s.r1);
+      const rows = drawnRows();
+      const at = rows.filter((r) => r >= s.r0 && r <= s.r1);
       const [r0, r1] = [at[0], at.at(-1)];
       if (r0 === undefined || r1 === undefined) return null;
-      const lined = (r: number, c: number, side: "borderTop" | "borderRight" | "borderBottom" | "borderLeft") => {
-        const m = mergeGrid().covered.has(`${r}:${c}`) ? mergeAt(liveMerges(), r, c) : null;
-        return !!styles()[cellAt(m?.r0 ?? r, m?.c0 ?? c)?.[2] ?? -1]?.[side];
+      const [f, { spans, covered }] = [frozen(), mergeGrid()];
+      const whole = (r: number, c: number): Sel => ((k) => (spans.has(k) || covered.has(k) ? mergeAt(liveMerges(), r, c) : null))(`${r}:${c}`) ?? { r0: r, c0: c, r1: r, c1: c };
+      const lined = (n: Sel, k: number) => styles()[cellAt(n.r0, n.c0)?.[2] ?? -1]?.[(["borderTop", "borderRight", "borderBottom", "borderLeft"] as const)[k & 3]!];
+      /** How far in from its line a cell's side `k` is clear, beside `o`; `own`: whatever its own border is. */
+      const clear = (n: Sel, o: Sel, k: number, own = true) => {
+        const mine = own && lined(n, k) ? 1 : 0;
+        if (o.r1 >= f.rows && o.c1 >= f.cols) return mine;
+        const its = lined(o, k + 2);
+        if (/^2px/.test(String(its)) && ((k === 0 && o.r1 < f.rows && n.r1 >= f.rows) || (k === 3 && o.c1 < f.cols && n.c1 >= f.cols))) return 2;
+        const past = o.r1 < f.rows && o.c1 < f.cols && (n.r1 >= f.rows || n.c1 >= f.cols);
+        return its || past ? 1 : mine;
       };
-      const cols = Array.from({ length: Math.min(s.c1, extent().cols - 1) - s.c0 + 1 }, (_, i) => s.c0 + i);
-      const inside = (r0 === drawnRows()[0] || cols.some((c) => lined(r0, c, "borderTop")) ? 1 : 0) | (at.some((r) => lined(r, s.c1, "borderRight")) ? 2 : 0) | (cols.some((c) => lined(r1, c, "borderBottom")) ? 4 : 0) | (s.c0 === 0 || at.some((r) => lined(r, s.c0, "borderLeft")) ? 8 : 0);
-      return { r0, r1, inside };
+      /** The sides of a range from `top` to `foot`, packed. */
+      const sides = (q: Sel, top: number, foot: number, own = true) => {
+        const down = rows.filter((r) => r >= top && r <= foot);
+        const across = Array.from({ length: Math.min(q.c1, extent().cols - 1) - q.c0 + 1 }, (_, i) => q.c0 + i);
+        const [up, next] = [rows[rows.indexOf(top) - 1], rows[rows.indexOf(foot) + 1]];
+        const most = (of: number[]) => of.reduce((a, b) => Math.max(a, b), 0);
+        const row = (r: number, o: number | undefined, k: number) => (o === undefined ? (k === 0 ? 1 : most(across.map((c) => (own && lined(whole(r, c), k) ? 1 : 0)))) : most(across.map((c) => clear(whole(r, c), whole(o, c), k, own))));
+        const col = (c: number, o: number, k: number) => (o < 0 ? 1 : most(down.map((r) => clear(whole(r, c), whole(r, o), k, own))));
+        return row(top, up, 0) | (col(q.c1, q.c1 + 1, 1) << 2) | (row(foot, next, 2) << 4) | (col(q.c0, q.c0 - 1, 3) << 6);
+      };
+      // The active cell's lines beside a border of its own stand in from it as the stylesheet says (`--cb-`).
+      const a = focusCell();
+      const n = whole(a.r0, a.c0);
+      const held = (f.rows > 0 || f.cols > 0) && at.includes(n.r0);
+      return { r0, r1, inside: sides(s, r0, r1), at: held ? sides(n, n.r0, rows.filter((r) => r >= n.r0 && r <= n.r1).at(-1) ?? n.r0, false) : 0 };
     },
     { equals: sameData },
   );
@@ -5482,7 +5506,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         p1: inT ? t!.c1 : 0,
                         t: inS && g?.r0 === r ? 1 : 0,
                         d: inS && g ? toFoot(r, g.r1) : 0,
-                        i: inS && g ? g.inside : 0,
+                        i: inS && g ? g.inside | (f.r0 === r ? g.at << 8 : 0) : 0,
                       };
                     },
                     { equals: sameMarks },
@@ -5523,14 +5547,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                           const badHere = () => marks().b === c;
                           const span = () => mergeGrid().spans.get(`${r}:${c}`);
                           // The sides of the selection's ring this cell carries (`t r b l`; `it` and so on: inside its
-                          // line), `at` for the active cell, `one` where it is all of the selection; none for the rest.
+                          // line, `mt` a px further), `at` for the active cell, `one` where it is all of the selection; none
+                          // for the rest.
                           const ring = () => {
                             const m = marks();
                             if (!inSel()) return undefined;
                             const on = [m.t === 1, c + (span()?.cols ?? 1) > m.s1, m.d > 0 && (span()?.rows ?? 1) >= m.d, c === m.s0];
                             const one = on.every(Boolean);
                             if (m.f !== c && !on.some(Boolean)) return undefined;
-                            return [...on.flatMap((x, k) => (x ? ["trbl"[k], ...(m.i & (1 << k) ? [`i${"trbl"[k]}`] : [])] : [])), ...(m.f === c ? ["at"] : []), ...(one ? ["one"] : [])].join(" ");
+                            const inset = (n: number, k: number) => (n ? [`i${"trbl"[k]}`, ...(n > 1 ? [`m${"trbl"[k]}`] : [])] : []);
+                            return [...on.flatMap((x, k) => (x ? ["trbl"[k], ...inset((m.i >> (2 * k)) & 3, k)] : m.f === c ? inset((m.i >> (8 + 2 * k)) & 3, k) : [])), ...(m.f === c ? ["at"] : []), ...(one ? ["one"] : [])].join(" ");
                           };
                           return (
                             <Show when={!mergeGrid().covered.has(`${r}:${c}`)}>

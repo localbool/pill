@@ -100,7 +100,11 @@ test("2: a sheet's lines are its cells' own, its heads over all a scrolled cell 
   const ring = ruleOf(parity, ".dlv-sel") ?? "";
   assert.match(ring, /z-index:2;box-sizing:border-box;border:0 solid var\(--sheet-accent\);box-shadow:inset 0 var\(--_t,0px\) var\(--sheet-rim\),/);
   assert.match(ring, /pointer-events:none$/);
-  for (const [k, side] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) assert.equal(ruleOf(parity, `.dlv-sel[data-ring~=${k}]`), `--_${k}:1px;border-${side}-width:2px`);
+  for (const [k, side] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) {
+    assert.equal(ruleOf(parity, `.dlv-sel[data-ring~=${k}]`), `--_${k}:1px;--_o${k}:1px;border-${side}-width:2px`);
+    // The active cell of a range: that side by its `::after` alone, so a zoom's rounding never sets two of them apart.
+    assert.equal(ruleOf(parity, `.dlv-sel[data-ring~=at][data-ring~=${k}]:not([data-ring~=one])`), `--_${k}:0px;--_e${k}:0px;border-${side}-width:0`);
+  }
   for (const own of [".dlv-grid td:is(.is-editing,.is-invalid)>.dlv-sel", ".dlv-grid td.is-noted>.dlv-sel[data-ring~=one]"]) assert.equal(ruleOf(parity, own), "display:none", own);
   assert.equal(ruleOf(css, ".dlv-grid td[aria-selected=true]"), "background:#DCE7F7", "tinted, no line of its own");
   // A mouse's alone: 16px in a bordered cell, and no white rim in a picked one, bordered or not (the base rule above keeps
