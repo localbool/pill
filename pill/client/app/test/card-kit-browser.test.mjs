@@ -33,7 +33,7 @@ async function put(cards) {
   await app.run(`__pill.inApp.cards(${J({ cards, features: V2 })})`);
   await app.run(`__pill.inApp.standIn(${J({ feed })})`);
   await app.run(`__pill.go(${J({ project: null, screen: { kind: "in-app" } })})`);
-  await app.until(`${cards.map((c) => `!!document.querySelector('.iac [data-card="${c.card.id}"] iframe')`).join(" && ")}`, 20_000);
+  await app.until(["true", ...cards.map((c) => `!!document.querySelector('.iac [data-card="${c.card.id}"] iframe')`)].join(" && "), 20_000);
 }
 /** One card whose page runs `probe` once it has drawn and sends what it returns as its action. */
 async function asked(n, own, probe, mode) {
@@ -95,15 +95,30 @@ test("as tall as its page, to 560px; past that there is Expand, which shows the 
 });
 
 test("its controls work by hand and by the keyboard, and show the keyboard's place with no ring", { skip, timeout: 120_000 }, async () => {
-  const PRESS = `(function(){var t=document.getElementById('t'),r=document.getElementById('r'),b=document.getElementById('b'),f=document.getElementById('f'),said=[];t.addEventListener('change',function(){said.push(t.value)});
-    var k=function(key){document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:key,bubbles:true,cancelable:true}))};
-    t.querySelectorAll('button')[1].focus();k('ArrowRight');k('ArrowRight');k('ArrowLeft');t.querySelectorAll('button')[0].click();t.value=9;
-    f.value=5;f.setAttribute('currency','AED');
-    var c=document.getElementById('c');c.series=[{name:'Two',values:[5]}];c.series=null;c.series=[{name:'A',values:[1,2]}];
-    b.focus();var o=getComputedStyle(b).outlineStyle;t.remove();document.body.append(t);
-    return {bad:__bad,said:said,at:t.value,tabs:t.querySelectorAll('button').length,outline:o,charts:c.querySelectorAll('svg').length}})()`;
-  const got = await asked(81, EACH, PRESS, "ink");
-  assert.deepEqual(got, { bad: [], said: [2, 0, 2, 0], at: 2, tabs: 3, outline: "none", charts: 1 });
+  // Changed by the page itself: nothing is said of it, nothing thrown, and a chart is drawn over, never beside itself.
+  const OWN = `(function(){var t=document.getElementById('t'),f=document.getElementById('f'),c=document.getElementById('c'),said=0;t.addEventListener('change',function(){said++});t.value=9;f.value=5;f.setAttribute('currency','AED');c.series=[{name:'Two',values:[5]}];c.series=null;c.series=[{name:'A',values:[1,2]}];t.remove();document.body.append(t);return {bad:__bad,said:said,at:t.value,tabs:t.querySelectorAll('button').length,charts:c.querySelectorAll('svg').length}})()`;
+  assert.deepEqual(await asked(81, EACH, OWN, "ink"), { bad: [], said: 0, at: 2, tabs: 3, charts: 1 });
+
+  // By a real mouse and real keys: each change says where the keyboard is and what is drawn round it.
+  const HEAR = `<body style="padding:0"><pill-tabs id="t" options="One,Two,Three" value="1"></pill-tabs><script>document.getElementById('t').addEventListener('change',function(){var e=document.activeElement,s=getComputedStyle(e);pillCard.action({at:this.value,on:e.textContent,ring:s.outlineStyle,seen:e.matches(':focus-visible'),bad:__bad})})</script></body>`;
+  await asked(83, HEAR, "{ready:1}");
+  const said = async (n) => {
+    for (let i = 0; i < 40; i++) {
+      const all = (await app.run(`__pill.inApp.cardActions()`)).filter((a) => a.card === id(83)).map((a) => a.payload);
+      if (all.length > n) return all[n];
+      await wait(100);
+    }
+    throw new Error(`no change ${n} was said`);
+  };
+  const r = await app.run(`(() => { const b = ${FRAME(83)}.getBoundingClientRect(); return { x: b.x + b.width / 6, y: b.y + 17 }; })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) await app.send("Input.dispatchMouseEvent", { type, ...r, button: "left", clickCount: 1 });
+  assert.deepEqual(await said(1), { at: 0, on: "One", ring: "none", seen: false, bad: [] });
+  for (const [k, code, want] of [["ArrowRight", 39, [1, "Two"]], ["ArrowLeft", 37, [0, "One"]], ["ArrowLeft", 37, [2, "Three"]]]) {
+    const n = (await app.run(`__pill.inApp.cardActions()`)).filter((a) => a.card === id(83)).length;
+    for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: code });
+    const got = await said(n);
+    assert.deepEqual([got.at, got.ring, got.bad], [want[0], "none", []], k);
+  }
 });
 
 test("in an app that reads right to left the page does too, and its plot and figures still run to the right", { skip, timeout: 120_000 }, async () => {

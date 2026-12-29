@@ -195,6 +195,8 @@ class PillTabs extends HTMLElement {
     this.keys = names.map((name, i) => {
       const b = make("button", "", name);
       b.type = "button";
+      // Its own words' way: "5 years" is that on a page that reads right to left too.
+      b.dir = "auto";
       b.setAttribute("role", "radio");
       b.onclick = () => this.pick(i, true);
       b.onkeydown = (e) => {

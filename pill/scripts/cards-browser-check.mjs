@@ -9,7 +9,9 @@
 // fails: no console error, no failed request (`requestfailed`), no CSP
 // violation. Then that a card's scripts cannot `fetch` another card's URL,
 // and that another site's page without the card page's key posts no action
-// to a public card.
+// to a public card. And a page made with Pill's card kit (`kit: 1`): its parts
+// drawn, in the kit's colours Dark and Light, and working, on a phone's width.
+// With CARDS_SHOTS=<folder>, pictures of that page go there.
 // Prints a PASS/FAIL matrix; exits 1 on any failure.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -204,6 +206,34 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
     await scenario(browser, browserName, config, "public interactive", async (page, _context, check) => {
       await open(page, check, url(cards.public_interactive), origin, cards.public_interactive);
       await probe(page, check, cards.public_interactive, `public-${tag}`, false);
+    });
+
+    await scenario(browser, browserName, config, "public page with the card kit", async (page, _context, check) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      for (const [scheme, ink, ground, blue] of [["dark", "rgb(244, 244, 241)", "rgb(29, 30, 27)", "rgb(51, 136, 251)"], ["light", "rgb(18, 19, 17)", "rgb(231, 231, 226)", "rgb(31, 85, 222)"]]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        const got = await page.evaluate(() => {
+          const of = (sel, prop) => getComputedStyle(document.querySelector(sel))[prop];
+          return { ink: of("body", "color"), ground: of("html", "backgroundColor"), edges: [...document.querySelectorAll("pill-chart .edge")].map((e) => getComputedStyle(e).stroke), drawn: [...document.querySelectorAll("pill-chart path")].every((e) => (e.getAttribute("d") ?? "").length > 20), figure: document.querySelector("pill-figure").getAttribute("aria-label"), rolls: !!document.querySelector("number-flow").shadowRoot, tabs: document.querySelectorAll("pill-tabs [role=radio]").length, wide: document.documentElement.scrollWidth, at: innerWidth };
+        });
+        check(got.ink === ink && got.ground === ground, `${scheme}: the kit's text and ground (${got.ink}, ${got.ground})`);
+        check(got.edges.length === 2 && got.edges[1] === blue && got.drawn, `${scheme}: the chart is drawn in its hues (${got.edges})`);
+        check(got.rolls && got.tabs === 3 && got.figure === "AED 491,638", `${scheme}: a figure and tabs (${got.figure}, ${got.tabs})`);
+        check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
+        if (process.env.CARDS_SHOTS && config === "cards-origin") {
+          await sleep(600);
+          await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-${scheme}.png` });
+        }
+      }
+      await page.locator("pill-tabs button").first().click();
+      check((await page.waitForFunction(() => document.querySelector("pill-figure").getAttribute("aria-label") === "AED 209,310", null, { timeout: 5_000 }).then(() => "", () => page.locator("pill-figure").getAttribute("aria-label"))) === "", "a tab pressed draws it again");
+      await page.keyboard.press("ArrowRight");
+      check((await page.locator("pill-tabs").getAttribute("value")) === "1", "and an arrow moves along them");
+      const choice = `kit-${tag}`;
+      await page.evaluate((c) => { window.__choice = c; }, choice);
+      await page.locator("#go").click();
+      check(await waitForAction(cards.public_kit, choice), "its action reached the hub");
     });
 
     // The unlock cookie is Secure. Over plain http Chromium keeps it (for a

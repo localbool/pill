@@ -34,13 +34,13 @@ for (const d of [{ name: "desktop", width: 1440, height: 900 }, { name: "tablet"
       await app.send("Page.navigate", { url: `http://localhost:${app.port}/?mode=${mode}` });
       await app.until(`typeof __pill !== 'undefined' && !!__pill.inApp && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
       if (d.finger) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
-      const cards = kitCards(EAR);
+      const cards = kitCards();
       const messages = cards.flatMap((c, i) => [
         { message_id: `q${i}`, side: "out", text: ["Split tonight's bill for us", "What if I save every month?", "And a loan for the flat"][i], at: Date.now() - (9 - i * 2) * 60_000 },
         { message_id: `c${i}`, side: "in", text: "", at: Date.now() - (8 - i * 2) * 60_000, card: { id: c.card.id, title: c.card.title, view: c.card } },
       ]);
-      const draw = async () => {
-        await app.run(`__pill.inApp.cards(${J({ cards, features: V2 })})`);
+      const draw = async (shown = cards) => {
+        await app.run(`__pill.inApp.cards(${J({ cards: shown, features: V2 })})`);
         await app.run(`__pill.inApp.standIn(${J({ feed: { rev: 9, thread: "thr_stand_in", typing: false, messages, reactions: {} } })})`);
         await app.run(`__pill.go(${J({ project: null, screen: { kind: "in-app" } })})`);
         await app.until(`document.querySelectorAll('.iac .iac-frame iframe').length === 3`, 20_000);
@@ -54,13 +54,6 @@ for (const d of [{ name: "desktop", width: 1440, height: 900 }, { name: "tablet"
         console.log(`${tag}-${NAMES[n]}: ${b.h}px${b.more ? ", Expand" : ""}`);
         if ((b.h === 560) !== b.more || (n === 73) !== b.more) notes.push(`${tag}-${NAMES[n]}: ${J(b)}`);
       }
-      await wait(600);
-      const said = await app.run(`__pill.inApp.cardActions()`);
-      for (const n of [71, 73]) {
-        const one = said.find((a) => a.card === id(n));
-        if (!one) notes.push(`${tag}-${NAMES[n]}: its page said nothing`);
-        else for (const bad of one.payload.bad) notes.push(`${tag}-${NAMES[n]}: ${bad}`);
-      }
       await app.run(`(document.querySelector('.iac [data-card="${id(73)}"] .iac-frame-more').click(), true)`);
       await app.until(`!!document.querySelector('.iac-card-sheet .iac-frame iframe')`, 5_000);
       await wait(1500);
@@ -72,6 +65,17 @@ for (const d of [{ name: "desktop", width: 1440, height: 900 }, { name: "tablet"
         await draw();
         for (let i = 0; i < 3; i++) (await to(72), await wait(600));
         await take(`${tag}-savings-rtl`);
+      }
+      // The same pages once more, each with an ear of its own: what it says raises a toast, so it is in no picture.
+      await app.send("Page.navigate", { url: `http://localhost:${app.port}/?mode=${mode}&heard` });
+      await app.until(`typeof __pill !== 'undefined' && !!__pill.inApp && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
+      await draw(kitCards(EAR));
+      for (const n of [71, 73]) (await to(n), await wait(1500));
+      const said = await app.run(`__pill.inApp.cardActions()`);
+      for (const n of [71, 73]) {
+        const one = said.find((a) => a.card === id(n));
+        if (!one) notes.push(`${tag}-${NAMES[n]}: its page said nothing`);
+        else for (const bad of one.payload.bad) notes.push(`${tag}-${NAMES[n]}: ${bad}`);
       }
     }
   } catch (e) {

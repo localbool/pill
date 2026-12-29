@@ -81,6 +81,7 @@ th { font-size: 12px; font-weight: 500; color: var(--soft); text-align: start; }
 :is(th, td):last-child { padding-inline-end: 0; }
 :root[dir="rtl"] :is(th, td):not(:last-child) { padding: 6px 0 6px 12px; }
 :is(th, td).num { text-align: end; }
+th.num { font-weight: 500; }
 
 @media (hover: hover) {
   button:hover { background: color-mix(in srgb, var(--text) 8%, var(--raised)); }
