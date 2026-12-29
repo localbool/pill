@@ -1496,6 +1496,52 @@ async fn codex_in_the_vm_reaches_its_gateway_with_its_key_through_its_own_settin
     assert_eq!(code, Some(0));
 }
 
+/// The next run in a VM, started while the one before it is still ending, waits
+/// for it and runs: one that takes a moment to end, and one that does not end
+/// at all when told to. One stopped while it waits ends at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_started_as_the_one_before_it_ends_runs_once_that_is_gone() {
+    use std::io::{BufRead, BufReader};
+    let w = world(MockDriver::new(), true).await;
+    w.vm.run().unwrap();
+    let key = "thr_01JD000000000000000000001R";
+    let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
+    let egress = PathBuf::from(&w.vm.env_for(key).unwrap()["PILL_VM_EGRESS"]);
+    let started = |script: &str| {
+        let mut child = with_route(&mut harness_cmd(&w.vm, key, &id, &[], &["sh", "-c", script])).spawn().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        (child, out)
+    };
+    // SAFETY: a plain kill(2) of a child this test started.
+    let term = |child: &std::process::Child| assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    tokio::task::block_in_place(|| {
+        for (script, code) in [("trap 'sleep 1; exit 9' TERM; echo ready; while :; do sleep 0.1; done", 9), ("trap '' TERM; echo ready; while :; do sleep 0.1; done", 128 + 15)] {
+            let (mut before, _out) = started(script);
+            term(&before);
+            let next = with_route(&mut harness_cmd(&w.vm, key, &id, &[], &["sh", "-c", "echo next"])).output().unwrap();
+            assert_eq!((next.status.code(), String::from_utf8_lossy(&next.stdout).as_ref()), (Some(0), "next\n"), "{}", String::from_utf8_lossy(&next.stderr));
+            assert_eq!(before.wait().unwrap().code(), Some(code), "{script}");
+            assert!(!egress.exists() && !egress.with_file_name("proxy.holder").exists(), "nothing of either is left");
+        }
+        // Cancelled while it waits for one that goes on.
+        let (mut before, _out) = started("echo ready; while :; do sleep 0.1; done");
+        let mut waits = with_route(&mut harness_cmd(&w.vm, key, &id, &[], &["sh", "-c", "echo never"])).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(waits.try_wait().unwrap().is_none(), "it waits");
+        let stopped = std::time::Instant::now();
+        term(&waits);
+        let said = waits.wait_with_output().unwrap();
+        assert!(stopped.elapsed() < std::time::Duration::from_secs(2), "{:?}", stopped.elapsed());
+        assert_eq!((said.status.code(), said.stdout.as_slice(), said.stderr.as_slice()), (Some(128 + 15), b"".as_slice(), b"".as_slice()));
+        assert!(before.try_wait().unwrap().is_none() && egress.exists(), "the running one goes on");
+        term(&before);
+        before.wait().unwrap();
+    });
+}
+
 /// A run the VM's proxy cannot carry the credential of does not run: not in the
 /// VM, where every call would fail, nor on the machine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1534,12 +1580,11 @@ async fn a_run_whose_credential_the_proxy_cannot_carry_does_not_run_at_all() {
     let off = "thr_01JD000000000000000000001F";
     w.vm.assign(&Isolation { network: Some(pill_proto::vm::VmNetwork::OFF), ..isolation(off) }, &w.folder(off)).unwrap();
     assert_eq!(w.vm.env_for(off).unwrap()["PILL_VM_EGRESS"], "");
-    // Another run holds it: this one does not take it.
-    let (_listener, _hold) = {
-        let _rt = tokio::runtime::Handle::current().enter();
-        pill_node::vm::egress::bind(Path::new(&env["PILL_VM_EGRESS"])).unwrap()
-    };
-    refused(with_route(&mut harness_cmd(&w.vm, key, &id, &extra, &["sh", "-c", "echo in the VM"])), "another harness runs in this VM");
+    // Another run holds it, and goes on: this one waits a while, does not take
+    // it, and says which has it.
+    let holder = pill_node::vm::egress::LockHolder::this_process("agy_acp_server");
+    let (_listener, _hold) = pill_node::vm::egress::bind_waiting(Path::new(&env["PILL_VM_EGRESS"]), &holder, std::time::Duration::ZERO, || false).await.unwrap();
+    refused(with_route(&mut harness_cmd(&w.vm, key, &id, &extra, &["sh", "-c", "echo in the VM"])), &format!("another harness runs in this VM (agy_acp_server, pid {}, started ", std::process::id()));
     assert!(Path::new(&env["PILL_VM_EGRESS"]).exists(), "the running one's socket was taken");
     // Nothing of any of them reached the VM.
     assert!(w.driver.did().is_empty(), "{:?}", w.driver.did());

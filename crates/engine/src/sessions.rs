@@ -9756,7 +9756,9 @@ struct RunResumeState {
     carryover: Carryover,
     /// The user's Stop count when this run started (see `Inner::user_stops`).
     stops_seen: u64,
-    /// Set once the harness stream is open (see [`RunHandle::started`]).
+    /// Set once the harness stream is open (see [`RunHandle::started`]), and
+    /// taken back as its runtime retires for the run to go again
+    /// ([`retire_before_retry`]).
     started: Arc<std::sync::atomic::AtomicBool>,
     /// The chat's stored session was retired, and why: it went silent
     /// turn after turn ([`Inner::silence_retired`]), its provider kept
@@ -10393,7 +10395,8 @@ async fn drive_run(
             resume_state
                 .started
                 .store(true, std::sync::atomic::Ordering::Release);
-            stream
+            // Asked again once it ended (`retire_before_retry`): never a panic.
+            stream.fuse()
         }
         // A start failure that is plausibly transient (see
         // `transient_start_failure`) is retried with backoff before it
@@ -10451,46 +10454,16 @@ async fn drive_run(
             if !ours {
                 return;
             }
-            // A shutdown during the wait cut this turn off before it began.
-            let cut = stopped && inner.mark_shutdown_cut(&chat_id, &run_id);
+            if stopped {
+                end_stopped_retry(&inner, &chat_id, &run_id, harness_id);
+                return;
+            }
             // The run was listed and steerable while it tried to start: a
             // routed send may have put a message in its ledger. Claim those
             // (closing the steer gate, so no send counts as taken, or
             // publishes `Working`, past here) before the handle goes, as on
             // every other exit; they follow the retry, or the Stop's rule.
             let orphans = inner.claim_orphaned_steers(&chat_id, &run_id);
-            if stopped {
-                // While the chat is still this run's: the next one's events
-                // come after its end.
-                inner.publish(
-                    &chat_id,
-                    &AgentEvent::Done {
-                        status: DoneStatus::Interrupted,
-                        result: None,
-                        error: cut.then(|| SHUTDOWN_NOTE.into()),
-                        session_id: None,
-                    },
-                );
-                inner.finish_run(
-                    &chat_id,
-                    &run_id,
-                    SessionStatus::Idle,
-                    None,
-                    Some(DoneStatus::Interrupted),
-                );
-                // As at the end of a stopped turn: the Stop cancelled what
-                // it found waiting; one accepted after it began still runs.
-                let orphans = inner.surviving_orphans(
-                    &chat_id,
-                    harness_id,
-                    orphans,
-                    true,
-                    SessionStatus::Idle,
-                    false,
-                );
-                spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
-                return;
-            }
             inner.remove_run(&chat_id, &run_id);
             let Some(retry) = retry_request.take() else {
                 // No retry to follow: they go back as turns of their own.
@@ -12312,6 +12285,9 @@ async fn drive_run(
                     "Antigravity MCP server failed to start; running the turn without it"
                 ),
             }
+            if !retire_before_retry(&inner, &chat_id, &run_id, harness_id, &resume_state.started, &cancel_rx, stream).await {
+                return;
+            }
             // Nothing of this run was shown: the notices it opened with
             // open the next run's reply instead, never an entry of their own
             // (M3). The harness's own (images withheld or damaged) its next
@@ -12437,20 +12413,12 @@ async fn drive_run(
                     "Antigravity MCP server failed to start on a warm turn; running the message again on a fresh process without it"
                 ),
             }
-            // The parked process's live session got the steered message,
-            // and agy kept it before its servers failed (#37502).
-            inner.note_mcp_retry_prompt_sent(&chat_id, &opener.message_id);
-            // The message that opened the turn, out of the ledger with the
-            // rest: it goes again first, the others behind it.
-            let mut orphans = inner.claim_orphaned_steers(&chat_id, &run_id);
-            let opener = orphans
-                .iter()
-                .position(|steer| steer.message_id == opener.message_id)
-                .map(|at| orphans.remove(at))
-                .unwrap_or(opener);
+            // A Stop from here on abandons it, as one while it starts does.
+            let stops_seen = inner.stop_count(&chat_id);
             // The degraded runtime ends here, as at any run's end below
             // (#29511 M2): out of the idle count, no wake pending, its
-            // subagents frozen, its background work and waits gone.
+            // subagents frozen, its background work and waits gone. Before it
+            // is waited for: a Stop meanwhile ends the run there.
             inner.idle_unpark(&chat_id, &run_id);
             turn.clear_wake_pending();
             for (parent_id, sink) in subagents.drain() {
@@ -12470,6 +12438,21 @@ async fn drive_run(
                 }
             }
             inner.clear_runtime_work(&chat_id, &run_id);
+            // The process is up still, parked between turns: ended first.
+            if !retire_before_retry(&inner, &chat_id, &run_id, harness_id, &resume_state.started, &cancel_rx, stream).await {
+                return;
+            }
+            // The parked process's live session got the steered message,
+            // and agy kept it before its servers failed (#37502).
+            inner.note_mcp_retry_prompt_sent(&chat_id, &opener.message_id);
+            // The message that opened the turn, out of the ledger with the
+            // rest: it goes again first, the others behind it.
+            let mut orphans = inner.claim_orphaned_steers(&chat_id, &run_id);
+            let opener = orphans
+                .iter()
+                .position(|steer| steer.message_id == opener.message_id)
+                .map(|at| orphans.remove(at))
+                .unwrap_or(opener);
             inner.remove_run(&chat_id, &run_id);
             // One the engine sent itself goes back to the engine should its
             // run fail before answering; the hub's own, to the hub.
@@ -12481,7 +12464,6 @@ async fn drive_run(
             };
             let chat = chat_id.clone();
             let message_id = opener.message_id.clone();
-            let stops_seen = inner.stop_count(&chat_id);
             tokio::spawn(async move {
                 match engine
                     .dispatch_with(&chat, harness_id, retry, Some(message_id.clone()), false, 0, Some(stops_seen))
@@ -12621,6 +12603,9 @@ async fn drive_run(
             )
             && let Some(retry) = retry_request.take()
         {
+            if !retire_before_retry(&inner, &chat_id, &run_id, harness_id, &resume_state.started, &cancel_rx, stream).await {
+                return;
+            }
             // A fresh run has no session the resume-only fallbacks below
             // could retire, reject or replace.
             let fresh = !resume_state.resume_injected;
@@ -13581,6 +13566,90 @@ async fn drive_run(
         orphans,
     );
     spawn_orphan_redispatch(&inner, &chat_id, harness_id, orphans);
+}
+
+/// How long the runtime of a run about to go again has to be gone first
+/// ([`retire_before_retry`]): above the drivers' own escalation (interrupt
+/// grace 1.5 s, then SIGTERM, then kill grace 2 s, then SIGKILL).
+const RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Ends the runtime behind `stream`, whose turn failed and is to run again on
+/// a fresh one, and waits (at most [`RETIRE_GRACE`]) for its stream to end:
+/// the next would find what only one runtime can have at a time (an Isolated
+/// VM's egress proxy, a session's files) still held by this one. What it says
+/// meanwhile is let go: its turn's end was read already.
+///
+/// The run is listed all the while, as one that has not started (`started`):
+/// a message sent to it waits on its ledger, which the retry claims after
+/// this, and a Stop takes the run down. True where the run still goes again.
+/// False where it ended here instead (stopped or shut down meanwhile), or a
+/// newer run has the chat.
+async fn retire_before_retry<S>(
+    inner: &Arc<Inner>,
+    chat_id: &str,
+    run_id: &str,
+    harness_id: HarnessId,
+    started: &std::sync::atomic::AtomicBool,
+    cancel_rx: &watch::Receiver<bool>,
+    mut stream: S,
+) -> bool
+where
+    S: futures::Stream<Item = Result<AgentEvent, zeron_harness::HarnessError>> + Unpin,
+{
+    started.store(false, std::sync::atomic::Ordering::Release);
+    let runtime = lock(&inner.runs)
+        .get(chat_id)
+        .filter(|h| h.run_id == run_id)
+        .map(|h| (h.interrupt_token.clone(), h.pending_inputs.clone()));
+    if let Some((token, pending)) = runtime {
+        // As `terminate`: a harness can wait on a question as it goes.
+        let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
+        for tx in parked {
+            let _ = tx.send(Vec::new());
+        }
+        token.cancel();
+    }
+    let gone = tokio::time::timeout(RETIRE_GRACE, async { while stream.next().await.is_some() {} }).await;
+    if gone.is_err() {
+        tracing::warn!(chat = %chat_id, harness = ?harness_id, "a failed run's runtime did not end in time: its turn runs again all the same");
+    }
+    drop(stream);
+    if !lock(&inner.runs).get(chat_id).is_some_and(|h| h.run_id == run_id) {
+        return false;
+    }
+    if *cancel_rx.borrow() {
+        inner.settle_mcp_skips(chat_id);
+        end_stopped_retry(inner, chat_id, run_id, harness_id);
+        return false;
+    }
+    true
+}
+
+/// The end of a run stopped, or cut off by the engine's shutdown, while it
+/// waited to go again: its turn ends interrupted, and what was sent behind it
+/// goes by a Stop's rule.
+fn end_stopped_retry(inner: &Arc<Inner>, chat_id: &str, run_id: &str, harness_id: HarnessId) {
+    // A shutdown during the wait cut this turn off before it began.
+    let cut = inner.mark_shutdown_cut(chat_id, run_id);
+    // Claimed (closing the steer gate) before the handle goes, as on every
+    // other exit.
+    let orphans = inner.claim_orphaned_steers(chat_id, run_id);
+    // While the chat is still this run's: the next one's events come after
+    // its end.
+    inner.publish(
+        chat_id,
+        &AgentEvent::Done {
+            status: DoneStatus::Interrupted,
+            result: None,
+            error: cut.then(|| SHUTDOWN_NOTE.into()),
+            session_id: None,
+        },
+    );
+    inner.finish_run(chat_id, run_id, SessionStatus::Idle, None, Some(DoneStatus::Interrupted));
+    // As at the end of a stopped turn: the Stop cancelled what it found
+    // waiting; one accepted after it began still runs.
+    let orphans = inner.surviving_orphans(chat_id, harness_id, orphans, true, SessionStatus::Idle, false);
+    spawn_orphan_redispatch(inner, chat_id, harness_id, orphans);
 }
 
 /// The end of a run held to the session `asked` that its harness is not in
@@ -20032,12 +20101,10 @@ mod tests {
     const MCP_DOWN: &str = "The MCP server 'docs' failed to initialize: exec: \"docs-mcp\": executable file not found in $PATH. Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
 
     /// A chat on an Antigravity [`HeldHarness`] whose first run was given the
-    /// optional MCP server `docs` and has said `error`, before anything of
-    /// the transcript: held, not journaled (`drive_run`'s `held_errors`).
-    async fn held_error_rig(
+    /// optional MCP server `docs`, and has said nothing yet.
+    async fn docs_rig(
         chat: &str,
         stop_race: Option<StopRace>,
-        error: &str,
     ) -> (crate::EngineCore, HeldRuns, String, tempfile::TempDir) {
         struct Docs;
         #[async_trait::async_trait]
@@ -20065,7 +20132,7 @@ mod tests {
             id: HarnessId::Antigravity,
             runs: runs.clone(),
             stops_in_place: false,
-            stop_race: stop_race.clone(),
+            stop_race,
         }));
         registry.set_run_environment(Arc::new(Docs));
         let dir = tempfile::tempdir().unwrap();
@@ -20074,6 +20141,154 @@ mod tests {
                 .unwrap();
         let run_id = core.sessions.dispatch(chat, HarnessId::Antigravity, request(), None).await.unwrap();
         eventually("the run starts", || lock(&runs).len() == 1).await;
+        (core, runs, run_id, dir)
+    }
+
+    /// How a run fails that goes again by itself on a fresh runtime
+    /// ([`retire_before_retry`]).
+    #[derive(Clone, Copy, Debug)]
+    enum GoesAgain {
+        /// It died before its session started.
+        Startup,
+        /// Its first turn failed on an optional MCP server.
+        Mcp,
+        /// So did a later one, its process up still.
+        WarmMcp,
+    }
+
+    /// [`docs_rig`], its run just failed so and its runtime told to end, which
+    /// it has not yet.
+    async fn retiring_rig(chat: &str, how: GoesAgain) -> (crate::EngineCore, HeldRuns, String, tempfile::TempDir) {
+        let (core, runs, run_id, dir) = docs_rig(chat, None).await;
+        let (feed, interrupt) = {
+            let runs = lock(&runs);
+            (runs[0].0.clone(), runs[0].1.interrupt.clone())
+        };
+        // Said on its own first, as the harness does ahead of the turn's end.
+        let said_down = || {
+            feed.send(AgentEvent::Error { message: MCP_DOWN.into() }).unwrap();
+            feed.send(AgentEvent::Done { status: DoneStatus::Errored, result: None, error: Some(MCP_DOWN.into()), session_id: None }).unwrap();
+        };
+        match how {
+            GoesAgain::Startup => feed.send(errored_teardown()).unwrap(),
+            GoesAgain::Mcp => {
+                feed.send(started()).unwrap();
+                said_down();
+            }
+            GoesAgain::WarmMcp => {
+                feed.send(started()).unwrap();
+                feed.send(text("on it")).unwrap();
+                feed.send(done(DoneStatus::Completed)).unwrap();
+                eventually("the first turn parks", || !core.sessions.turn_in_flight(chat)).await;
+                assert!(core.sessions.is_live(chat, &run_id), "parked, not gone");
+                // Work of its own, which goes with it.
+                core.sessions.inner.set_running_subagents(chat, 1);
+                let sent = core.sessions.steer(chat, "the next one", Some("m-next".into())).await.unwrap();
+                assert_eq!(sent, SteerOutcome::Accepted);
+                said_down();
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(5), interrupt.cancelled())
+            .await
+            .unwrap_or_else(|_| panic!("{how:?}: the failed runtime is not told to end"));
+        (core, runs, run_id, dir)
+    }
+
+    /// The runtime of the first of `runs` is gone.
+    fn first_runtime_ends(runs: &HeldRuns) {
+        lock(runs)[0].0 = mpsc::unbounded_channel().0;
+    }
+
+    /// A turn that runs again by itself starts its fresh runtime only once the
+    /// failed one is gone: in an Isolated VM only one can be there.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_run_goes_again_only_once_its_runtime_is_gone() {
+        for how in [GoesAgain::Startup, GoesAgain::Mcp, GoesAgain::WarmMcp] {
+            let chat = format!("chat-goes-again-{how:?}");
+            let (core, runs, run_id, _dir) = retiring_rig(&chat, how).await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert_eq!(lock(&runs).len(), 1, "{how:?}: started beside the one before it");
+            assert!(core.sessions.is_live(&chat, &run_id) && core.sessions.turn_in_flight(&chat), "{how:?}: the turn is still its own");
+            first_runtime_ends(&runs);
+            eventually("the turn runs again", || lock(&runs).len() == 2).await;
+            assert!(!lock(&runs)[1].1.interrupt.is_cancelled());
+            assert_eq!(errors_and_ends(&core, &chat).1.iter().filter(|(status, _)| *status != DoneStatus::Completed).count(), 0, "{how:?}: nothing of the failed try is shown");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// One whose runtime never goes is not waited for without end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runtime_that_does_not_end_keeps_its_turn_no_longer_than_its_grace() {
+        let chat = "chat-goes-again-stuck";
+        let (core, runs, _run_id, _dir) = retiring_rig(chat, GoesAgain::Mcp).await;
+        let since = std::time::Instant::now();
+        while lock(&runs).len() < 2 {
+            assert!(since.elapsed() < RETIRE_GRACE + std::time::Duration::from_secs(10), "it never ran again");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(since.elapsed() > RETIRE_GRACE / 2, "{:?}", since.elapsed());
+        core.sessions.shutdown().await;
+    }
+
+    /// A message sent while the failed runtime goes, whether that still takes
+    /// any or not, neither ends the turn that is to run again nor is lost: it
+    /// follows it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_as_a_failed_runtime_goes_follows_the_turn_that_runs_again() {
+        for how in [GoesAgain::Startup, GoesAgain::Mcp, GoesAgain::WarmMcp] {
+            for takes_none in [true, false] {
+                let case = format!("{how:?}-{takes_none}");
+                let chat = format!("chat-goes-again-sent-{case}");
+                let (core, runs, run_id, _dir) = retiring_rig(&chat, how).await;
+                if takes_none {
+                    lock(&runs)[0].1.steering = mpsc::channel(1).1;
+                }
+                let sent = core.sessions.dispatch(&chat, HarnessId::Antigravity, request(), Some("m-meanwhile".into())).await.unwrap();
+                assert_eq!(sent, run_id, "{case}: taken by the run that goes again");
+                first_runtime_ends(&runs);
+                eventually("the turn runs again", || lock(&runs).len() == 2).await;
+                eventually("the message follows it", || ledger_ids(&core, &chat) == ["m-meanwhile"]).await;
+                assert!(!lock(&runs)[1].1.interrupt.is_cancelled(), "{case}: the turn that ran again was ended");
+                core.sessions.shutdown().await;
+            }
+        }
+    }
+
+    /// Stopped while its failed runtime goes, a turn does not run again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_stopped_as_its_failed_runtime_goes_does_not_run_again() {
+        for how in [GoesAgain::Startup, GoesAgain::Mcp, GoesAgain::WarmMcp] {
+            let chat = format!("chat-goes-again-stopped-{how:?}");
+            let (core, runs, run_id, _dir) = retiring_rig(&chat, how).await;
+            let ends = tokio::spawn({
+                let runs = runs.clone();
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    first_runtime_ends(&runs);
+                }
+            });
+            assert!(core.sessions.interrupt(&chat).await.unwrap(), "{how:?}");
+            ends.await.unwrap();
+            eventually("the run leaves", || !core.sessions.is_live(&chat, &run_id)).await;
+            eventually("the chat ends idle", || status(&core, &chat) == Some(SessionStatus::Idle)).await;
+            assert_eq!(last_outcome(&core, &chat), Some(DoneStatus::Interrupted), "{how:?}");
+            let subagents = lock(&core.sessions.inner.statuses).get(&chat).map(|row| row.running_subagents);
+            assert_eq!(subagents, Some(0), "{how:?}: its subagents went with it");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(lock(&runs).len(), 1, "{how:?}: it ran again");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// [`docs_rig`], whose run has said `error` before anything of the
+    /// transcript: held, not journaled (`drive_run`'s `held_errors`).
+    async fn held_error_rig(
+        chat: &str,
+        stop_race: Option<StopRace>,
+        error: &str,
+    ) -> (crate::EngineCore, HeldRuns, String, tempfile::TempDir) {
+        let (core, runs, run_id, dir) = docs_rig(chat, stop_race.clone()).await;
         let feed = lock(&runs)[0].0.clone();
         feed.send(AgentEvent::Error { message: error.into() }).unwrap();
         match stop_race {

@@ -10853,6 +10853,11 @@ async fn run_session(session: Session) {
                 }
                 _ = interrupt.cancelled() => {
                     drop(startup_permit.take());
+                    // Gone before its end is said, as at every end of the
+                    // run: the host may start the next agent as it hears it,
+                    // where only one can run at a time (an Isolated VM).
+                    client.close_stdin_for_teardown();
+                    child.shutdown(kill_grace).await;
                     let _ = event_tx
                         .send(Ok(AgentEvent::Done {
                             status: DoneStatus::Interrupted,
@@ -10861,8 +10866,6 @@ async fn run_session(session: Session) {
                             session_id: None,
                         }))
                         .await;
-                    client.close_stdin_for_teardown();
-                    child.shutdown(kill_grace).await;
                     return;
                 }
             }
@@ -11071,6 +11074,10 @@ async fn run_session(session: Session) {
             if let Some(asked) = refused.and_then(|refused| refused.event()) {
                 let _ = event_tx.send(Ok(asked)).await;
             }
+            // Gone before its end is said: the engine starts the turn once
+            // more as it hears it.
+            client.close_stdin_for_teardown();
+            child.shutdown(kill_grace).await;
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Errored,
@@ -11081,8 +11088,6 @@ async fn run_session(session: Session) {
                     session_id: request.resume.clone(),
                 }))
                 .await;
-            client.close_stdin_for_teardown();
-            child.shutdown(kill_grace).await;
             return;
         }
     };
@@ -11428,6 +11433,9 @@ async fn run_session(session: Session) {
             if let Some(tail) = stderr_tail.snapshot() {
                 tracing::warn!(target: "zeron_harness::acp", stderr = %tail, "agent exited before the first prompt");
             }
+            // What it left running goes before its end is said.
+            client.close_stdin_for_teardown();
+            child.shutdown(kill_grace).await;
             let _ = send(
                 &event_tx,
                 AgentEvent::Done {
@@ -11438,8 +11446,6 @@ async fn run_session(session: Session) {
                 },
             )
             .await;
-            client.close_stdin_for_teardown();
-            child.shutdown(kill_grace).await;
             return;
         }
     }
@@ -15440,17 +15446,17 @@ async fn run_session(session: Session) {
     }
 
     // Terminal bookkeeping: never end the stream without a Done unless the
-    // consumer already hung up.
+    // consumer already hung up. Its words are settled while the process is
+    // there to say why it went, and it is sent once the process is gone.
+    let mut last = None;
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
-            let _ = event_tx
-                .send(Ok(AgentEvent::Done {
-                    status: DoneStatus::Interrupted,
-                    result: None,
-                    error: None,
-                    session_id: Some(session_id.clone()),
-                }))
-                .await;
+            last = Some(AgentEvent::Done {
+                status: DoneStatus::Interrupted,
+                result: None,
+                error: None,
+                session_id: Some(session_id.clone()),
+            });
         } else if !interrupted && !done_current {
             // A child killed mid-turn must not read as a silent success.
             let crashed = crash_cause(agent_name, &mut child, child_exit, &stderr_tail).await;
@@ -15476,19 +15482,20 @@ async fn run_session(session: Session) {
             // Its process gone mid-prompt, what agy wrote of the prompt
             // before it went is still in the session it resumes.
             let _ = prompt_persisted_before_done!(final DoneStatus::Errored);
-            let _ = event_tx
-                .send(Ok(AgentEvent::Done {
-                    status: DoneStatus::Errored,
-                    result: None,
-                    error: Some(error),
-                    session_id: Some(session_id.clone()),
-                }))
-                .await;
+            last = Some(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(error),
+                session_id: Some(session_id.clone()),
+            });
         }
     }
 
     client.close_stdin_for_teardown();
     child.shutdown(kill_grace).await;
+    if let Some(done) = last {
+        let _ = event_tx.send(Ok(done)).await;
+    }
 }
 
 #[cfg(test)]

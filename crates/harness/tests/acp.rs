@@ -1032,6 +1032,86 @@ async fn a_hung_session_resume_errors_at_the_load_timeout_and_keeps_the_session(
     assert!(agent_gone(&pidfile).await, "the wedged agent was left running");
 }
 
+/// Whether the process whose pid is in `file` is gone, but for being reaped,
+/// within a moment far shorter than the grace it was given.
+#[cfg(unix)]
+async fn gone_by_now(file: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(file).expect("it wrote its pid");
+    for _ in 0..15 {
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap().stdout;
+        let state = String::from_utf8_lossy(&state).trim().to_owned();
+        if state.is_empty() || state.starts_with('Z') {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+/// A run's end is said once its agent is gone, with all it started: its host
+/// may start the next as it hears it, where only one can run at a time (an
+/// Isolated VM). However the run ends, and though the agent ignores SIGTERM.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_runs_end_is_said_only_once_its_agent_is_gone() {
+    #[derive(Debug, PartialEq)]
+    enum Ends {
+        SetupFails,
+        SetupStopped,
+        Crashes,
+    }
+    for ends in [Ends::SetupFails, Ends::SetupStopped, Ends::Crashes] {
+        let dir = tempfile::tempdir().unwrap();
+        let hang = if ends == Ends::Crashes { "" } else { "session/new" };
+        let (_, pidfile) = setup_hang_harness(hang, dir.path());
+        let left = dir.path().join("left.pid");
+        // As that harness's, but it ignores SIGTERM.
+        let started = std::fs::read_to_string(dir.path().join("hang-agent.sh")).unwrap();
+        let crash = if ends == Ends::Crashes { format!("export FAKE_ACP_CRASH_LEAVING='{}'\n", left.display()) } else { String::new() };
+        let deaf = dir.path().join("deaf-agent.sh");
+        std::fs::write(&deaf, started.replacen("#!/bin/sh\n", &format!("#!/bin/sh\ntrap '' TERM\n{crash}"), 1)).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&deaf, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let session_new = if ends == Ends::SetupFails { Duration::from_millis(300) } else { Duration::from_secs(60) };
+        let harness = AcpHarness::antigravity()
+            .with_executable(deaf)
+            .with_session_new_timeout(session_new)
+            .with_graces(Duration::from_millis(100), Duration::from_secs(1));
+        let mut req = request("hi");
+        req.model = Some("gemini-3.7-flash-high".into());
+        let (controls, _steer, token) = controls();
+        let mut stream = harness.run(req, controls).await.expect("run starts");
+        if ends == Ends::SetupStopped {
+            let pidfile = pidfile.clone();
+            tokio::spawn(async move {
+                while !std::fs::read_to_string(&pidfile).is_ok_and(|pid| !pid.is_empty()) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                token.cancel();
+            });
+        }
+        let status = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match stream.next().await.expect("its end is said").expect("stream event") {
+                    AgentEvent::Done { status, .. } => return status,
+                    _ => continue,
+                }
+            }
+        })
+        .await
+        .expect("the run ends in time");
+        assert_eq!(status, if ends == Ends::SetupStopped { DoneStatus::Interrupted } else { DoneStatus::Errored }, "{ends:?}");
+        assert!(gone_by_now(&pidfile).await, "{ends:?}: its agent still runs");
+        if ends == Ends::Crashes {
+            assert!(gone_by_now(&left).await, "what its agent left still runs");
+        }
+        assert!(stream.next().await.is_none(), "{ends:?}: nothing after its end");
+    }
+}
+
 /// The outer handshake bound names the phase it stalled in, and suggests a
 /// login only where one could be pending: not once a session is being
 /// created or configured.

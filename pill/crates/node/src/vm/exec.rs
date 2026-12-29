@@ -1400,7 +1400,8 @@ pub fn remove_guest_file_no_follow(root: &Path, dir: &str, file: &str) {
 enum Outcome {
     Exit(Exit),
     NotFound,
-    /// The run was stopped (`INT`, `TERM`, ...) before the harness started:
+    /// The run was stopped (`INT`, `TERM`, ...) before the harness started, or
+    /// its harness did not end in time once told to ([`HARNESS_STOP_GRACE`]):
     /// it ends as that says.
     Stopped(i32),
 }
@@ -1482,6 +1483,22 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
             return 126;
         }
     };
+    // From here a signal is the harness's, and one that comes before there is
+    // one ends the run.
+    let signals = {
+        let _in = runtime.enter();
+        Signals::listen(terminal_size().is_some())
+    };
+    let signals = match signals {
+        Ok(signals) => signals,
+        Err(err) => {
+            if let Some(file) = &args.mode_file {
+                let _ = std::fs::remove_file(file);
+            }
+            eprintln!("pill: the Isolated VM: signals: {err}");
+            return 126;
+        }
+    };
     // The proxy, before the harness: what it sends its provider goes
     // through it from the first request. Without one that carries every
     // credential the run holds, the harness does not start in the VM.
@@ -1501,8 +1518,12 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         let intercept = plan.intercepts.then(super::intercept::Intercept::new).transpose().map_err(|err| format!("the VM's egress proxy has no authority of its own ({err:#})"))?;
         let authority = intercept.as_ref().map(|made| made.certificate().to_owned());
         // The proxy, and its lock, first: a run refused here writes nothing.
+        let holder = super::egress::LockHolder::this_process(super::egress::program_of(&name));
         let bound = runtime
-            .block_on(async { super::egress::bind(path).and_then(|(listener, hold)| Ok((listener, hold, super::egress::Proxy::new(plan.routes.clone())?.with_mcp(mcp.as_ref().map(|(route, _)| route.clone())).with_intercept(intercept)))) })
+            .block_on(async {
+                let (listener, hold) = super::egress::bind_waiting(path, &holder, LOCK_WAIT, || signals.told.first().is_some()).await?;
+                anyhow::Ok((listener, hold, super::egress::Proxy::new(plan.routes.clone())?.with_mcp(mcp.as_ref().map(|(route, _)| route.clone())).with_intercept(intercept)))
+            })
             .map_err(|err| format!("the VM's egress proxy did not start ({err:#})"))?;
         // What a run that was killed left: no other runs while this holds the
         // proxy.
@@ -1545,7 +1566,16 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
             runtime.spawn(Arc::new(proxy).serve(listener));
             hold
         }
-        Err(why) => return not_in_the_vm(&args, &name, &why),
+        Err(why) => {
+            // Stopped before it had the proxy: nothing went wrong.
+            if let Some(signal) = signals.told.first() {
+                if let Some(file) = &args.mode_file {
+                    let _ = std::fs::remove_file(file);
+                }
+                return 128 + signal;
+            }
+            return not_in_the_vm(&args, &name, &why);
+        }
     };
     env.extend(plan.guest_env.clone());
     if let Some((_, guest)) = &mcp {
@@ -1648,7 +1678,7 @@ fn harness(socket: &Path, vm: &str, args: HarnessArgs, argv: Vec<String>) -> i32
         let says = pictures.map(super::translate::Pictures::says);
         #[cfg(windows)]
         let says = says.or_else(|| says_paths(super::egress::program_of(&name), &shared));
-        runtime.block_on(run_harness(socket, &launch, started, server, tells, says))
+        runtime.block_on(run_harness(socket, &launch, signals, started, server, tells, says))
     };
     for file in &plan.files {
         remove_guest_file_no_follow(Path::new(&tmp), &file.dir, &file.name);
@@ -1715,9 +1745,9 @@ type Tells = Box<dyn Fn(Vec<u8>, Option<u16>) -> Vec<u8> + Send>;
 /// in from when it started ([`Server`]). `tells`: one whose driver's messages are
 /// told it otherwise ([`Tells`]). `says`: one whose own are told its driver
 /// otherwise.
-async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), server: Option<Server>, tells: Option<Tells>, says: Option<super::translate::Says>) -> Result<Outcome, String> {
+async fn run_harness(socket: &Path, launch: &wire::LaunchVia, signals: Signals, started: impl FnOnce(), server: Option<Server>, tells: Option<Tells>, says: Option<super::translate::Says>) -> Result<Outcome, String> {
     let mut says = says.map(super::translate::Lines::new);
-    let outcome = pump_harness(socket, launch, started, server, tells, &mut says).await;
+    let outcome = pump_harness(socket, launch, signals, started, server, tells, &mut says).await;
     // What it said last without ending its line.
     if let Some(says) = &mut says {
         let mut out = std::io::stdout().lock();
@@ -1728,11 +1758,17 @@ async fn run_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOn
 }
 
 /// [`run_harness`], up to the end of what it says.
-async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnOnce(), mut server: Option<Server>, tells: Option<Tells>, says: &mut Option<super::translate::Lines>) -> Result<Outcome, String> {
-    let stream = super::af_unix::connect(socket).await.map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?;
+async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, signals: Signals, started: impl FnOnce(), mut server: Option<Server>, tells: Option<Tells>, says: &mut Option<super::translate::Lines>) -> Result<Outcome, String> {
+    let Signals { told, mut passed } = signals;
+    // Stopped already, or before it reached the VM: nothing starts there.
+    let stream = tokio::select! {
+        biased;
+        signal = told.any() => return Ok(Outcome::Stopped(signal)),
+        stream = super::af_unix::connect(socket) => stream.map_err(|err| format!("pill: this thread's Isolated VM is not reachable ({}): {err}", socket.display()))?,
+    };
     let (mut from_vm, to_vm) = tokio::io::split(stream);
     let (tx, mut rx) = tokio::sync::mpsc::channel::<(u8, Vec<u8>)>(64);
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         let mut to_vm = to_vm;
         while let Some((kind, body)) = rx.recv().await {
             if write_frame(&mut to_vm, kind, &body).await.is_err() {
@@ -1786,8 +1822,14 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnO
     // The run's signals are the harness's: an interrupt, a stop, a hang-up.
     // The first one to come is kept: a run stopped before the harness started
     // ends as stopped, not as one the guest does not have.
-    let stopped = Arc::new(std::sync::atomic::AtomicI32::new(0));
-    pass_signals(&tx, &stopped, launch.launch.pty.is_some()).map_err(|err| format!("pill: the Isolated VM: signals: {err}"))?;
+    {
+        let tx = tx.clone();
+        tokio::spawn(async move { while let Some(name) = passed.recv().await && tx.send((wire::SIGNAL, name.as_bytes().to_vec())).await.is_ok() {} });
+    }
+    #[cfg(unix)]
+    if launch.launch.pty.is_some() {
+        pass_sizes(&tx);
+    }
     drop(tx);
     let mut started = Some((started, input));
     // Its own way to the proxy, where it asked for one: said before it starts.
@@ -1795,12 +1837,22 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnO
     // ended (as this connection is).
     let mut waits_for_egress = launch.loopback_egress.is_some();
     let mut port = None;
-    let not_started = |stopped: &std::sync::atomic::AtomicI32| match stopped.load(std::sync::atomic::Ordering::SeqCst) {
-        0 => Outcome::NotFound,
-        signal => Outcome::Stopped(signal),
-    };
+    let not_started = || told.first().map_or(Outcome::NotFound, Outcome::Stopped);
+    let out_of_time = told.out_of_time();
+    tokio::pin!(out_of_time);
     loop {
-        let frame = read_frame(&mut from_vm).await.map_err(|err| format!("pill: the Isolated VM: {err}"))?;
+        let frame = tokio::select! {
+            biased;
+            // Its harness goes on in the guest though told to end. The
+            // connection's end has the guest kill it, so that comes first,
+            // then the VM's proxy is let go of, for the next run.
+            signal = &mut out_of_time => {
+                writer.abort();
+                let _ = writer.await;
+                return Ok(Outcome::Stopped(signal));
+            }
+            frame = read_frame(&mut from_vm) => frame.map_err(|err| format!("pill: the Isolated VM: {err}"))?,
+        };
         match frame {
             Some((wire::EGRESS_READY, body)) => {
                 port = serde_json::from_slice::<wire::EgressReady>(&body).ok().map(|ready| ready.port);
@@ -1818,8 +1870,8 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, started: impl FnO
             }
             // A guest agent from before whole harnesses: it ran the harness
             // as a command, and could not find it.
-            Some((exec::ERROR, body)) if started.is_some() && String::from_utf8_lossy(&body).contains("could not start") => return Ok(not_started(&stopped)),
-            Some((wire::NOT_FOUND, _)) if started.is_some() => return Ok(not_started(&stopped)),
+            Some((exec::ERROR, body)) if started.is_some() && String::from_utf8_lossy(&body).contains("could not start") => return Ok(not_started()),
+            Some((wire::NOT_FOUND, _)) if started.is_some() => return Ok(not_started()),
             // After it started, the harness has had its input.
             Some((wire::NOT_FOUND, _)) => return Err("pill: the Isolated VM said its harness was not there after it started".into()),
             Some((exec::STDOUT, body)) => {
@@ -1971,61 +2023,149 @@ impl Server {
     }
 }
 
-/// Where a run's frames to the guest go.
-type ToGuest = tokio::sync::mpsc::Sender<(u8, Vec<u8>)>;
+/// How long a harness has to end in the guest once it is told to, before its
+/// run ends without it. Less than [`CALLER_GONE_GRACE`], the guest's own time to
+/// end it by force after that.
+const HARNESS_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 
-/// Passes one signal on, by its name, and keeps the first of them all.
-async fn pass_signal(tx: &ToGuest, stopped: &std::sync::atomic::AtomicI32, name: &str, number: i32) -> bool {
-    use std::sync::atomic::Ordering;
-    let _ = stopped.compare_exchange(0, number, Ordering::SeqCst, Ordering::SeqCst);
-    tx.send((wire::SIGNAL, name.as_bytes().to_vec())).await.is_ok()
+/// How long a run waits for the one before it in its VM to let go of the
+/// egress proxy: more than that one takes to end once told to
+/// ([`HARNESS_STOP_GRACE`]).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+const _: () = assert!(HARNESS_STOP_GRACE.as_millis() < LOCK_WAIT.as_millis() && HARNESS_STOP_GRACE.as_millis() < CALLER_GONE_GRACE.as_millis());
+
+/// The signals a run is sent, from before it waits for its VM's proxy to its
+/// end.
+struct Signals {
+    told: Arc<Told>,
+    /// Each by its name, as it comes: the harness's, once it is in the guest.
+    passed: tokio::sync::mpsc::UnboundedReceiver<&'static str>,
 }
 
-/// Passes the run's signals on to the harness as they come, the first kept in
-/// `stopped`; and its terminal's new sizes, when it has one.
-#[cfg(unix)]
-fn pass_signals(tx: &ToGuest, stopped: &Arc<std::sync::atomic::AtomicI32>, terminal: bool) -> std::io::Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    for (kind, name, number) in [(SignalKind::interrupt(), "INT", libc::SIGINT), (SignalKind::terminate(), "TERM", libc::SIGTERM), (SignalKind::hangup(), "HUP", libc::SIGHUP), (SignalKind::quit(), "QUIT", libc::SIGQUIT)] {
-        let mut signals = signal(kind)?;
-        let (tx, stopped) = (tx.clone(), stopped.clone());
-        tokio::spawn(async move { while signals.recv().await.is_some() && pass_signal(&tx, &stopped, name, number).await {} });
+/// What a run was told by its [`Signals`].
+struct Told {
+    first: tokio::sync::watch::Sender<Option<i32>>,
+    /// The first that ends a harness, and when its time to end is over.
+    ends: tokio::sync::watch::Sender<Option<(i32, tokio::time::Instant)>>,
+    pass: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    grace: std::time::Duration,
+}
+
+impl Told {
+    /// Takes one signal, by its name and Linux's number. `ends`: it is one to
+    /// end by, not an interrupt typed at a terminal, which a harness may take
+    /// as it likes.
+    fn take(&self, name: &'static str, number: i32, ends: bool) {
+        self.first.send_if_modified(|first| first.is_none() && first.replace(number).is_none());
+        if ends {
+            // The first alone: one said again gives no more time.
+            self.ends.send_if_modified(|at| at.is_none() && at.replace((number, tokio::time::Instant::now() + self.grace)).is_none());
+        }
+        let _ = self.pass.send(name);
     }
-    if terminal && let Ok(mut resized) = signal(SignalKind::window_change()) {
-        let tx = tx.clone();
-        tokio::spawn(async move {
-            while resized.recv().await.is_some() {
-                if let Some(size) = terminal_size()
-                    && tx.send((wire::RESIZE, serde_json::to_vec(&size).unwrap_or_default())).await.is_err()
-                {
-                    break;
+
+    /// The first signal of them all, if one came.
+    fn first(&self) -> Option<i32> {
+        *self.first.borrow()
+    }
+
+    /// Waits for the first signal of them all.
+    async fn any(&self) -> i32 {
+        said(&self.first).await
+    }
+
+    /// Waits for a signal to end by, then until the harness has had its time
+    /// to: which signal that was.
+    async fn out_of_time(&self) -> i32 {
+        let (signal, at) = said(&self.ends).await;
+        tokio::time::sleep_until(at).await;
+        signal
+    }
+}
+
+/// What `of` holds, once it holds something.
+async fn said<T: Copy>(of: &tokio::sync::watch::Sender<Option<T>>) -> T {
+    let mut seen = of.subscribe();
+    loop {
+        let now = *seen.borrow_and_update();
+        if let Some(now) = now {
+            return now;
+        }
+        // (Its sender is `of`: it is not gone.)
+        let _ = seen.changed().await;
+    }
+}
+
+impl Signals {
+    /// Those that `Told::take` is given.
+    fn new(grace: std::time::Duration) -> Self {
+        let (pass, passed) = tokio::sync::mpsc::unbounded_channel();
+        Self { told: Arc::new(Told { first: Default::default(), ends: Default::default(), pass, grace }), passed }
+    }
+
+    /// This process's own, from now on: none ends it by itself any more.
+    /// `terminal`: whether an interrupt is one typed at its terminal.
+    #[cfg(unix)]
+    fn listen(terminal: bool) -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let signals = Self::new(HARNESS_STOP_GRACE);
+        for (kind, name, number) in [(SignalKind::interrupt(), "INT", libc::SIGINT), (SignalKind::terminate(), "TERM", libc::SIGTERM), (SignalKind::hangup(), "HUP", libc::SIGHUP), (SignalKind::quit(), "QUIT", libc::SIGQUIT)] {
+            let mut from = signal(kind)?;
+            let told = signals.told.clone();
+            let ends = number != libc::SIGINT || !terminal;
+            tokio::spawn(async move {
+                while from.recv().await.is_some() {
+                    told.take(name, number, ends);
                 }
-            }
-        });
+            });
+        }
+        Ok(signals)
     }
-    Ok(())
+
+    /// As on Unix, with Windows' own ways to stop a console program: Ctrl+C is an
+    /// interrupt; Ctrl+Break, its console closing, and the machine shutting down
+    /// are a stop. (A run whose process is ended outright says nothing: its
+    /// connection ends, and the guest ends the harness.)
+    #[cfg(windows)]
+    fn listen(terminal: bool) -> std::io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
+        let signals = Self::new(HARNESS_STOP_GRACE);
+        macro_rules! listen {
+            ($signal:expr, $name:literal, $number:literal, $ends:expr) => {{
+                let mut from = $signal?;
+                let (told, ends) = (signals.told.clone(), $ends);
+                tokio::spawn(async move {
+                    while from.recv().await.is_some() {
+                        told.take($name, $number, ends);
+                    }
+                });
+            }};
+        }
+        // Linux's numbers: what the harness gets, and what its exit code says.
+        listen!(ctrl_c(), "INT", 2, !terminal);
+        listen!(ctrl_break(), "TERM", 15, true);
+        listen!(ctrl_close(), "TERM", 15, true);
+        listen!(ctrl_shutdown(), "TERM", 15, true);
+        Ok(signals)
+    }
 }
 
-/// As on Unix, with Windows' own ways to stop a console program: Ctrl+C is an
-/// interrupt; Ctrl+Break, its console closing, and the machine shutting down
-/// are a stop. (A run whose process is ended outright says nothing: its
-/// connection ends, and the guest ends the harness.)
-#[cfg(windows)]
-fn pass_signals(tx: &ToGuest, stopped: &Arc<std::sync::atomic::AtomicI32>, _terminal: bool) -> std::io::Result<()> {
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
-    macro_rules! pass {
-        ($signal:expr, $name:literal, $number:literal) => {{
-            let mut signals = $signal?;
-            let (tx, stopped) = (tx.clone(), stopped.clone());
-            tokio::spawn(async move { while signals.recv().await.is_some() && pass_signal(&tx, &stopped, $name, $number).await {} });
-        }};
-    }
-    // Linux's numbers: what the harness gets, and what its exit code says.
-    pass!(ctrl_c(), "INT", 2);
-    pass!(ctrl_break(), "TERM", 15);
-    pass!(ctrl_close(), "TERM", 15);
-    pass!(ctrl_shutdown(), "TERM", 15);
-    Ok(())
+/// Passes the new sizes of the run's terminal on to the harness's.
+#[cfg(unix)]
+fn pass_sizes(tx: &tokio::sync::mpsc::Sender<(u8, Vec<u8>)>) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let Ok(mut resized) = signal(SignalKind::window_change()) else { return };
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        while resized.recv().await.is_some() {
+            if let Some(size) = terminal_size()
+                && tx.send((wire::RESIZE, serde_json::to_vec(&size).unwrap_or_default())).await.is_err()
+            {
+                break;
+            }
+        }
+    });
 }
 
 /// None on Windows: the engine runs its harnesses with no terminal there.
@@ -3011,6 +3151,95 @@ mod tests {
         assert_eq!((code, err.as_slice()), (7, b"/mnt/c/work".as_slice()));
         assert!(out == sent, "{} bytes back of {}", out.len(), sent.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A harness's run against a guest that starts it and says no more of it:
+    /// `told` is given the run's signals once it started, and `ends` has the
+    /// guest say its exit once it is passed one. How the run ended, the signals
+    /// the guest was passed until its exit, or else the connection's end, and how
+    /// long after the first it ended.
+    async fn told_to_end(grace: std::time::Duration, ends: bool, told: impl FnOnce(&Told)) -> (Result<Outcome, String>, Vec<String>, std::time::Duration) {
+        let dir = std::env::temp_dir().join(format!("pex-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("exec.sock");
+        let listener = super::super::af_unix::bind(&socket).unwrap();
+        let (up, started) = tokio::sync::oneshot::channel();
+        let guest = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(read_frame(&mut stream).await.unwrap().unwrap().0, exec::REQUEST);
+            write_frame(&mut stream, wire::STARTED, &[]).await.unwrap();
+            up.send(()).unwrap();
+            let mut passed = Vec::new();
+            while let Ok(Some((kind, body))) = read_frame(&mut stream).await {
+                if kind == wire::SIGNAL {
+                    passed.push(String::from_utf8(body).unwrap());
+                    if ends {
+                        write_frame(&mut stream, exec::EXIT, br#"{"code":9}"#).await.unwrap();
+                        break;
+                    }
+                }
+            }
+            passed
+        });
+        let launch = wire::LaunchVia {
+            launch: Launch { request: Request { vm: "vm-1".into(), argv: vec!["agy_acp_server".into()], cwd: String::new(), env: Default::default() }, pty: None, harness: true },
+            loopback_egress: None,
+        };
+        let signals = Signals::new(grace);
+        let sent = signals.told.clone();
+        let run = run_harness(&socket, &launch, signals, || {}, None, None, None);
+        let stop = async {
+            started.await.unwrap();
+            told(&sent);
+            std::time::Instant::now()
+        };
+        let both = async { tokio::join!(async { (run.await, std::time::Instant::now()) }, stop) };
+        let ((outcome, ended), stopped) = tokio::time::timeout(std::time::Duration::from_secs(30), both).await.expect("the run ends");
+        // (Where the guest said no exit: the connection is closed, or this never ends.)
+        let passed = tokio::time::timeout(std::time::Duration::from_secs(30), guest).await.expect("the guest is told it is gone").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (outcome, passed, ended.saturating_duration_since(stopped))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harness_that_does_not_end_when_told_to_holds_its_run_no_longer_than_its_grace() {
+        let grace = std::time::Duration::from_millis(150);
+        for (name, number) in [("TERM", 15), ("HUP", 1), ("QUIT", 3), ("INT", 2)] {
+            let (outcome, passed, took) = told_to_end(grace, false, |told| told.take(name, number, true)).await;
+            assert!(matches!(outcome, Ok(Outcome::Stopped(signal)) if signal == number), "{name}");
+            assert_eq!(passed, [name], "the harness was told first");
+            assert!(took >= grace && took < HARNESS_STOP_GRACE, "{name}: {took:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harness_that_ends_when_told_to_ends_its_run_as_it_exits() {
+        let long = std::time::Duration::from_secs(30);
+        let (outcome, passed, _) = told_to_end(long, true, |told| told.take("TERM", 15, true)).await;
+        assert!(matches!(outcome, Ok(Outcome::Exit(exit)) if exit.shell_code() == 9));
+        assert_eq!(passed, ["TERM"]);
+    }
+
+    /// An interrupt typed at a terminal is the harness's to take as it likes;
+    /// what ends it after that is what the run ended by.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_interrupt_typed_at_a_terminal_starts_no_time_to_end() {
+        let signals = Signals::new(std::time::Duration::ZERO);
+        signals.told.take("INT", 2, false);
+        assert_eq!(signals.told.first(), Some(2));
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), signals.told.out_of_time()).await.is_err());
+        signals.told.take("TERM", 15, true);
+        signals.told.take("HUP", 1, true);
+        assert_eq!((signals.told.out_of_time().await, signals.told.first()), (15, Some(2)));
+    }
+
+    #[tokio::test]
+    async fn a_run_stopped_before_it_reaches_the_vm_starts_nothing_there() {
+        let signals = Signals::new(HARNESS_STOP_GRACE);
+        signals.told.take("TERM", 15, true);
+        let launch = wire::LaunchVia { launch: Launch { request: Request { vm: "vm-1".into(), argv: vec!["claude".into()], cwd: String::new(), env: Default::default() }, pty: None, harness: true }, loopback_egress: None };
+        let outcome = run_harness(Path::new("/nonexistent/exec.sock"), &launch, signals, || panic!("it started"), None, None, None).await;
+        assert!(matches!(outcome, Ok(Outcome::Stopped(15))));
     }
 
     /// The node's exec socket, on every system: over what a killed run left

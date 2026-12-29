@@ -8,6 +8,9 @@
 # reading past without ever answering: initialize, session/resume,
 # session/new or config (session/set_config_option). writes its pid to
 # FAKE_ACP_PIDFILE when set, so a test can check the run killed it.
+#
+# FAKE_ACP_CRASH_LEAVING names a file: its first prompt then kills it, with a
+# child of its own left running that ignores SIGTERM, the pid in that file.
 
 emit() { printf '%s\n' "$1"; }
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9]*\).*/\1/'; }
@@ -35,6 +38,11 @@ while read -r line; do
     [ "$HANG" = config ] && continue
     emit "{\"id\":$id,\"result\":{\"configOptions\":$OPTIONS}}"
   elif has "$line" '"method":"session/prompt"'; then
+    if [ -n "${FAKE_ACP_CRASH_LEAVING:-}" ]; then
+      sh -c 'trap "" TERM; printf "%s" "$$" > "$1"; exec sleep 60' leftover "$FAKE_ACP_CRASH_LEAVING" </dev/null >/dev/null 2>&1 &
+      while [ ! -s "$FAKE_ACP_CRASH_LEAVING" ]; do sleep 0.02; done
+      exit 3
+    fi
     emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"hang-fresh\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ok\"}}}}"
     emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
   else

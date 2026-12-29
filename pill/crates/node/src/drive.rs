@@ -3388,6 +3388,16 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     // moved the thread (its new harness's session never started): applied
     // again, its history given again, with no slot left a second time.
     let handoff = order.handoff.as_ref();
+    // One harness at a time runs in the thread's Isolated VM: one it left
+    // there still at work refuses the turn before anything is written. (A
+    // thread not in its VM yet has all it ran ended as it goes in, below.)
+    if order.isolated.is_some()
+        && node.shared.vm.is_kept_in(row.thread.as_str())
+        && let Some(why) = crate::handoff::vm_held_by_drains(node, &row.thread, &row.chat, handoff.map(|handoff| handoff.to_slot.as_str()), &row.harness).await?
+    {
+        tracing::warn!(thread = %row.thread, harness = %row.harness, "{why}");
+        anyhow::bail!(why);
+    }
     // Whether the slot it leaves is left draining its background work in
     // its own chat (NH-3), and a slot of the harness it goes to that is
     // still draining, taken up again rather than started beside itself.
@@ -3414,7 +3424,8 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
         let leaving_busy = harness_changed && holds;
         if leaving_busy && handoff.drains {
             let draining_now = node.store().draining_slots(&row.thread)?.len();
-            if let Some(why) = crate::handoff::drain_refusal(handoff, &held.harness, draining_now) {
+            let isolated = order.isolated.is_some() || node.shared.vm.is_kept_in(row.thread.as_str());
+            if let Some(why) = crate::handoff::drain_refusal(handoff, &held.harness, draining_now, isolated) {
                 tracing::warn!(thread = %row.thread, from = %held.harness, to = %row.harness, draining_now, "{why}");
                 anyhow::bail!(why);
             }
