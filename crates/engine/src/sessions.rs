@@ -503,11 +503,13 @@ struct Inner {
     /// Chats whose revival hasn't returned from its dispatch yet.
     revivals_starting: Mutex<std::collections::HashSet<String>>,
     /// Messages a Stop cancelled while they were still on their way (see
-    /// [`SessionsEngine::cancel_sent_messages`]), as `(chat, message id)`.
-    /// Taken by the dispatch or refusal that drops them; one a Stop keeps on
+    /// [`SessionsEngine::cancel_sent_messages`]). Taken by the dispatch or
+    /// refusal that drops them, or, where the command that sent one was past
+    /// its dispatch already, as that command is resolved
+    /// ([`SessionsEngine::forget_cancelled_command`]); one a Stop keeps on
     /// purpose (so a revival of the same id still drops) may never be, so
     /// bounded: the oldest go first ([`CANCELLED_SEND_MARKS`]).
-    cancelled_sends: Mutex<std::collections::VecDeque<(String, String)>>,
+    cancelled_sends: Mutex<std::collections::VecDeque<CancelledSend>>,
     /// Per chat: how many Stops the user has sent, counted before each one
     /// looks for the run to stop. A retry re-dispatching a failed start
     /// compares it with the count its run started under: a Stop that landed
@@ -4140,16 +4142,51 @@ impl SessionsEngine {
         if message_ids.is_empty() {
             return;
         }
-        for message_id in &message_ids {
-            push_mark_within(&self.inner.cancelled_sends, chat_id, message_id, CANCELLED_SEND_MARKS);
+        for message in message_ids {
+            let mark = CancelledSend { chat: chat_id.to_owned(), message, command: None };
+            push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
         }
+    }
+
+    /// [`Self::cancel_sent_messages`] of the one message that `command`
+    /// sends. The mark is that command's: whatever it comes to, it leaves
+    /// none behind ([`Self::forget_cancelled_command`]), nor takes the one
+    /// left on a later command that sends the same message again.
+    pub(crate) fn cancel_sent_command(&self, chat_id: &str, command_id: &str, message_id: &str) {
+        let mark = CancelledSend {
+            chat: chat_id.to_owned(),
+            message: message_id.to_owned(),
+            command: Some(command_id.to_owned()),
+        };
+        push_within(&self.inner.cancelled_sends, mark, CANCELLED_SEND_MARKS);
+    }
+
+    /// The message of the mark a Stop left on `command`, if it is still there.
+    pub(crate) fn cancelled_with_command(&self, chat_id: &str, command_id: &str) -> Option<String> {
+        lock(&self.inner.cancelled_sends)
+            .iter()
+            .find(|mark| mark.of_command(chat_id, command_id))
+            .map(|mark| mark.message.clone())
+    }
+
+    /// `command` is done with: the mark a Stop left on it, too late to drop
+    /// what it had dispatched, goes, or it would drop the message sent again
+    /// later under the same id.
+    pub(crate) fn forget_cancelled_command(&self, chat_id: &str, command_id: &str) {
+        lock(&self.inner.cancelled_sends).retain(|mark| !mark.of_command(chat_id, command_id));
+    }
+
+    /// Whether a revival of `message_id` itself is on its way: a Stop's mark
+    /// on it is that dispatch's to take.
+    pub(crate) fn reviving_message(&self, chat_id: &str, message_id: &str) -> bool {
+        self.inner.reviving(chat_id, message_id)
     }
 
     /// A message a Stop cancelled ([`Self::cancel_sent_messages`]) that was
     /// refused where no dispatch will take its mark (a steer only into the
-    /// running turn, refused): its mark is taken, or it would linger
-    /// unpruned and drop a later send under the same id. True if it was
-    /// marked.
+    /// running turn, refused; a queue row taken out unsent): its mark is
+    /// taken, or it would linger unpruned and drop a later send under the
+    /// same id. True if it was marked.
     pub(crate) fn forget_cancelled_send(&self, chat_id: &str, message_id: &str) -> bool {
         self.inner.take_cancelled_send(chat_id, Some(message_id))
     }
@@ -7346,14 +7383,18 @@ impl Inner {
     /// ([`SessionsEngine::cancel_sent_messages`]); taken out if so, for the
     /// caller drops it. `None` (a message with no id) never was.
     fn take_cancelled_send(&self, chat_id: &str, id: Option<&str>) -> bool {
-        id.is_some_and(|id| take_mark(&self.cancelled_sends, chat_id, id))
+        let Some(id) = id else { return false };
+        let mut marks = lock(&self.cancelled_sends);
+        // The oldest: commands that send one message run in their order.
+        let at = marks.iter().position(|mark| mark.of_message(chat_id, id));
+        at.and_then(|at| marks.remove(at)).is_some()
     }
 
     /// [`Self::take_cancelled_send`] without taking it out.
     fn send_cancelled(&self, chat_id: &str, id: &str) -> bool {
         lock(&self.cancelled_sends)
             .iter()
-            .any(|(c, m)| c == chat_id && m == id)
+            .any(|mark| mark.of_message(chat_id, id))
     }
 
     /// End a start retry that will not run (see `dispatch_inner`): its turn
@@ -13768,26 +13809,40 @@ fn mark_once(marks: &Mutex<std::collections::VecDeque<(String, String)>>, chat_i
     true
 }
 
-/// How many `(chat, message)` marks `Inner::cancelled_sends` keeps: above
-/// any one Stop's batch of messages still on their way, so the marks a Stop
-/// leaves are only pushed out by ones left long before.
+/// A Stop's mark on a message still on its way (`Inner::cancelled_sends`).
+#[derive(PartialEq)]
+struct CancelledSend {
+    chat: String,
+    message: String,
+    /// The command that sends it, where the Stop knew it.
+    command: Option<String>,
+}
+
+impl CancelledSend {
+    fn of_message(&self, chat_id: &str, message_id: &str) -> bool {
+        self.chat == chat_id && self.message == message_id
+    }
+
+    fn of_command(&self, chat_id: &str, command_id: &str) -> bool {
+        self.chat == chat_id && self.command.as_deref() == Some(command_id)
+    }
+}
+
+/// How many marks `Inner::cancelled_sends` keeps: above any one Stop's batch
+/// of messages still on their way, so the marks a Stop leaves are only pushed
+/// out by ones left long before.
 const CANCELLED_SEND_MARKS: usize = 1024;
 
 fn push_mark(marks: &Mutex<std::collections::VecDeque<(String, String)>>, chat_id: &str, message_id: &str) {
-    push_mark_within(marks, chat_id, message_id, FIRST_MESSAGE_MARKS);
+    push_within(marks, (chat_id.to_owned(), message_id.to_owned()), FIRST_MESSAGE_MARKS);
 }
 
-/// [`push_mark`] in a ledger of at most `cap` marks, the oldest going
-/// first. Never twice: one [`take_mark`] always takes it out.
-fn push_mark_within(
-    marks: &Mutex<std::collections::VecDeque<(String, String)>>,
-    chat_id: &str,
-    message_id: &str,
-    cap: usize,
-) {
+/// Adds `mark` to a ledger of at most `cap` marks, the oldest going first.
+/// Never twice: taken out once, it is gone.
+fn push_within<T: PartialEq>(marks: &Mutex<std::collections::VecDeque<T>>, mark: T, cap: usize) {
     let mut marks = lock(marks);
-    if !marks.iter().any(|(c, m)| c == chat_id && m == message_id) {
-        marks.push_back((chat_id.to_owned(), message_id.to_owned()));
+    if !marks.contains(&mark) {
+        marks.push_back(mark);
     }
     while marks.len() > cap {
         marks.pop_front();
@@ -14335,6 +14390,26 @@ mod first_message_mark_tests {
         assert!(sessions.forget_cancelled_send("other", "m-1"));
         assert!(!sessions.inner.take_cancelled_send("chat", None), "a message with no id never was");
         assert!(lock(&sessions.inner.cancelled_sends).is_empty());
+    }
+
+    /// A mark left on a command goes with that command, and with no other that
+    /// sends the same message: one that sends it again, cancelled by a later
+    /// Stop, is still dropped by its own.
+    #[tokio::test]
+    async fn a_cancelled_commands_mark_goes_with_it_and_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = bare_sessions(dir.path());
+        for command in ["c-1", "c-1", "c-2"] {
+            sessions.cancel_sent_command("chat", command, "m-1");
+        }
+        sessions.cancel_sent_command("other", "c-1", "m-1");
+        assert_eq!(lock(&sessions.inner.cancelled_sends).len(), 3, "once per command and chat");
+        assert_eq!(sessions.cancelled_with_command("chat", "c-1").as_deref(), Some("m-1"));
+        sessions.forget_cancelled_command("chat", "c-1");
+        assert_eq!(sessions.cancelled_with_command("chat", "c-1"), None);
+        assert!(sessions.cancelled_with_command("other", "c-1").is_some(), "the other chat's stands");
+        assert!(sessions.inner.take_cancelled_send("chat", Some("m-1")), "the second one's still drops it");
+        assert!(!sessions.inner.take_cancelled_send("chat", Some("m-1")));
     }
 
     /// waves/active #51809 N4: marks a Stop keeps on purpose (so a pending

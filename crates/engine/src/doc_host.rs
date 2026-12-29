@@ -88,6 +88,18 @@ type EvictionHook = Box<dyn Fn(&Arc<ChatDocHandle>) + Send + Sync>;
 /// `false` just before it, `true` just after.
 #[cfg(test)]
 type TickEvictionHook = Box<dyn Fn(&DocHost, bool) + Send + Sync>;
+/// Where a Stop and the prompt it cancels can cross, for a test to have the
+/// other come just then.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelSeam {
+    /// A command has executed, and nothing yet says so.
+    Executed,
+    /// A Stop has found a prompt pending and not yet marked it.
+    FoundPending,
+}
+#[cfg(test)]
+type CancelSeamHook = Arc<dyn Fn(CancelSeam) + Send + Sync>;
 
 /// Resident-memory estimate per compressed snapshot byte. Loro snapshots are
 /// columnar+compressed; the in-memory doc plus mirror runs well above the blob
@@ -504,6 +516,9 @@ struct DocHostInner {
     /// terminalizes the latter as Rejected instead of leaving a forever-
     /// Pending entry no retry could ever reach (2026-08-19 swallowed-send).
     executing: Mutex<HashSet<String>>,
+    /// Called where a Stop and the prompt it cancels can cross.
+    #[cfg(test)]
+    cancel_seam: Mutex<Option<CancelSeamHook>>,
     /// Peer links (engine assembly, edge runtimes only) — the transport that
     /// pushes queued attachment bytes to a remote host.
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
@@ -715,6 +730,16 @@ struct RelayedPrompt {
     command_id: String,
     message_id: String,
     issued_at: i64,
+}
+
+/// What a prompt held in the queue is applied with: it is dispatched from
+/// there ([`DocHost::hold_until_turn_end`]).
+const HELD_FOR_TURN: &str = "held until the turn ends";
+const HELD_FOR_UPDATE: &str = "held until the agent update finishes";
+
+/// Whether a command so resolved left its message in the queue.
+fn was_held(resolution: Option<&str>) -> bool {
+    matches!(resolution, Some(HELD_FOR_TURN | HELD_FOR_UPDATE))
 }
 
 /// The most relayed prompts a chat remembers while their rows are dark.
@@ -1857,6 +1882,8 @@ impl DocHost {
                 store_looks: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
+                #[cfg(test)]
+                cancel_seam: Mutex::new(None),
                 links: OnceLock::new(),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
@@ -5510,6 +5537,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         let removed = handle.doc.remove_queued(id)?;
         if removed {
+            self.forget_row_mark(&handle, id);
             handle.publish_queue();
         }
         Ok(removed)
@@ -6282,6 +6310,7 @@ impl DocHost {
             if handle.doc.remove_queued(&row.id)? {
                 lock(&handle.held_sends).remove(&row.id);
                 lock(&handle.steered_rows).retain(|id| id != &row.id);
+                self.forget_row_mark(&handle, &row.id);
                 taken.push(row);
             }
         }
@@ -6309,12 +6338,22 @@ impl DocHost {
                 continue;
             };
             changed = true;
+            self.forget_row_mark(handle, &row.id);
             if let Err(err) = handle.write_user_message(&row.id, &row.text, row.issued_at) {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "cancelled held send write failed");
             }
         }
         if changed {
             handle.publish_queue();
+        }
+    }
+
+    /// A queue row is taken out unsent: the mark a Stop left on its message,
+    /// which its delivery would have taken ([`Self::spend_cancel_mark`]),
+    /// goes with it.
+    fn forget_row_mark(&self, handle: &ChatDocHandle, row_id: &str) {
+        if let Some(sessions) = self.sessions() {
+            sessions.forget_cancelled_send(&handle.chat_id, row_id);
         }
     }
 
@@ -6857,6 +6896,7 @@ impl DocHost {
         }
         // Claim BEFORE executing (the drain's own mark-before-execute rule).
         let marked = self.inner.store.mark_processed(&entry.id);
+        let mut held = false;
         let result = match marked {
             Err(err) => Err(err.into()),
             Ok(false) => Ok("duplicate"),
@@ -6874,13 +6914,20 @@ impl DocHost {
                         self.await_earlier_controls(&handle, &entry.id).await;
                     }
                     match self.execute(&sessions, &handle, &entry).await {
-                        Ok(_) => Ok("executed"),
+                        Ok((_, resolution)) => {
+                            #[cfg(test)]
+                            self.at_seam(CancelSeam::Executed);
+                            held = was_held(resolution.as_deref());
+                            Ok("executed")
+                        }
                         Err(err) => Err(err),
                     }
                 }
             },
         };
         lock(&self.inner.executing).remove(&entry.id);
+        // Over, though its row may not say so for a while yet.
+        self.spend_cancel_mark(&sessions, &handle, &entry.id, held);
         result
     }
 
@@ -7300,6 +7347,8 @@ impl DocHost {
                         Ok(outcome) => outcome,
                         Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
                     };
+                    #[cfg(test)]
+                    self.at_seam(CancelSeam::Executed);
                     self.resolve_command(handle, &entry.id, status, resolution.as_deref());
                 }
             }
@@ -7455,10 +7504,12 @@ impl DocHost {
         out
     }
 
-    /// Host-only outcome write (ledger rule 2).
+    /// Host-only outcome write (ledger rule 2). A Stop's mark on the command
+    /// goes once the outcome is written, never before: a Stop that finds it
+    /// still pending until then marks it, and none does after.
     fn resolve_command(
         &self,
-        handle: &ChatDocHandle,
+        handle: &Arc<ChatDocHandle>,
         command_id: &str,
         status: SessionCommandStatus,
         resolution: Option<&str>,
@@ -7473,6 +7524,126 @@ impl DocHost {
                 error = %err,
                 "command outcome write failed"
             );
+        }
+        if let Some(sessions) = self.sessions() {
+            self.spend_cancel_mark(&sessions, handle, command_id, was_held(resolution));
+        }
+    }
+
+    /// `command_id` is over: the mark a Stop left on it
+    /// ([`SessionsEngine::cancel_sent_command`]) is spent. The Stop may have
+    /// come after its dispatch had looked for one, or it never got to a
+    /// dispatch; left there, the mark would silently drop the message when it
+    /// is sent again under the same id.
+    ///
+    /// Kept where something of the message is still to be dispatched, which
+    /// takes the mark itself: a revival of it, or its row in the queue. A send
+    /// `held` for the turn's end ([`Self::hold_until_turn_end`]) goes from
+    /// there, and one queued only after the Stop had cleared the held ones
+    /// ([`Self::cancel_held_sends`]) has nothing but its mark to stop it. A
+    /// row taken out unsent takes its mark with it. One being delivered now is
+    /// in the queue no longer, its dispatch perhaps yet to look: its mark
+    /// goes once that delivery is over.
+    fn spend_cancel_mark(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &Arc<ChatDocHandle>,
+        command_id: &str,
+        held: bool,
+    ) {
+        let chat_id = &handle.chat_id;
+        let Some(message_id) = sessions.cancelled_with_command(chat_id, command_id) else {
+            return;
+        };
+        let queued = handle
+            .doc
+            .read_queue()
+            .map_or(true, |rows| rows.iter().any(|row| row.id == message_id));
+        if queued || sessions.reviving_message(chat_id, &message_id) {
+            return;
+        }
+        if held && handle.drain_lock.try_lock().is_err() {
+            let (host, sessions, handle, command_id) =
+                (self.clone(), sessions.clone(), handle.clone(), command_id.to_owned());
+            self.spawn_worker(async move {
+                drop(handle.drain_lock.lock().await);
+                host.spend_cancel_mark(&sessions, &handle, &command_id, false);
+            });
+            return;
+        }
+        sessions.forget_cancelled_command(chat_id, command_id);
+    }
+
+    /// A Stop cancels these `(command, message)` prompts, which it found
+    /// still pending. One resolved between that look and its mark has nobody
+    /// left to spend the mark, so each is looked at again once marked: it is
+    /// either still on its way, and spends the mark as it is resolved, or its
+    /// mark goes here.
+    fn cancel_pending_prompts(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &Arc<ChatDocHandle>,
+        prompts: &[(String, String)],
+    ) {
+        #[cfg(test)]
+        self.at_seam(CancelSeam::FoundPending);
+        for (command_id, message_id) in prompts {
+            sessions.cancel_sent_command(&handle.chat_id, command_id, message_id);
+        }
+        let Ok(commands) = handle.doc.read_commands() else {
+            return;
+        };
+        for (command_id, _) in prompts {
+            let held = match commands.iter().find(|c| c.id == *command_id) {
+                Some(c) if c.status != SessionCommandStatus::Pending => {
+                    was_held(c.resolution.as_deref())
+                }
+                // Run by relay, its row still pending: over once it is
+                // claimed and no longer executing. How it ended is not said.
+                _ if self.inner.store.is_processed(command_id).unwrap_or(false)
+                    && !lock(&self.inner.executing).contains(command_id) =>
+                {
+                    true
+                }
+                _ => continue,
+            };
+            self.spend_cancel_mark(sessions, handle, command_id, held);
+        }
+    }
+
+    /// A Stop of the chat's owner came while the prompt queued as
+    /// `command_id`, which sends `message_id`, was still pending: if it still
+    /// is, it is dropped when the engine gets to it, so the stopped work never
+    /// begins after the Stop. True when it was still pending; it may have been
+    /// past its dispatch by then, and what it began is the Stop's to end.
+    pub fn cancel_pending_prompt(
+        &self,
+        chat_id: &str,
+        command_id: &str,
+        message_id: &str,
+    ) -> Result<bool, EngineError> {
+        let handle = self.open_local(chat_id)?;
+        let over = handle
+            .doc
+            .read_commands()?
+            .iter()
+            .any(|c| c.id == command_id && c.status != SessionCommandStatus::Pending);
+        if over {
+            return Ok(false);
+        }
+        if let Some(sessions) = self.sessions() {
+            let prompt = (command_id.to_owned(), message_id.to_owned());
+            self.cancel_pending_prompts(&sessions, &handle, &[prompt]);
+        }
+        Ok(true)
+    }
+
+    /// Runs the test's hook for `seam`, if it set one.
+    #[cfg(test)]
+    fn at_seam(&self, seam: CancelSeam) {
+        let hook = lock(&self.inner.cancel_seam).clone();
+        if let Some(hook) = hook {
+            hook(seam);
         }
     }
 
@@ -7651,7 +7822,7 @@ impl DocHost {
                     )?;
                     return Ok((
                         SessionCommandStatus::Applied,
-                        Some("held until the turn ends".into()),
+                        Some(HELD_FOR_TURN.into()),
                     ));
                 }
                 // Timestamp canonicalization: the user message lands in
@@ -7717,20 +7888,21 @@ impl DocHost {
                 if let Ok(commands) = handle.doc.read_commands()
                     && let Some(at) = commands.iter().position(|c| c.id == entry.id)
                 {
-                    let earlier = commands[..at]
+                    let earlier: Vec<(String, String)> = commands[..at]
                         .iter()
                         .filter(|c| c.status == SessionCommandStatus::Pending)
                         .filter_map(|c| match &c.payload {
                             SessionCommandPayload::Run { message_id, .. } => {
-                                Some(message_id.clone())
+                                Some((c.id.clone(), message_id.clone()))
                             }
-                            SessionCommandPayload::Steer { message_id, .. } => {
-                                Some(message_id.clone().unwrap_or_else(|| c.id.clone()))
-                            }
+                            SessionCommandPayload::Steer { message_id, .. } => Some((
+                                c.id.clone(),
+                                message_id.clone().unwrap_or_else(|| c.id.clone()),
+                            )),
                             _ => None,
                         })
                         .collect();
-                    sessions.cancel_sent_messages(&handle.chat_id, earlier);
+                    self.cancel_pending_prompts(sessions, handle, &earlier);
                 }
                 self.interrupt_and_pause_queue(sessions, handle).await?;
                 Ok((SessionCommandStatus::Applied, None))
@@ -8041,7 +8213,7 @@ impl DocHost {
             self.hold_until_turn_end(handle, &id, &whole, issued_at, true, None, &attachments)?;
             return Ok((
                 SessionCommandStatus::Applied,
-                Some("held until the turn ends".into()),
+                Some(HELD_FOR_TURN.into()),
             ));
         }
         // The transcript shows the send while mailbox backpressure holds it.
@@ -8103,7 +8275,7 @@ impl DocHost {
                 self.drain_queue(handle).await;
                 Ok((
                     SessionCommandStatus::Applied,
-                    Some("held until the agent update finishes".into()),
+                    Some(HELD_FOR_UPDATE.into()),
                 ))
             }
         }
@@ -11025,6 +11197,346 @@ mod sent_message_tests {
         drop(handle);
         host.shutdown_workers().await;
         core.sessions.shutdown().await;
+    }
+
+    const CHAT: &str = "chat-stop-crossing";
+
+    /// Keeps every prompt it is run with. One that says `hold` works until it
+    /// is stopped, any other is done at once. It takes no steers, so what is
+    /// sent meanwhile is held for the turn's end.
+    struct Told(Arc<Mutex<Vec<String>>>);
+
+    #[async_trait::async_trait]
+    impl zeron_harness::Harness for Told {
+        fn id(&self) -> HarnessId {
+            HarnessId::Mock
+        }
+        fn display_name(&self) -> &str {
+            "Told"
+        }
+        fn supports_steering(&self) -> bool {
+            false
+        }
+        fn steering_mode(&self) -> zeron_proto::SteeringMode {
+            zeron_proto::SteeringMode::TurnBoundary
+        }
+        fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+            &[]
+        }
+        async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+            Ok(Vec::new())
+        }
+        async fn run(
+            &self,
+            request: zeron_proto::RunRequest,
+            controls: zeron_harness::RunControls,
+        ) -> Result<
+            futures::stream::BoxStream<'static, Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>>,
+            zeron_harness::HarnessError,
+        > {
+            use futures::StreamExt;
+            let hold = request.prompt.contains("hold");
+            lock(&self.0).push(request.prompt);
+            let working = futures::stream::iter([Ok(zeron_proto::AgentEvent::TextDelta { text: "on it".into() })]);
+            let over = futures::stream::once(async move {
+                let status = if hold {
+                    controls.interrupt.cancelled().await;
+                    zeron_proto::DoneStatus::Interrupted
+                } else {
+                    zeron_proto::DoneStatus::Completed
+                };
+                Ok(zeron_proto::AgentEvent::Done { status, result: None, error: None, session_id: None })
+            });
+            Ok(working.chain(over).boxed())
+        }
+    }
+
+    /// An engine whose one harness is [`Told`].
+    struct Rig {
+        core: crate::EngineCore,
+        handle: Arc<ChatDocHandle>,
+        told: Arc<Mutex<Vec<String>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let registry = crate::registry::HarnessRegistry::new();
+            registry.register(Arc::new(Told(told.clone())));
+            let core = crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+            let handle = core.doc_host.open(CHAT).unwrap();
+            Self { core, handle, told, _dir: dir }
+        }
+
+        fn host(&self) -> &DocHost {
+            &self.core.doc_host
+        }
+
+        fn run(id: &str, message: &str, prompt: &str) -> SessionCommandEntry {
+            let request = serde_json::json!({
+                "prompt": prompt, "harness": "mock", "model": null, "reasoning": null, "cwd": "/tmp",
+                "sandbox": "workspace-write", "autoApprove": true, "access": "supervised", "resume": null,
+            });
+            SessionCommandEntry {
+                payload: SessionCommandPayload::Run {
+                    request: serde_json::from_value(request).unwrap(),
+                    message_id: message.into(),
+                },
+                ..pending_steer(id, message, false)
+            }
+        }
+
+        fn send(&self, entry: &SessionCommandEntry) {
+            self.handle.doc.queue_command(entry).unwrap();
+        }
+
+        /// What the next command to have executed crosses with.
+        fn as_the_next_executes(&self, then: impl Fn(&DocHost) + Send + Sync + 'static) {
+            let (host, once) = (self.host().clone(), AtomicBool::new(false));
+            *lock(&self.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                if seam == CancelSeam::Executed && !once.swap(true, Ordering::AcqRel) {
+                    then(&host);
+                }
+            }));
+        }
+
+        /// How `id` was resolved, once it is.
+        async fn resolved(&self, id: &str) -> (SessionCommandStatus, Option<String>) {
+            let of = || self.handle.doc.read_commands().unwrap().into_iter().find(|c| c.id == id);
+            self.until(id, || of().is_some_and(|c| c.status != SessionCommandStatus::Pending)).await;
+            let c = of().unwrap();
+            (c.status, c.resolution)
+        }
+
+        async fn until(&self, what: &str, is: impl Fn() -> bool) {
+            let by = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !is() {
+                assert!(tokio::time::Instant::now() < by, "not in time: {what}");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+
+        fn marked(&self, command: &str) -> bool {
+            self.core.sessions.cancelled_with_command(CHAT, command).is_some()
+        }
+
+        fn queued(&self, message: &str) -> bool {
+            self.handle.doc.read_queue().unwrap().iter().any(|row| row.id == message)
+        }
+
+        fn was_told(&self, words: &str) -> usize {
+            lock(&self.told).iter().filter(|prompt| prompt.contains(words)).count()
+        }
+
+        /// `message` sent again runs, once.
+        async fn runs_again(&self, message: &str, words: &str) {
+            self.send(&Self::run(&format!("c-{words}"), message, words));
+            assert_eq!(self.resolved(&format!("c-{words}")).await.0, SessionCommandStatus::Applied);
+            self.until(&format!("{message} runs again"), || self.was_told(words) == 1).await;
+        }
+
+        async fn close(self) {
+            *lock(&self.host().inner.cancel_seam) = None;
+            self.core.sessions.shutdown().await;
+            self.host().shutdown_workers().await;
+        }
+    }
+
+    /// A Stop finds a run still pending that is past its dispatch, and marks
+    /// its message: the run began, so nothing takes the mark, and it goes as
+    /// the run is resolved. The message sent again under its id runs, where a
+    /// mark left behind would have dropped it without a word. So of one run by
+    /// relay, whose row lands meanwhile or is still to.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stop_too_late_to_drop_a_run_never_drops_the_message_sent_again() {
+        for (relayed, lands) in [(false, false), (true, true), (true, false)] {
+            let rig = Rig::new();
+            let first = Rig::run("c-1", "m-1", "hold: first");
+            let row = first.clone();
+            rig.as_the_next_executes(move |host| {
+                if lands {
+                    host.open_local(CHAT).unwrap().doc.queue_command(&row).unwrap();
+                }
+                assert!(host.cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "still pending");
+                assert!(host.sessions().unwrap().cancelled_with_command(CHAT, "c-1").is_some(), "the premise");
+            });
+            if relayed {
+                assert_eq!(rig.host().ingest_relayed_command(CHAT, first).await.unwrap(), "executed");
+            } else {
+                rig.send(&first);
+                assert_eq!(rig.resolved("c-1").await, (SessionCommandStatus::Applied, None));
+            }
+            rig.until("the run is spent", || !rig.marked("c-1")).await;
+            rig.until("the first runs", || rig.was_told("first") == 1).await;
+            // What it began is the Stop's to end.
+            assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
+            assert!(!rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap() || relayed, "over by now");
+            rig.until("the later Stop leaves no mark", || !rig.marked("c-1")).await;
+            rig.runs_again("m-1", "again").await;
+            rig.close().await;
+        }
+    }
+
+    /// The same of the user's Stop, a command of its own: it gives up waiting
+    /// for a run that is slow to be resolved, and cancels it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_interrupt_too_late_to_drop_a_run_never_drops_the_message_sent_again() {
+        let rig = Rig::new();
+        let executed = Arc::new(AtomicBool::new(false));
+        rig.as_the_next_executes({
+            let executed = executed.clone();
+            move |host| {
+                executed.store(true, Ordering::Release);
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while host.sessions().unwrap().cancelled_with_command(CHAT, "c-1").is_none() {
+                    assert!(std::time::Instant::now() < by, "the Stop never marked it");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        });
+        rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+        rig.until("dispatched", || executed.load(Ordering::Acquire)).await;
+        rig.send(&SessionCommandEntry {
+            payload: SessionCommandPayload::Interrupt {},
+            ..pending_steer("c-stop", "m-stop", false)
+        });
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        assert_eq!(rig.resolved("c-stop").await.0, SessionCommandStatus::Applied);
+        assert!(!rig.marked("c-1"));
+        rig.runs_again("m-1", "again").await;
+        rig.close().await;
+    }
+
+    /// A run is resolved between a Stop's look at it and the mark the Stop
+    /// leaves: nobody else is left to spend the mark, so the Stop does.
+    #[tokio::test]
+    async fn a_run_resolved_as_a_stop_marks_it_leaves_no_mark() {
+        for relayed in [false, true] {
+            let rig = Rig::new();
+            // No prompt is executed while this is held.
+            let held_back = rig.handle.command_drain_lock.lock().await;
+            rig.send(&Rig::run("c-1", "m-1", "first"));
+            let (host, handle) = (rig.host().clone(), rig.handle.clone());
+            *lock(&rig.host().inner.cancel_seam) = Some(Arc::new(move |seam| {
+                assert_eq!(seam, CancelSeam::FoundPending);
+                if relayed {
+                    // Over, its row still pending.
+                    host.inner.store.mark_processed("c-1").unwrap();
+                } else {
+                    host.resolve_command(&handle, "c-1", SessionCommandStatus::Applied, None);
+                }
+            }));
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap(), "pending as it looked");
+            assert!(!rig.marked("c-1"), "relayed: {relayed}");
+            *lock(&rig.host().inner.cancel_seam) = None;
+            drop(held_back);
+            rig.runs_again("m-1", "again").await;
+            assert_eq!(rig.was_told("first"), 0);
+            rig.close().await;
+        }
+    }
+
+    /// A run a Stop cancels before its dispatch never begins, and uses the
+    /// mark up: sent again, its message runs.
+    #[tokio::test]
+    async fn a_run_cancelled_before_its_dispatch_is_dropped_and_leaves_no_mark() {
+        let rig = Rig::new();
+        let held_back = rig.handle.command_drain_lock.lock().await;
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+        assert!(rig.marked("c-1"), "kept for its dispatch");
+        drop(held_back);
+        rig.host().drain_commands(&rig.handle).await;
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        assert!(!rig.marked("c-1"));
+        rig.runs_again("m-1", "again").await;
+        assert_eq!(rig.was_told("first"), 0, "never begun");
+        rig.close().await;
+    }
+
+    /// A send held for the turn's end is applied, and still on its way: a
+    /// Stop's mark on it stays with its row, and drops it as the row is
+    /// delivered once the turn is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_held_send_keeps_the_mark_that_drops_it_at_the_turns_end() {
+        let rig = Rig::new();
+        rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+        rig.until("the turn runs", || rig.was_told("first") == 1 && rig.core.sessions.turn_in_flight(CHAT)).await;
+        assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
+        rig.as_the_next_executes(|host| assert!(host.cancel_pending_prompt(CHAT, "c-2", "m-2").unwrap()));
+        // The agent takes no steers: this one waits for the turn's end.
+        rig.send(&SessionCommandEntry {
+            payload: SessionCommandPayload::Steer {
+                prompt: "second".into(),
+                prompt_prefix: None,
+                message_id: Some("m-2".into()),
+                only_if_running: false,
+                keep_if_orphaned: false,
+                non_preemptive: false,
+                attachments: Vec::new(),
+            },
+            ..pending_steer("c-2", "m-2", false)
+        });
+        assert_eq!(rig.resolved("c-2").await.1.as_deref(), Some(HELD_FOR_TURN));
+        // Its outcome is written, and what is done after that with it.
+        drop(rig.handle.command_drain_lock.lock().await);
+        assert!(rig.queued("m-2") && rig.marked("c-2"), "its row's, and its mark with it");
+        // A host's own stop: the queue is not cleared by it.
+        assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
+        rig.until("the row went", || !rig.queued("m-2") && !rig.marked("c-2")).await;
+        rig.runs_again("m-3", "third").await;
+        assert_eq!(rig.was_told("second"), 0, "stopped before it began");
+        rig.runs_again("m-2", "again").await;
+        rig.close().await;
+    }
+
+    /// A held row taken out unsent takes the Stop's mark on it along: its
+    /// message sent again later runs.
+    #[tokio::test]
+    async fn a_held_row_taken_out_unsent_takes_its_mark_along() {
+        for by in ["the Stop", "its owner", "the user"] {
+            let rig = Rig::new();
+            let held_back = rig.handle.command_drain_lock.lock().await;
+            // Paused, the queue delivers nothing by itself.
+            rig.send(&Rig::run("c-1", "m-1", "first"));
+            rig.host().hold_until_turn_end(&rig.handle, "m-1", "first", now_ms(), true, None, &[]).unwrap();
+            rig.handle.queue_paused.store(true, Ordering::Release);
+            assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+            rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+            assert!(rig.queued("m-1") && rig.marked("c-1"), "{by}: the premise");
+            match by {
+                "the Stop" => rig.host().cancel_held_sends(&rig.handle),
+                "its owner" => assert_eq!(rig.host().drop_queued_where(CHAT, |_| true).await.unwrap().len(), 1),
+                _ => assert!(rig.host().remove_queued_message(CHAT, "m-1").await.unwrap()),
+            }
+            assert!(!rig.queued("m-1") && !rig.marked("c-1"), "{by}");
+            drop(held_back);
+            rig.runs_again("m-1", "again").await;
+            rig.close().await;
+        }
+    }
+
+    /// A held row out of the queue may be on its way to its dispatch, which
+    /// has yet to look for the mark: it is left until that delivery is over,
+    /// then goes.
+    #[tokio::test]
+    async fn a_held_row_being_delivered_keeps_its_mark_until_it_is() {
+        let rig = Rig::new();
+        let _held_back = rig.handle.command_drain_lock.lock().await;
+        rig.send(&Rig::run("c-1", "m-1", "first"));
+        assert!(rig.host().cancel_pending_prompt(CHAT, "c-1", "m-1").unwrap());
+        let delivering = rig.handle.drain_lock.lock().await;
+        rig.host().resolve_command(&rig.handle, "c-1", SessionCommandStatus::Applied, Some(HELD_FOR_TURN));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert!(rig.marked("c-1"), "its dispatch may yet look");
+        drop(delivering);
+        rig.until("the mark goes", || !rig.marked("c-1")).await;
+        drop(_held_back);
+        rig.close().await;
     }
 }
 

@@ -4687,6 +4687,19 @@ impl Store {
         Ok(())
     }
 
+    /// The turn of this message, asked for in the record's `turn_id` (none:
+    /// one that names none), never began before the node stopped: it is over,
+    /// as cut, and its message runs again when asked for again. Whether it
+    /// was: not one that ended since, nor one asked for since in another
+    /// turn, and nothing of either is changed.
+    pub fn cut_unbegun(&self, thread: &ThreadId, id: &str, turn_id: Option<&TurnId>) -> anyhow::Result<bool> {
+        let cut = self.db().execute(
+            "UPDATE messages SET answered = 1, again = 1, prompt = '' WHERE thread = ?1 AND id = ?2 AND steer = 0 AND answered = 0 AND turn_id IS ?3",
+            params![thread.as_str(), id, turn_id.map(TurnId::as_str)],
+        )?;
+        Ok(cut > 0)
+    }
+
     /// The engine has shown the message in the thread's transcript. A
     /// steer's prompt is not read again; a turn's is, until it is over.
     pub fn message_arrived(&self, thread: &ThreadId, id: &str) -> anyhow::Result<()> {
@@ -6170,6 +6183,47 @@ mod tests {
         store.run_refused(&a.thread, "m1").unwrap();
         assert!(store.given_again(&a.thread, "m1", Some(&second)).unwrap());
         assert_eq!(says(), (false, false, Some(second.clone())));
+    }
+
+    /// A turn that never began is cut as the node starts only while its
+    /// message still waits in the very turn it was found in, named or not:
+    /// asked for since in another, or ended, nothing of it changes.
+    #[test]
+    fn a_turn_never_begun_is_cut_only_while_its_message_waits_in_it() {
+        let (store, _dir) = store();
+        let mut ids = IdGen::new();
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let add = |id: &str, steer: bool, turn_id: Option<&TurnId>| {
+            let message = MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: turn_id.cloned() };
+            store.add_message(&a.thread, &message).unwrap();
+        };
+        let says = |id: &str| {
+            let row = store.message(&a.thread, id).unwrap().unwrap();
+            (store.message_answered(&a.thread, id).unwrap(), store.may_run_again(&a.thread, id).unwrap(), row.turn_id, row.prompt)
+        };
+        for (at, own) in [Some(&first), None].into_iter().enumerate() {
+            let [waits, asked, ended] = ["waits", "asked", "ended"].map(|id| format!("{id}-{at}"));
+            for id in [&waits, &asked, &ended] {
+                add(id, false, own);
+            }
+            assert!(store.cut_unbegun(&a.thread, &waits, own).unwrap());
+            assert_eq!(says(&waits), (true, true, own.cloned(), String::new()));
+            assert!(!store.cut_unbegun(&a.thread, &waits, own).unwrap(), "once");
+
+            store.turn_asked_again(&a.thread, &asked, Some(&second)).unwrap();
+            assert!(!store.cut_unbegun(&a.thread, &asked, own).unwrap(), "{own:?}: asked for since in another turn");
+            assert_eq!(says(&asked), (false, false, Some(second.clone()), "hi".into()));
+
+            store.append(&a.thread, &[], &[], &[], std::slice::from_ref(&ended), "{}").unwrap();
+            assert!(!store.cut_unbegun(&a.thread, &ended, own).unwrap(), "{own:?}: its turn ran to its end");
+            assert_eq!(says(&ended), (true, false, own.cloned(), String::new()));
+        }
+        add("steer", true, None);
+        assert!(!store.cut_unbegun(&a.thread, "steer", None).unwrap(), "a steer starts none");
+        let left: Vec<String> = store.turns_not_ended(&a.thread).unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(left, ["asked-0", "asked-1"]);
     }
 
     #[test]

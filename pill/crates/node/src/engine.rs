@@ -1212,13 +1212,14 @@ impl Engine {
     /// A stop of the thread came while the run queued as `command` (for
     /// message `message`) was still waiting for the engine: if it still is,
     /// the engine is told to drop it when it gets to it, so the stopped work
-    /// never begins after the stop. True when it was still waiting.
+    /// never begins after the stop. True when it was still waiting. Taken up
+    /// just ahead of that, nothing of the cancel is left to drop the message
+    /// given again later ([`zeron_engine::DocHost::cancel_pending_prompt`]).
     pub fn cancel_waiting_run(&self, chat: &str, command: &str, message: &str) -> bool {
-        if !matches!(self.command_outcome(chat, command), Ok(None)) {
-            return false;
-        }
-        self.runtime.core().sessions.cancel_sent_messages(chat, vec![message.to_owned()]);
-        true
+        self.runtime.core().doc_host.cancel_pending_prompt(chat, command, message).unwrap_or_else(|err| {
+            tracing::warn!(chat, command, error = %err, "what the engine made of a run could not be read: not cancelled");
+            false
+        })
     }
 
     /// End a thread's processes. The thread stays. What they held open with
