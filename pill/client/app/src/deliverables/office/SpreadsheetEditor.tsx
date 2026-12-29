@@ -25,7 +25,6 @@
 // Delete sheet (never the last one shown). Each is one undo step.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
-import { supportsTopLayer } from "@ui-sdk/core";
 import { Toggle } from "@ui-sdk/solid/toggle";
 import { Menu, MenuCheckboxItem, MenuContent, MenuContextTrigger, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuShortcut, MenuTrigger, createMenuController } from "@ui-sdk/solid/menu";
 import { Menubar } from "@ui-sdk/solid/menubar";
@@ -350,7 +349,7 @@ function clientBox(el: Element | null | undefined): { left: number; top: number;
 type Box = Edges & { width: number; height: number };
 /**
  * What a box the browser tells of `table` (the grid, under its own CSS `zoom`), or of anything in it, is multiplied by to
- * be in the viewport's px, as its scroller's box is: 1, or the zoom in WebKit 18 and before (iOS 16 to 18), which tells
+ * be in the viewport's px, as its scroller's box is: 1, or the zoom in WebKit 18 and before (iOS 17 and 18), which tells
  * every edge there over the zoom (itm_01MAH8C9VPPNSSMJ5YATQEPF5Q). Known by the table's own width, which `offsetWidth`
  * gives unzoomed everywhere. Reads nothing at 100%.
  */
@@ -2476,12 +2475,6 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   }
 
   /**
-   * Where a filter's list and a cell's are drawn in a browser with no popover of its own (iOS 16): the app's frame, whose
-   * tones and corners they wear. Left to itself ui-sdk puts them in the page's body, where the frame's rules never reach
-   * them: the filter's had no surface, the sheet's cells read through it. Undefined, so in place, everywhere else.
-   */
-  const apartIn = () => (supportsTopLayer() ? undefined : (grid?.closest<HTMLElement>(".app") ?? undefined));
-  /**
    * What a column's filter list hangs from in WebKit 18 and before, the grid zoomed: its button's box in the viewport's px,
    * where the list is drawn (`boxOf`). Told over the zoom, it took the list up to 277px from the button. Undefined for the
    * button itself, in every other browser and at 100%. The button is looked up each time: another column's, pressed with the
@@ -2499,11 +2492,6 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       },
     };
   };
-  /**
-   * Whether the cell's list is drawn outside the grid (`apartIn`), where its px are the viewport's: so it is in a browser
-   * with no popover of its own (iOS 16). Known before it is drawn, too.
-   */
-  const listApart = () => !grid?.querySelector(".dlv-list-menu") && !supportsTopLayer();
   /** Whether the cell with the list is wider than the room the heads and the panes leave. */
   const listCellWide = () => {
     const cell = grid?.querySelector(".dlv-list-btn")?.closest("td[data-cell]");
@@ -2531,8 +2519,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
    * before, the grid zoomed, from its button as told below; else from the button itself (undefined). Drawn in the grid
    * there, the list is placed in the grid's own px; but the window is measured in the viewport's, so above 100% a list at
    * the foot ran on past it unseen. With no room for it under the button it hangs from as far above as ends it there. From
-   * the button's end alone: held in from that window's side, it would slide along the button below 100%. Drawn outside the
-   * grid (`listApart`), it is placed in the viewport's px, as the filter's is: told in the grid's, it stood up to 276px off.
+   * the button's end alone: held in from that window's side, it would slide along the button below 100%.
    */
   const listAnchor = () => {
     const wide = listWide();
@@ -2542,7 +2529,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     return {
       getBoundingClientRect: () => {
         const b = listButtonBox(btn, wide);
-        const k = listApart() ? 1 : boxScale(grid);
+        const k = boxScale(grid);
         if (k === 1) return { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top };
         const [end, top, bottom] = [b.right / k, b.top / k, b.bottom / k];
         const high = grid?.querySelector<HTMLElement>(".dlv-list-menu")?.offsetHeight ?? 0;
@@ -2555,7 +2542,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const listRoom = () => {
     const btn = zoom() === 100 ? null : grid?.querySelector(".dlv-list-btn");
     const k = boxScale(grid);
-    if (!btn || k <= 1 || listApart()) return undefined;
+    if (!btn || k <= 1) return undefined;
     const b = btn.getBoundingClientRect();
     return { "--u-pop-room": `${Math.floor(Math.max(b.top, window.innerHeight / k - b.bottom) - LIST_GAP - LIST_EDGE)}px` };
   };
@@ -5431,7 +5418,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             onFocusOut={(e) => {
               // Gone to another field: the editor Enter asked for and not open yet never opens over it.
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) opening = null;
-              // Nor the list asked for, unless that is what has the focus (in iOS 16 it is outside the grid).
+              // Nor the list asked for, unless that is what has the focus.
               if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget) && !inList(e.relatedTarget)) dropAwaited();
             }}
             onMouseUp={() => {
@@ -5681,7 +5668,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                       <Ic i="i-down" />
                                     </MenuTrigger>
                                     {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} container={apartIn()} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
                                       {/* By place: a list read again keeps its items, and the focus on one. */}
                                       <For each={rule()?.values ?? []} keyed={false}>
                                         {(v, i) => (
@@ -5721,7 +5708,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         {/* Another column's button pressed with the list open hands it that column alone: no `onOpenChange` comes. */}
         <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : closeFilter())} onPayloadChange={(c: unknown) => void (filterPop.isOpen() && openFilter(Number(c)))}>
           {/* On a phone the list is a sheet from the foot (the app's `pksh`), never a box hung from its column's edge. */}
-          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} container={apartIn()} anchor={filterAnchor()}>
+          <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} anchor={filterAnchor()}>
             <Show when={filterDraft()}>
               {(d) => (
                 <>
