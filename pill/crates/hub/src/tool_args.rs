@@ -491,25 +491,67 @@ pub(crate) fn from_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T
     })
 }
 
+/// The most characters of one step of a path said: past any field of the
+/// protocol's (35 the longest), so only a map's key, the caller's own text,
+/// is ever cut.
+const PATH_SEGMENT_CHARS: usize = 48;
+/// The most steps of a path said.
+const PATH_SEGMENTS_MOST: usize = 16;
+
 /// A path worth saying, as far as it is known (`parts[0].blocks[1]`): none
 /// at the arguments' top. Past a value serde buffered (a flattened field, a
 /// tagged enum's body) the path is unknown, and stops there.
 fn at(path: &serde_path_to_error::Path) -> Option<String> {
+    at_segments(&path.iter().collect::<Vec<_>>())
+}
+
+/// [`at`], of a path's steps: the first [`PATH_SEGMENTS_MOST`] of them, a
+/// `…` where more are known, each name made plain ([`plain_segment`]).
+fn at_segments(segments: &[&serde_path_to_error::Segment]) -> Option<String> {
     use serde_path_to_error::Segment;
     let mut at = String::new();
-    for segment in path {
+    for (step, segment) in segments.iter().enumerate() {
+        let more = step == PATH_SEGMENTS_MOST;
         match segment {
+            Segment::Seq { .. } if more => at.push('…'),
             Segment::Seq { index } => at.push_str(&format!("[{index}]")),
             Segment::Map { key: name } | Segment::Enum { variant: name } => {
                 if !at.is_empty() {
                     at.push('.');
                 }
-                at.push_str(name);
+                at.push_str(&if more { "…".to_owned() } else { plain_segment(name) });
             }
             Segment::Unknown => break,
         }
+        if more {
+            break;
+        }
     }
     (!at.is_empty()).then_some(at)
+}
+
+/// A step's name as a path says it: cut to [`PATH_SEGMENT_CHARS`], every
+/// character no field's name holds made a `?`. A field's is said as it is.
+fn plain_segment(name: &str) -> String {
+    let mut chars = name.chars();
+    let mut said: String = chars.by_ref().take(PATH_SEGMENT_CHARS).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' }).collect();
+    if chars.next().is_some() {
+        said.push('…');
+    }
+    said
+}
+
+/// Whether `path`, as far as it is known, is `steps`: told by the steps
+/// themselves, as two keys may be said alike once cut and made plain.
+fn same_segments(path: &serde_path_to_error::Path, steps: &[&serde_path_to_error::Segment]) -> bool {
+    use serde_path_to_error::Segment;
+    let known: Vec<&Segment> = path.iter().take_while(|segment| !matches!(segment, Segment::Unknown)).collect();
+    known.len() == steps.len()
+        && known.iter().zip(steps).all(|pair| match pair {
+            (Segment::Seq { index: a }, Segment::Seq { index: b }) => a == b,
+            (Segment::Map { key: a }, Segment::Map { key: b }) | (Segment::Enum { variant: a }, Segment::Enum { variant: b }) => a == b,
+            _ => false,
+        })
 }
 
 /// `err` said with its path first, when it has one.
@@ -539,18 +581,18 @@ fn holds_null_list(args: &Value) -> bool {
 fn null_listed<T: serde::de::DeserializeOwned>(path: &serde_path_to_error::Path, mut args: Value) -> Option<String> {
     use serde_path_to_error::Segment;
     let segments: Vec<&Segment> = path.iter().collect();
-    let whole = at(path)?;
     let within = match segments.split_last() {
-        Some((Segment::Seq { index: 0 }, field)) => whole.strip_suffix("[0]").map(|said| (field, said)),
+        Some((Segment::Seq { index: 0 }, field)) => Some(field),
         _ => None,
     };
-    let (field, said) = [within, Some((segments.as_slice(), whole.as_str()))]
-        .into_iter()
-        .flatten()
-        .find(|(field, said)| !said.is_empty() && value_at(&mut args, field).is_some_and(|value| matches!(value.as_array().map(Vec::as_slice), Some([Value::Null]))))?;
+    let (field, said) = [within, Some(segments.as_slice())].into_iter().flatten().find_map(|field| {
+        let said = at_segments(field)?;
+        let nulled = matches!(value_at(&mut args, field)?.as_array().map(Vec::as_slice), Some([Value::Null]));
+        nulled.then_some((field, said))
+    })?;
     *value_at(&mut args, field)? = Value::Array(Vec::new());
     let refused = serde_path_to_error::deserialize::<_, T>(args).err()?;
-    (at(refused.path())? == said).then(|| format!("`{said}`: pass a single value (or object) or omit it, not `[null]`"))
+    same_segments(refused.path(), field).then(|| format!("`{said}`: pass a single value (or object) or omit it, not `[null]`"))
 }
 
 /// The value in `args` a path names, where every step of it is known.
@@ -899,6 +941,46 @@ pub(crate) fn job_output_from_zero_hits() -> u64 {
     JOB_OUTPUT_FROM_ZERO.load(Ordering::Relaxed)
 }
 
+/// The most characters of a value the caller sent that a refusal says back.
+const ECHO_CHARS: usize = 64;
+
+/// `value` as a refusal says it back between backticks: its JSON, written no
+/// further than [`ECHO_CHARS`] characters (a `…` where there was more), with
+/// a backtick, a control character or a line separator made a `?`.
+fn clipped_json(value: &Value) -> String {
+    struct Clipped {
+        said: String,
+        left: usize,
+    }
+    impl std::fmt::Write for Clipped {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                // Refused, so nothing more of the value is written.
+                self.left = self.left.checked_sub(1).ok_or(std::fmt::Error)?;
+                self.said.push(if c == '`' || c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { '?' } else { c });
+            }
+            Ok(())
+        }
+    }
+    let mut out = Clipped { said: String::new(), left: ECHO_CHARS };
+    if std::fmt::Write::write_fmt(&mut out, format_args!("{value}")).is_err() {
+        out.said.push('…');
+    }
+    out.said
+}
+
+/// `text` as a refusal says it back between backticks: escaped, no more
+/// than [`ECHO_CHARS`] characters of that (a `…` where there was more), with
+/// a backtick made a `?`.
+fn clipped_escaped(text: &str) -> String {
+    let mut chars = text.chars().map(|c| if c == '`' { '?' } else { c }).flat_map(char::escape_debug);
+    let mut said: String = chars.by_ref().take(ECHO_CHARS).collect();
+    if chars.next().is_some() {
+        said.push('…');
+    }
+    said
+}
+
 /// `fields` of a `job_output` with `from: 0` read as `from: "head"`; an
 /// error (about the arguments) for any other `from` that is neither
 /// `"head"` nor `"tail"`.
@@ -913,11 +995,10 @@ fn job_output_from(fields: &mut Map<String, Value>) -> Result<(), String> {
             eprintln!("pill-hub: `job_output` sent `from: 0`, read as `from: \"head\"` ({hits} so far)");
             Ok(())
         }
-        Some(Value::Number(number)) => match number.as_u64() {
-            Some(offset) => Err(refused(&offset.to_string())),
-            None => Err(format!("{} (a whole number of bytes, 0 for the start), not `from: {number}`", refused("<N>"))),
-        },
-        Some(other) => Err(format!("{} (a whole number of bytes, 0 for the start), not `from: {other}`", refused("<N>"))),
+        Some(other) => Err(match other.as_u64() {
+            Some(offset) => refused(&offset.to_string()),
+            None => format!("{} (a whole number of bytes, 0 for the start), not `from: {}`", refused("<N>"), clipped_json(other)),
+        }),
     }
 }
 
@@ -948,8 +1029,10 @@ fn labels_listed(tool: &str, fields: &mut Map<String, Value>) -> Result<(), Stri
     let mut labels = Map::new();
     for (at, label) in listed.iter().enumerate() {
         let Value::String(label) = label else { return Err(refused(format!("`labels[{at}]` is no `\"key=value\"` string"))) };
-        let Some((key, value)) = label.split_once('=') else { return Err(refused(format!("`labels[{at}]` (`{}`) has no `=`", label.escape_debug()))) };
-        pill_proto::board::check_label_key(key).map_err(|why| refused(format!("`labels[{at}]`: {why}")))?;
+        let Some((key, value)) = label.split_once('=') else { return Err(refused(format!("`labels[{at}]` (`{}`) has no `=`", clipped_escaped(label)))) };
+        // Its own words say the key whole, however long and whatever is in it.
+        pill_proto::board::check_label_key(key)
+            .map_err(|_| refused(format!("`labels[{at}]`: a label key is lowercase, starts with a letter and is at most 64 characters: `{}`", clipped_escaped(key))))?;
         pill_proto::board::check_label_value(value).map_err(|why| refused(format!("`labels[{at}]`: {why}")))?;
         if labels.insert(key.to_owned(), Value::String(value.to_owned())).is_some() {
             return Err(refused(format!("`labels[{at}]` says `{key}` again")));
@@ -2323,6 +2406,66 @@ mod tests {
         assert!(from_args::<Asked>(json!({ "parent": null, "labels": ["a"] })).is_ok());
     }
 
+    /// A path said names a map's keys, the caller's own text: each cut and
+    /// made plain, and no more than [`PATH_SEGMENTS_MOST`] steps of it.
+    #[test]
+    fn a_path_said_is_cut_and_made_plain() {
+        let dirty = "a\nb\u{1b}[1m`c`: d é";
+        let long = "k".repeat(PATH_SEGMENT_CHARS + 1);
+        for (key, plain) in [
+            ("area", "area".to_owned()),
+            (dirty, "a?b??1m?c???d??".to_owned()),
+            (&long[1..], long[1..].to_owned()),
+            (long.as_str(), format!("{}…", &long[1..])),
+        ] {
+            let why = super::command("board.post", json!({ "body": "Hi", "labels": { (key): 7 } })).unwrap_err();
+            assert!(why.starts_with(&format!("labels.{plain}: invalid type: integer `7`")), "{key:?}: {why}");
+            let why = from_args::<HashMap<String, HashMap<String, u32>>>(json!({ (key): { "n": "x" } })).unwrap_err().to_string();
+            assert!(why.starts_with(&format!("{plain}.n: invalid type: string \"x\"")), "{key:?}: {why}");
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Nest {
+            next: Option<Box<Nest>>,
+            list: Option<Vec<Nest>>,
+            n: Option<u32>,
+            parent: Option<pill_proto::ThreadParent>,
+        }
+        // `inner`, under `steps` of `next`.
+        let nested = |steps: usize, inner: Value| {
+            let args = (0..steps).fold(inner, |args, _| json!({ "next": args }));
+            from_args::<Nest>(args).unwrap_err().to_string()
+        };
+        let next = |steps: usize| vec!["next"; steps].join(".");
+        let most = PATH_SEGMENTS_MOST;
+        let whole = nested(most - 1, json!({ "n": "x" }));
+        assert!(whole.starts_with(&format!("{}.n: invalid type", next(most - 1))), "{whole}");
+        for steps in [most, most + 1, 40] {
+            let cut = nested(steps, json!({ "n": "x" }));
+            assert!(cut.starts_with(&format!("{}.…: invalid type", next(most))), "{steps}: {cut}");
+        }
+        let cut = nested(most - 1, json!({ "list": [{ "n": "x" }] }));
+        assert!(cut.starts_with(&format!("{}.list…: invalid type", next(most - 1))), "{cut}");
+        // A `[null]` past the last step said is still told.
+        assert_eq!(nested(40, json!({ "parent": [null] })), format!("`{}.…`: pass a single value (or object) or omit it, not `[null]`", next(most)));
+    }
+
+    /// A `[null]` under a key the caller made up is told by the path itself,
+    /// never by how it is said: a list's own null stays serde's to refuse
+    /// though another key, refused too, is said alike.
+    #[test]
+    fn a_null_in_a_list_is_told_by_its_path_not_by_how_it_is_said() {
+        let long = "k".repeat(PATH_SEGMENT_CHARS);
+        for (first, other, plain) in [("a\nb".to_owned(), "a`b".to_owned(), "a?b".to_owned()), (format!("{long}1"), format!("{long}2"), format!("{long}…"))] {
+            assert_eq!((plain_segment(&first), plain_segment(&other)), (plain.clone(), plain.clone()), "the premise");
+            let why = from_args::<HashMap<String, Vec<String>>>(json!({ (first.as_str()): [null], (other.as_str()): 7 })).unwrap_err().to_string();
+            assert!(why.starts_with(&format!("{plain}[0]: invalid type: null")) && !why.contains("single value"), "{why}");
+            // Where one value goes under it, it is told, said plain.
+            let why = from_args::<HashMap<String, pill_proto::Holder>>(json!({ (first.as_str()): [null] })).unwrap_err().to_string();
+            assert_eq!(why, format!("`{plain}`: pass a single value (or object) or omit it, not `[null]`"));
+        }
+    }
+
     /// Hill-Climb Wave 16B: the kinds a union tells apart are read from the
     /// schema a thread is served, at the place a refusal names; a field held
     /// to no words, a path the schema does not have and an open branch give
@@ -2921,6 +3064,29 @@ mod tests {
         }
     }
 
+    /// A listed label refused is said back cut to [`ECHO_CHARS`] and with
+    /// nothing in it that ends the backticks it is between, with no `=` or
+    /// for its key.
+    #[test]
+    fn a_listed_label_refused_is_said_back_cut_and_made_plain() {
+        let cut = |c: &str| format!("{}…", c.repeat(ECHO_CHARS));
+        let no_equals = |label: &str| format!("`labels[1]` (`{label}`) has no `=`");
+        let bad_key = |key: &str| format!("`labels[1]`: a label key is lowercase, starts with a letter and is at most 64 characters: `{key}`");
+        for (label, says) in [
+            ("x".repeat(ECHO_CHARS), no_equals(&"x".repeat(ECHO_CHARS))),
+            ("x".repeat(5_000), no_equals(&cut("x"))),
+            ("a\nb\u{1b}c`d\u{2028}".to_owned(), no_equals(r"a\nb\u{1b}c?d\u{2028}")),
+            (format!("{}=v", "k".repeat(ECHO_CHARS + 1)), bad_key(&cut("k"))),
+            (format!("{}=v", "K".repeat(5_000)), bad_key(&cut("K"))),
+            ("a\nb\u{1b}c`d=v".to_owned(), bad_key(r"a\nb\u{1b}c?d")),
+            ("Kind=bug".to_owned(), bad_key("Kind")),
+        ] {
+            let mut args = json!({ "body": "Hi", "labels": ["k=v", label] });
+            let why = normalized("board_post", &mut args).expect_err("refused");
+            assert!(why.ends_with(&format!(", not a list; {says}")), "{label:?}: {why}");
+        }
+    }
+
     /// A `job_start` in a sandbox already running, by name, with `keep:
     /// true` is read as not kept, and passes the sandbox's checks; with a
     /// base, a warm base or a time to live beside the name it is still
@@ -3034,6 +3200,29 @@ mod tests {
                 normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
                 assert_eq!(args, sent, "{tool}");
             }
+        }
+    }
+
+    /// A `from` refused is said back as JSON, cut to [`ECHO_CHARS`] and with
+    /// nothing in it that ends the backticks it is between.
+    #[test]
+    fn a_job_output_from_refused_is_said_back_cut_and_made_plain() {
+        let cut = |json: String| format!("{}…", json.chars().take(ECHO_CHARS).collect::<String>());
+        let numbers = Value::from(vec![7; 10_000]);
+        let object = json!({ "at": { "deep": vec!["x"; 10_000] } });
+        for (from, says) in [
+            (json!("x".repeat(ECHO_CHARS - 2)), format!("\"{}\"", "x".repeat(ECHO_CHARS - 2))),
+            (json!("x".repeat(ECHO_CHARS - 1)), format!("\"{}…", "x".repeat(ECHO_CHARS - 1))),
+            (json!("é".repeat(100_000)), format!("\"{}…", "é".repeat(ECHO_CHARS - 1))),
+            (numbers.clone(), cut(numbers.to_string())),
+            (object.clone(), cut(object.to_string())),
+            (json!("a`b` c"), "\"a?b? c\"".to_owned()),
+            (json!({ "`": "`" }), "{\"?\":\"?\"}".to_owned()),
+            (json!("a\n\u{1b}\u{7f}\u{85}\u{2028}\u{2029}b"), r#""a\n\u001b????b""#.to_owned()),
+        ] {
+            let mut args = json!({ "job": JOB, "from": from });
+            let why = normalized("job_output", &mut args).expect_err("refused");
+            assert!(why.ends_with(&format!("(a whole number of bytes, 0 for the start), not `from: {says}`")), "{why}");
         }
     }
 

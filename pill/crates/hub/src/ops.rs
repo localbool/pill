@@ -228,8 +228,24 @@ fn object(arguments: &Value, tool: &str) -> Result<serde_json::Map<String, Value
 
 fn handle(value: &Value, name: &str) -> Result<String, String> {
     let id = value.as_str().map(str::trim).filter(|id| !id.is_empty()).ok_or_else(|| format!("`{name}` is an operation's handle, as text"))?;
-    Kind::of(id).ok_or_else(|| format!("{id} is no operation handle: a consult's starts `cst_`, a job's `job_`, a peer question's `pa_`"))?;
+    Kind::of(id).ok_or_else(|| format!("{} is no operation handle: a consult's starts `cst_`, a job's `job_`, a peer question's `pa_`", plain_handle(id)))?;
     Ok(id.to_owned())
+}
+
+/// The most characters of a handle a refusal says back: past any real one
+/// (a prefix and an id of 26).
+const HANDLE_CHARS: usize = 48;
+
+/// `id` as a refusal says it back: the caller's own text, so cut to
+/// [`HANDLE_CHARS`] and every character no handle holds made a `?`. A real
+/// handle is said as it is.
+fn plain_handle(id: &str) -> String {
+    let mut chars = id.chars();
+    let mut said: String = chars.by_ref().take(HANDLE_CHARS).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' }).collect();
+    if chars.next().is_some() {
+        said.push('…');
+    }
+    said
 }
 
 /// How an `op_wait` is called, said where it named no operation.
@@ -365,8 +381,10 @@ const PEER_WHY_MOST: usize = 400;
 /// (the hub restarted since, or it was let go long ago), is said so.
 const PEER_SETTLED_BEFORE: &str = "It is no longer open: it came back earlier, into this thread";
 
-fn no_such(id: &str) -> String {
-    format!("there is no operation {id} of this thread")
+/// What an `op_wait` or `op_cancel` is told of a handle that names no
+/// operation of its thread: the same whether it is another thread's or none.
+pub(crate) fn no_such(id: &str) -> String {
+    format!("there is no operation {} of this thread", plain_handle(id))
 }
 
 /// `said`, saying whether its thread had it already.
@@ -1039,7 +1057,7 @@ impl HubOps {
             }),
             Some(Kind::Job) => Ok(Handle::Job(Box::new(self.attach_job(thread, id).await?))),
             Some(Kind::PeerAsk) => self.attach_peer(thread, id).await,
-            None => Err(format!("{id} is no operation handle")),
+            None => Err(format!("{} is no operation handle", plain_handle(id))),
         }
     }
 
@@ -1789,7 +1807,7 @@ impl HubOps {
             }
             Some(Kind::Job) => self.cancel_job(thread, &id, held).await,
             Some(Kind::PeerAsk) => self.cancel_peer(thread, &id, reason, held).await,
-            None => Err(format!("{id} is no operation handle")),
+            None => Err(format!("{} is no operation handle", plain_handle(&id))),
         }
     }
 }
@@ -2027,6 +2045,30 @@ mod tests {
         assert_eq!(refused(&["a`b\nc\u{1b}d é"]), said("`a?b?c?d??` is no argument"));
     }
 
+    /// A handle refused is the caller's own text: said back cut to
+    /// [`HANDLE_CHARS`] and made plain, by a wait and a cancel alike.
+    #[test]
+    fn a_handle_that_is_none_is_said_back_cut_and_made_plain() {
+        let kinds = "is no operation handle: a consult's starts `cst_`, a job's `job_`, a peer question's `pa_`";
+        for (id, plain) in [
+            ("run_1".to_owned(), "run_1".to_owned()),
+            ("run\n1\u{1b}[0m`a b`é".to_owned(), "run?1??0m?a?b??".to_owned()),
+            ("run\r\n\"x\"".to_owned(), "run???x?".to_owned()),
+            ("r".repeat(HANDLE_CHARS), "r".repeat(HANDLE_CHARS)),
+            ("r".repeat(HANDLE_CHARS + 1), format!("{}…", "r".repeat(HANDLE_CHARS))),
+            ("é".repeat(5_000), format!("{}…", "?".repeat(HANDLE_CHARS))),
+        ] {
+            let said = format!("{plain} {kinds}");
+            assert_eq!(parse_wait(&json!({ "id": id })).unwrap_err(), said, "{id:?}");
+            assert_eq!(parse_wait(&json!({ "op": id })).unwrap_err(), said, "{id:?}");
+            assert_eq!(parse_wait(&json!({ "ids": ["cst_1", id] })).unwrap_err(), said, "{id:?}");
+            assert_eq!(parse_cancel(&json!({ "id": id })).unwrap_err(), said, "{id:?}");
+        }
+        // One that names a kind is kept whole, to be looked up as sent.
+        let long = format!("job_{}", "x\n".repeat(100));
+        assert_eq!(parse_wait(&json!({ "id": long })).unwrap().ids, [long.trim()]);
+    }
+
     /// However it says how long, a wait is held no longer than its node
     /// waits for it: a node reads `wait_ms` alone, [`WAIT_DEFAULT`] when it
     /// is not there (`op_wait_within` of the node's `tools.rs`, whose test
@@ -2072,6 +2114,28 @@ mod tests {
             }
         }
         assert_eq!(ops.calls_kept(), 0, "a call held while it runs is let go with it");
+    }
+
+    /// A handle of any kind that names nothing of the thread's is said back
+    /// cut and made plain, a consult's as a job's and a peer question's; a
+    /// real one is said whole.
+    #[tokio::test]
+    async fn an_unknown_handle_is_said_back_cut_and_made_plain_whatever_its_kind() {
+        let ops = HubOps::new(Arc::default());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        for prefix in ["cst_", "job_", "pa_"] {
+            let real = format!("{prefix}01ARZ3NDEKTSV4RRFFQ69G5FAV");
+            for (id, plain) in [
+                (real.clone(), real),
+                (format!("{prefix}a\nb\u{1b}[1m`c` é"), format!("{prefix}a?b??1m?c???")),
+                (format!("{prefix}{}", "x".repeat(5_000)), format!("{prefix}{}…", "x".repeat(HANDLE_CHARS - prefix.len()))),
+            ] {
+                for tool in TOOLS {
+                    let (content, error) = ops.call(&thread, "c1", tool, &AssistantCaller::Work, &json!({ "id": id })).await;
+                    assert_eq!((content.as_str(), error), ("", Some(format!("there is no operation {plain} of this thread"))), "{tool} {id:?}");
+                }
+            }
+        }
     }
 
     /// A trusted contact's conversation that runs tools, as it reads now,

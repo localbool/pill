@@ -2843,7 +2843,7 @@ pub enum Attached {
 /// What an `op_wait` or `op_cancel` is told of an id that is not a consult
 /// of its thread: the same whether it is another thread's or none.
 fn no_such(id: &str) -> String {
-    format!("there is no operation {id} of this thread")
+    crate::ops::no_such(id)
 }
 
 /// A consult settled already, as `op_cancel` says it.
