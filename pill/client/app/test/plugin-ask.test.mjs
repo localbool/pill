@@ -25,7 +25,7 @@ const P = await load("asks/PluginAsk", {
   "../kit": "const Facts = null;",
   "../settings/integrations/api": "const useMachines = () => () => [], useCatalog = () => () => [];",
   "../settings/integrations/pluginMachine": "const pluginShut = () => undefined;",
-  "../settings/integrations/PluginRuns": "const DetailGroups = null, DetailsFold = null, Lines = null, NETWORK_OFFLINE = 'None', NEVER = 'Cannot use it', SETUP_HELP = () => 'Run when you set it up, outside the limits agents are held to.', called = null, code = null, hashed = null, named = null, otherMachinesSays = null, portLine = null, setting = null, slashed = null, spaced = null, worded = null;",
+  "../settings/integrations/PluginRuns": "const DetailGroups = null, DetailsFold = null, Lines = null, NETWORK_OFFLINE = 'None', NEVER = 'Cannot use it', SETUP_HELP = () => 'Run when you set it up, outside the limits agents are held to.', called = null, code = null, hashed = null, named = null, otherMachinesFact = (k, says) => ({ k, ...says }), otherMachinesSays = null, portLine = null, setting = null, slashed = null, spaced = null, worded = null;",
 });
 
 test("it says what it asks and what a yes does, and what it is about", () => {
@@ -210,6 +210,26 @@ test("what of its machine's own it uses: each line by whose words it is, one pat
   // What of it is not sandboxed: a line of its own under who may use it, both the hub's.
   const others = P.pluginSaid(approve([meta("", [["Other machines", "Can use it through Studio\nTriggers not sandboxed"]])])).shown[0];
   assert.deepEqual(by(others), [["hub", "Can use it through Studio"], ["hub", "Triggers not sandboxed"]]);
+});
+
+test("itm_01MB00TYSCGKXF821RDPYJYA4J: what is not sandboxed is still said where its machine lets no other in", () => {
+  const facts = (lines) => {
+    const said = P.pluginSaid(approve([meta("", [...SHOWN.filter(([k]) => k !== "Other machines"), ["Other machines", lines]]), meta("Other machines", [["Access", lines], ["Network", "None"]])]));
+    return [said.shown.find((f) => f.k === "Other machines"), said.groups[0].facts.find((f) => f.k === "Access")];
+  };
+  const SAYS = { cannot: { v: "Cannot use it yet", help: "Not supported on Studio." }, offline: { v: "Not known yet", help: "Studio is offline." }, unknown: { v: "Not known yet", help: "Waiting to hear from Studio." } };
+  const held = "Can use it through Studio", out = `${held}\nTriggers not sandboxed`;
+  // The record's own second line, under both labels; a tool with none says none.
+  for (const [why, says] of Object.entries(SAYS)) {
+    assert.deepEqual(facts(out).map((f) => P.othersFact(f, { why, says })), [{ k: "Other machines", ...says, also: "Triggers not sandboxed" }, { k: "Access", ...says, also: "Triggers not sandboxed" }], why);
+    assert.deepEqual(facts(held).map((f) => P.othersFact(f, { why, says })), [{ k: "Other machines", ...says }, { k: "Access", ...says }], why);
+    assert.deepEqual(facts("Cannot use it until approved").map((f) => P.othersFact(f, { why, says }).also), [undefined, undefined], "one to add in test");
+  }
+  // On a machine that is gone nothing of it runs.
+  const says = { v: "Cannot use it", help: "Its machine is gone." };
+  assert.deepEqual(P.othersFact(facts(out)[0], { why: "gone", says }), { k: "Other machines", ...says });
+  // It is what draws both.
+  assert.match(source("asks/PluginAsk.tsx"), /\(f\.k === OTHERS \|\| f\.k === ACCESS\) && !f\.asIs \? shut\(\) : null;\n    return now \? othersFact\(f, now\) : detailFact\(f\);/);
 });
 
 test("its groups, labels and notes are Settings' own", () => {

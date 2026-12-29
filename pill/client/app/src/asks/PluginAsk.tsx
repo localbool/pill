@@ -23,8 +23,9 @@ import { Facts } from "../kit";
 import type { Fact } from "../kit";
 import { useCatalog, useMachines } from "../settings/integrations/api";
 import { pluginShut } from "../settings/integrations/pluginMachine";
-import { DetailGroups, DetailsFold, Lines, SETUP_HELP, called, code, hashed, named, otherMachinesSays, portLine, setting, slashed, spaced, worded } from "../settings/integrations/PluginRuns";
+import { DetailGroups, DetailsFold, Lines, SETUP_HELP, called, code, hashed, named, otherMachinesFact, otherMachinesSays, portLine, setting, slashed, spaced, worded } from "../settings/integrations/PluginRuns";
 import type { DetailGroup, Line } from "../settings/integrations/PluginRuns";
+import type { ShutWhy } from "../settings/integrations/Detail";
 import { splitFields } from "./fields";
 import { TRUNCATED, commandOf, hasTruncated, pluginAsked } from "./native";
 import "../design/integrations.css";
@@ -204,6 +205,16 @@ export function gateOf(said: PluginSaid): { mode: "cli" | "stdio_mcp"; offline: 
   return { mode, offline: of(said.groups.find((g) => g.name === OTHERS)?.facts ?? [], "Network") === OFFLINE };
 }
 
+/**
+ * Whether other machines may use it, as its machine stands (`shut`): that in place of what a yes would do, and what of it
+ * is not sandboxed after it, in the record's own words (its second line), as Settings says it. On a machine that is gone
+ * nothing runs, sandboxed or not.
+ */
+export function othersFact(f: SaidFact, shut: { why: ShutWhy; says: ReturnType<typeof otherMachinesSays> }): Fact {
+  const also = shut.why === "gone" ? undefined : f.lines[1];
+  return otherMachinesFact(f.k, { ...shut.says, ...(also ? { also } : {}) });
+}
+
 /** `older`: draws the blocks of a hub from before the groups, folded away. */
 export function PluginAsk(props: { part: Row; live: boolean; older: (blocks: Row[]) => JSX.Element }): JSX.Element {
   const machines = useMachines();
@@ -212,16 +223,19 @@ export function PluginAsk(props: { part: Row; live: boolean; older: (blocks: Row
   useCatalog();
   const said = createMemo(() => pluginSaid(props.part));
   /** Why its machine lets no other in, whatever he answers: said in place of what a yes would do, while he may still answer. */
-  const shut = createMemo((): Partial<Fact> | null => {
+  const shut = createMemo((): Parameters<typeof othersFact>[1] | null => {
     const gate = props.live ? gateOf(said()) : null;
     const node = str(commandOf(props.part)?.args.node);
     const on = said().shown.find((f) => f.k === "Runs on")?.lines[0];
     if (!gate || !node || !on) return null;
     const runs = { mode: gate.mode, offline: gate.offline } as Parameters<typeof pluginShut>[0]["runs"];
     const why = pluginShut({ runs }, node, machines(), machines.loaded());
-    return why ? otherMachinesSays(pluginAsked(props.part) === "add" ? "test" : "on", on, { mode: gate.mode, local_host_only: false }, why) : null;
+    return why ? { why, says: otherMachinesSays(pluginAsked(props.part) === "add" ? "test" : "on", on, { mode: gate.mode, local_host_only: false }, why) } : null;
   });
-  const standing = (f: SaidFact): Fact => ({ ...detailFact(f), ...((f.k === OTHERS || f.k === ACCESS) && !f.asIs && shut() ? shut()! : {}) });
+  const standing = (f: SaidFact): Fact => {
+    const now = (f.k === OTHERS || f.k === ACCESS) && !f.asIs ? shut() : null;
+    return now ? othersFact(f, now) : detailFact(f);
+  };
   // Each beside its label, however long: they are read down one edge.
   const facts = createMemo(() => said().shown.map((f): Fact => ({ ...standing(f), long: false })));
   const groups = createMemo((): DetailGroup[] => said().groups.map((g) => ({ name: g.name, facts: g.facts.map(standing) })));

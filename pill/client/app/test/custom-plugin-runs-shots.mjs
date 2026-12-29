@@ -29,7 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
-import { factsMisread } from "./plugin-ask-world.mjs";
+import { NOT_HELD, SHUT, factsMisread, linesMisread } from "./plugin-ask-world.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
@@ -740,8 +740,12 @@ async function signIns(app, tag) {
   }
 }
 
-/** What one uses of its machine's own: its page and Approve's confirm open at it, and Allow's confirm once approved. */
-async function uses(app, tag, conn) {
+/**
+ * What one uses of its machine's own: its page and Approve's confirm open at it, and Allow's confirm once approved. Then
+ * Approve's confirm where its machine lets no other in, shut and open at Access: what is not sandboxed is said there too,
+ * after why (`linesMisread`). Here, not in `shut`, so that pictures of this plugin are never taken without those states.
+ */
+async function uses(app, tag, mode, conn) {
   const GROUP = `.um-int-tech-g[aria-label="Machine access"]`;
   const at = (scope) => app.run(`(() => { const e = document.querySelector(${J(`${scope} ${GROUP}`)}); e?.scrollIntoView({ block: 'center' }); return !!e; })()`);
   await settings(app, "integrations", "plugins", NOTEDESK);
@@ -763,6 +767,33 @@ async function uses(app, tag, conn) {
     await shot(app, "u-notedesk-approve-uses", null, tag);
   } else missed.push(`u-notedesk-approve-${tag}: no Approve`);
   await cancel(app);
+  for (const gate of ["cannot", "unknown", "offline"]) {
+    const name = `u-notedesk-${gate}-approve`, want = [...SHUT[gate]("Studio server"), NOT_HELD];
+    // The page offers no Approve for a machine that is away, only until it knows it is: read, not pictured.
+    const take = gate !== "offline";
+    await reload(app, mode, gate);
+    await settings(app, "integrations", "plugins", NOTEDESK);
+    await app.until(`!!document.querySelector('${PAGE} ${TRIGGER}')`, 12_000).catch(() => {});
+    if (!(await press(app, PAGE, "Approve"))) {
+      missed.push(`${name}-${tag}: no Approve`);
+      continue;
+    }
+    const lines = async (k) => {
+      for (const w of (await app.run(linesMisread(`document.querySelector('${APPROVE}')`, k, want))) ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
+    };
+    await app.until(`(document.querySelector('.u-sheet ${APPROVE}')?.textContent ?? '').includes(${J(want[1])})`, 12_000).catch(() => {});
+    await folded(app, APPROVE, name, tag);
+    await agreedTo(app, `document.querySelector('${APPROVE}')`, name, tag);
+    await lines("Other machines");
+    if (take) await shot(app, name, null, tag);
+    await unfold(app, APPROVE, `${name}-access`, tag);
+    await agreedTo(app, `document.querySelector('${APPROVE}')`, `${name}-access`, tag);
+    await lines("Access");
+    await app.run(`[...document.querySelectorAll('${APPROVE} .um-int-tech dt')].find((d) => d.textContent === 'Access')?.scrollIntoView({ block: 'center' })`);
+    if (take) await shot(app, `${name}-access`, null, tag);
+    await cancel(app);
+  }
+  await reload(app, mode, "open");
   if (!conn) return void missed.push(`u-notedesk-confirm-${tag}: no connection`);
   cmd(app.hub, "integration.update", { connection: conn, proxy_allowed: false });
   await settings(app, "integrations", "plugins", NOTEDESK_OK);
@@ -822,7 +853,7 @@ for (const [view, width, height, finger] of VIEWS) {
       else missed.push(`host-${tag}: no connection`);
       await run("signins", () => signIns(app, tag));
       await run("kinds", () => kinds(app, tag, made));
-      await run("uses", () => uses(app, tag, made[NOTEDESK_OK]));
+      await run("uses", () => uses(app, tag, mode, made[NOTEDESK_OK]));
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);

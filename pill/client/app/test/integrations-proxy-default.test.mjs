@@ -191,7 +191,7 @@ test("m1: a plugin kept to its machine says so; a tool's and an MCP server's fac
   // As a fact, each on a line of its own, in the details and in Approve's confirm alike; one line is words alone.
   assert.equal(others(runs("cli"))[0].v, THROUGH);
   const drawn = source("settings/integrations/PluginRuns.tsx");
-  assert.ok(drawn.includes("v: also ? <Lines lines={[v, also]} /> : v"));
+  assert.ok(drawn.includes('v: <Lines lines={[v, ...(help ? [<span class="um-int-runs-why">{help}</span>] : []), also]} />'), "why between them, never after what is not sandboxed");
   assert.ok(drawn.includes('others.push(otherMachinesFact("Access", otherMachinesSays('));
   assert.ok(plugin.includes('[otherMachinesFact("Other machines", pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut)'));
 });

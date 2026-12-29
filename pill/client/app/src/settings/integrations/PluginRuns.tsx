@@ -200,24 +200,32 @@ export function outsideSandbox(r: Partial<Pick<PluginRuns, "mode" | "local_host_
 /**
  * Whether other machines may use it, as a fact. A hosted server's is the hub's own call for every machine (r1), but only
  * once it is approved: in test no agent may use it. `also`: what of it runs there unconfined (`outsideSandbox`), a line of
- * its own. `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until approved" where
- * approving would not let them, and one that is away or not heard from is never said to be one that cannot.
+ * its own; it stands however its machine does, unless that machine is gone: he may approve it while it is away, and what
+ * is not sandboxed asks for no sandbox. `shut`: why its machine lets none in whatever the owner says (`pluginShut`):
+ * never "until approved" where approving would not let them, and one that is away or not heard from is never said to be
+ * one that cannot.
  */
 export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>, shut?: ShutWhy): { v: string; also?: string; help?: string } {
   if (r?.mode === "remote_mcp") return { v: at === "test" ? unapproved() : HOSTED_EVERYWHERE() };
   if (at === "off") return { v: t("settingsInline.pluginRuns.cannotUse") };
   if (shut === "gone") return { v: t("settingsInline.pluginRuns.cannotUse"), help: t("settingsInline.catalog.machineGone3") };
-  if (shut === "cannot") return { v: t("settingsInline.pluginRuns.cannotUseYet"), help: t("settingsInline.pluginRuns.notSupported", { machine }) };
-  if (shut === "offline") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.offline", { machine }) };
-  if (shut === "unknown") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.waitingHear", { machine }) };
+  const out = at === "on" ? outsideSandbox(r) : undefined;
+  const also = out ? { also: t(out === "server" ? "settingsInline.pluginRuns.notSandboxed" : "settingsInline.pluginRuns.triggersNotSandboxed") } : {};
+  if (shut === "cannot") return { v: t("settingsInline.pluginRuns.cannotUseYet"), help: t("settingsInline.pluginRuns.notSupported", { machine }), ...also };
+  if (shut === "offline") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.offline", { machine }), ...also };
+  if (shut === "unknown") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.waitingHear", { machine }), ...also };
   if (at === "test") return { v: unapproved() };
-  const out = outsideSandbox(r);
-  return { v: t("settingsInline.pluginRuns.canUseThrough", { machine }), ...(out ? { also: t(out === "server" ? "settingsInline.pluginRuns.notSandboxed" : "settingsInline.pluginRuns.triggersNotSandboxed") } : {}) };
+  return { v: t("settingsInline.pluginRuns.canUseThrough", { machine }), ...also };
 }
 
-/** The same as a fact: what is not sandboxed under who may use it, as bright, never the wrapped end of its line. */
+/**
+ * The same as a fact: what is not sandboxed under who may use it, as bright, never the wrapped end of its line. With a
+ * reason too, the reason stands between them, under the word it explains and drawn as a fact's help is: after both it
+ * would read as why the triggers are not sandboxed.
+ */
 export function otherMachinesFact(k: string, { v, also, help }: ReturnType<typeof otherMachinesSays>): Fact {
-  return { k, v: also ? <Lines lines={[v, also]} /> : v, ...(help ? { help } : {}) };
+  if (!also) return { k, v, ...(help ? { help } : {}) };
+  return { k, v: <Lines lines={[v, ...(help ? [<span class="um-int-runs-why">{help}</span>] : []), also]} /> };
 }
 
 /** A value of code, a line each. */

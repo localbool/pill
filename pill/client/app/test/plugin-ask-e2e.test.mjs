@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { J, rows, waitFor } from "./asks-interactive-world.mjs";
-import { TICK, TIDES, factsMisread, rowOf, rowsShown, seedPluginAsks } from "./plugin-ask-world.mjs";
+import { NOT_HELD, SHUT, TICK, TIDES, factsMisread, linesMisread, rowOf, rowsShown, seedPluginAsks } from "./plugin-ask-world.mjs";
 
 const page = (id) => `document.querySelector('.main.akv[data-ask=${J(id)}]')`;
 const FOLD = ".um-int-tech > .u-fold-t";
@@ -162,7 +162,7 @@ test("plugin asks: a machine that holds no call from elsewhere is said so, never
   process.env.PILL_STAND_IN_PLUGINS = "unconfined";
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
-    const { asks } = seedPluginAsks(app.hub, app.world.projects[0]);
+    const { asks } = seedPluginAsks(app.hub, app.world.projects[0], ["notedesk"]);
     const project = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
     // The first screen opened, as from a notification: no list before it has read what the machine can do.
     for (const ask of [asks.shipyard, asks.add]) {
@@ -170,6 +170,18 @@ test("plugin asks: a machine that holds no call from elsewhere is said so, never
       await app.until(`${page(ask.id)}?.querySelector('.rbk-plg')?.textContent.includes('Cannot use it yet')`, 20_000);
       assert.deepEqual((await app.run(read(page(ask.id)))).facts.slice(0, 4), shown("Cannot use it yet", "Not supported on Studio server."));
     }
+    // One whose triggers run outside the sandbox says that too, after why, unfolded and under Access, and on its card.
+    const three = [...SHUT.cannot("Studio server"), NOT_HELD], ask = asks.notedesk, el = page(ask.id);
+    await app.run(`__pill.go(${J({ project, screen: { kind: "needs", ask: ask.id } })})`);
+    await app.until(`${el}?.querySelector('.rbk-plg')?.textContent.includes('Cannot use it yet')`, 20_000);
+    assert.deepEqual(await app.run(linesMisread(el, "Other machines", three)), []);
+    await app.run(`${el}.querySelector(${J(FOLD)}).click()`);
+    await app.until(`${el}.querySelector(${J(FOLD)}).getAttribute('aria-expanded') === 'true'`, 5000);
+    assert.deepEqual(await app.run(linesMisread(el, "Access", three)), []);
+    await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: ask.thread } })})`);
+    const card = `[...document.querySelectorAll('article.ask')].find((c) => c.querySelector('h3 span')?.textContent === ${J(ask.title)})`;
+    await app.until(`(${card})?.querySelector('.rbk-plg')?.textContent.includes('Cannot use it yet')`, 20_000);
+    assert.deepEqual(await app.run(linesMisread(`(${card})`, "Other machines", three)), []);
   } finally {
     await app.close();
   }

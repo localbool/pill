@@ -518,6 +518,15 @@ html[data-u-at="phone"] .um-int-tech .u-facts > .long > dd:not(.u-facts-h) {
   flex-wrap: wrap;
   gap: 0 12px;
 }
+/* Why, under the line it explains, as a fact's help is drawn (.u-facts-h): its size and colour, 2px under. */
+.um-int-runs-why {
+  display: block;
+  color: var(--u-text-2);
+  font: var(--u-t-small);
+}
+.um-int-runs-l:has(> .um-int-runs-why) {
+  margin-top: -2px;
+}
 /* An extra port: the port or its field, what fills the field in, and how it is held to TLS as a tag. Each part whole,
    wrapping between them where a phone's column is too narrow for all three. */
 .um-int-runs-port {

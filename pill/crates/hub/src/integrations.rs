@@ -15179,7 +15179,9 @@ pub(crate) mod tests {
     /// account: the client's roster (its generator's own reading of each
     /// manifest) and [`account_fields_by_way`], which
     /// [`seeded_profile_update_ok`] refuses by, say the same for every
-    /// built-in; and the catalog read gives the hub's.
+    /// built-in; and the catalog read gives the hub's. So too for what its
+    /// machine's sandbox does not hold ([`unconfined`]), which the generator
+    /// works out in a copy of the hub's rule.
     #[test]
     fn the_rosters_account_fields_are_the_hubs() {
         let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app/src/settings/integrations/roster.gen.ts")).unwrap();
@@ -15187,21 +15189,27 @@ pub(crate) mod tests {
             .lines()
             .filter_map(|line| line.trim().strip_suffix(',').filter(|line| line.starts_with("{\"id\":")))
             .map(|line| serde_json::from_str::<Value>(line).expect("one manifest to a line"))
-            .map(|manifest| (manifest["folder"].as_str().unwrap().to_owned(), manifest["profiles"]["account_fields"].clone()))
+            .map(|manifest| (manifest["folder"].as_str().unwrap().to_owned(), manifest))
             .collect();
         let catalog = bundled();
         assert_eq!(roster.keys().cloned().collect::<Vec<_>>(), catalog.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>(), "every built-in, and no other");
-        let mut some = 0;
+        let (mut some, mut outside) = (0, 0);
         for entry in catalog.iter() {
             let hub = account_fields_by_way(&entry.manifest);
             let hub = if hub.is_empty() { Value::Null } else { json!(hub) };
-            assert_eq!(roster[&entry.id], hub, "{}", entry.id);
+            assert_eq!(roster[&entry.id]["profiles"]["account_fields"], hub, "{}", entry.id);
             assert_eq!(catalog_entry(entry)["profiles"]["account_fields"], hub, "{}: as the catalog read gives it", entry.id);
             some += usize::from(!hub.is_null());
+            // Written only where it is so.
+            let free = unconfined(&entry.manifest);
+            assert_eq!(roster[&entry.id]["runtime"]["unconfined"], if free { json!(true) } else { Value::Null }, "{}: unconfined", entry.id);
+            assert_eq!(catalog_entry(entry)["runtime"]["unconfined"], json!(free), "{}: unconfined, as the catalog read gives it", entry.id);
+            outside += usize::from(free);
         }
         // Email, and Calendar & Contacts.
         assert!(some >= 2, "read at all: {some}");
-        assert_eq!(roster["vdirsyncer"]["custom"], json!(["caldav_url", "carddav_url", "username"]));
+        assert!(outside >= 2, "read at all: {outside}");
+        assert_eq!(roster["vdirsyncer"]["profiles"]["account_fields"]["custom"], json!(["caldav_url", "carddav_url", "username"]));
     }
 
     /// A plugin of the owner's own that seeds its folder is told the same

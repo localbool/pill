@@ -1320,6 +1320,25 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
     assert.deepEqual(says(at, "Mac mini", cli, "unknown"), { v: "Not known yet", help: "Waiting to hear from Mac mini." });
     assert.deepEqual(says(at, "A machine that is gone", mcp, "gone"), { v: "Cannot use it", help: "Its machine is gone." });
   }
+  // What of it is not sandboxed is said however its machine stands, but for one that is gone; never in test, nor switched off.
+  const out = { ...cli, unconfined: true, triggers: [{ id: "a", name: "A", kind: "poll", args: [] }] };
+  for (const [shut, v, help] of [["cannot", "Cannot use it yet", "Not supported on Mac mini."], ["offline", "Not known yet", "Mac mini is offline."], ["unknown", "Not known yet", "Waiting to hear from Mac mini."]]) {
+    assert.deepEqual(says("on", "Mac mini", out, shut), { v, help, also: "Triggers not sandboxed" });
+    assert.deepEqual(says("test", "Mac mini", out, shut), { v, help });
+    assert.deepEqual(says("off", "Mac mini", out, shut), { v: "Cannot use it" });
+  }
+  assert.deepEqual(says("on", "A machine that is gone", out, "gone"), { v: "Cannot use it", help: "Its machine is gone." });
+  // As drawn, in Approve's confirm and under Access: the word on it, why, then what is not sandboxed, all lines of the value.
+  const drawn = (tag, props, ...kids) => (typeof tag === "function" ? { lines: props.lines } : { tag, class: props?.class, kids });
+  const WL = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }, { h: `(${drawn})` });
+  const GL = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": WL });
+  const row = { id: "x", name: "X", line: "", type: "cli", state: "test", level: "standard", runs: out };
+  for (const [shut, v, help] of [["cannot", "Cannot use it yet", "Not supported on Mac mini."], ["offline", "Not known yet", "Mac mini is offline."], ["unknown", "Not known yet", "Waiting to hear from Mac mini."]]) {
+    const lines = [v, { tag: "span", class: "um-int-runs-why", kids: [help] }, "Triggers not sandboxed"];
+    assert.deepEqual(GL.approveFacts(row, "Mac mini", shut).at(-1), { k: "Other machines", v: { lines } }, shut);
+    assert.deepEqual(WL.otherMachinesFact("Access", says("on", "Mac mini", out, shut)), { k: "Access", v: { lines } }, shut);
+  }
+  assert.deepEqual(WL.otherMachinesFact("Access", says("on", "Mac mini", out)), { k: "Access", v: { lines: ["Can use it through Mac mini", "Triggers not sandboxed"] } }, "as it was where it can");
   // The owner's own off needs no reason; a hosted server is the hub's call for every machine, whatever else is so.
   assert.deepEqual(says("off", "Mac mini", cli, "cannot"), { v: "Cannot use it" });
   for (const at of ["on", "off"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE() });

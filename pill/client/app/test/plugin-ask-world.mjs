@@ -162,3 +162,35 @@ export const factsMisread = (el) => `(() => {
   }
   return wrong;
 })()`;
+
+/** What of a plugin like Notedesk is not sandboxed, in the record's words and Settings' alike. */
+export const NOT_HELD = "Triggers not sandboxed";
+/** What is said of other machines where its machine, `on`, lets none in: the word on it, then why. */
+export const SHUT = {
+  cannot: (on) => ["Cannot use it yet", `Not supported on ${on}.`],
+  unknown: (on) => ["Not known yet", `Waiting to hear from ${on}.`],
+  offline: (on) => ["Not known yet", `${on} is offline.`],
+};
+
+/**
+ * What of the fact `k` under `el` is not `want`, a line each from the top down: the word on it, why, and what is not
+ * sandboxed. The first and the last in the first colour; why between them as a fact's help is drawn, in its colour and its
+ * size, 2px under what it explains. Read as drawn, so a line that is there but out of its place is wrong too.
+ */
+export const linesMisread = (el, k, want) => `(() => {
+  const e = ${el}, k = ${JSON.stringify(k)}, want = ${JSON.stringify(want)}, wrong = [];
+  const row = [...(e?.querySelectorAll('.u-facts dt') ?? [])].find((d) => d.textContent === k && d.getClientRects().length)?.parentElement;
+  if (!row) return [k + ': not said'];
+  const probe = (css) => { const i = document.createElement('i'); i.style.cssText = css; e.append(i); const c = getComputedStyle(i), r = { color: c.color, size: c.fontSize, line: c.lineHeight, weight: c.fontWeight }; i.remove(); return r; };
+  const first = probe('color:var(--u-text)').color, help = probe('color:var(--u-text-2);font:var(--u-t-small)');
+  const lines = [...row.querySelectorAll('.um-int-runs-l')], says = lines.map((l) => l.innerText.trim());
+  if (JSON.stringify(says) !== JSON.stringify(want)) return [k + ': says ' + JSON.stringify(says)];
+  if (row.querySelector('.u-facts-h')) wrong.push(k + ': says more under them');
+  const at = lines.map((l) => l.getBoundingClientRect());
+  if (at.some((r, i) => !r.height || (i && r.top < at[i - 1].bottom - 0.5))) wrong.push(k + ': its lines are not one under another');
+  for (const i of [0, 2]) if (getComputedStyle(lines[i]).color !== first) wrong.push(k + ': "' + says[i] + '" is ' + getComputedStyle(lines[i]).color);
+  const why = getComputedStyle(lines[1].firstElementChild ?? lines[1]);
+  if (why.color !== help.color || why.fontSize !== help.size || why.lineHeight !== help.line || why.fontWeight !== help.weight) wrong.push(k + ': why is ' + [why.color, why.fontSize, why.lineHeight, why.fontWeight].join(' '));
+  if (Math.abs(at[1].top - at[0].bottom - 2) > 0.5) wrong.push(k + ': why is ' + (at[1].top - at[0].bottom).toFixed(1) + 'px under what it explains');
+  return wrong;
+})()`;
