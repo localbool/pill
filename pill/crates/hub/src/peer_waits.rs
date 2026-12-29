@@ -143,10 +143,10 @@ impl Slot {
         self.told.send_modify(|all| all.push((at, told)));
     }
 
-    /// Tells `question`'s outcome to a call that takes it. That its time ran
-    /// out, told before, is told no more: the outcome came while the call
-    /// still waited (asked again, its wait set anew), and the call would
-    /// read the first alone.
+    /// Tells `question`'s outcome to a call that takes it, or may yet prove
+    /// to. That its time ran out, told before, is told no more: the outcome
+    /// came while the call still waited (asked again, its wait set anew),
+    /// and the call would read the first alone.
     fn tell_outcome(&mut self, question: &str, outcome: PeerOutcome) {
         if !matches!(outcome, PeerOutcome::Waited { .. }) {
             self.told.send_modify(|all| all.retain(|(_, told)| !matches!(told, Told::Question(of, PeerOutcome::Waited { .. }) if of == question)));
@@ -279,12 +279,9 @@ impl PeerWaits {
         let mut inner = self.inner();
         let Some(slot) = inner.slots.get_mut(thread) else { return false };
         let waits = slot.waits_on(question);
-        match waits {
-            true => slot.tell_outcome(question, outcome),
-            // Told to a watch that has not had its question named yet too:
-            // it may be this one's.
-            false => slot.tell(Told::Question(question.to_owned(), outcome)),
-        }
+        // Told whether a call is known to wait on it or not: a watch that
+        // has not had its question named yet may prove to be this one's.
+        slot.tell_outcome(question, outcome);
         waits
     }
 
@@ -625,16 +622,19 @@ impl PeerOpWatch {
         self.waits.inner().settled.contains_key(&self.key)
     }
 
-    /// Whether what came back is held for a blocking call that may yet
-    /// prove to wait on it ([`PeerWaits::settle_or_hold`]): it settles here
-    /// in a moment, as that call has it or not.
-    pub fn held(&self) -> bool {
-        self.waits.inner().slots.get(&self.key.0).is_some_and(|slot| slot.held.iter().any(|held| held.question == self.key.1))
+    /// Whether it settled, or what came back is held for a blocking call
+    /// that may yet prove to wait on it ([`PeerWaits::settle_or_hold`]): it
+    /// settles here in a moment, as that call has it or not. Both are read
+    /// under one lock: read apart, one let go in between is seen as neither.
+    pub fn settled_or_held(&self) -> bool {
+        let inner = self.waits.inner();
+        inner.settled.contains_key(&self.key) || inner.slots.get(&self.key.0).is_some_and(|slot| slot.held.iter().any(|held| held.question == self.key.1))
     }
 
     /// Whether its thread asked it through this hub and it has not settled
     /// here yet ([`PeerWaits::note_asked`]). False as it settles, so one
-    /// that reads false is looked at once more with [`PeerOpWatch::settled`].
+    /// that reads false is looked at once more
+    /// with [`PeerOpWatch::settled_or_held`].
     pub fn asked(&self) -> bool {
         self.waits.inner().asked.contains(&self.key)
     }
@@ -1196,6 +1196,12 @@ mod tests {
         assert!(waits.settle(&thread(1), "q3", ran_out()) && waits.settle(&thread(1), "q3", answered("queued")));
         assert_eq!(watch.until("q3", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("queued")));
 
+        // A queued one that comes before the question is named (#90589).
+        let mut watch = waits.watch(&thread(1), "c5");
+        assert!(!waits.settle(&thread(1), "q5", ran_out()) && !waits.settle(&thread(1), "q5", answered("queued")));
+        watch.asked("q5");
+        assert_eq!(watch.until("q5", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("queued")));
+
         // Nothing after it: its time ran out, as ever.
         let mut watch = waits.watch(&thread(1), "c4");
         assert!(!waits.settle(&thread(1), "q4", ran_out()));
@@ -1217,10 +1223,10 @@ mod tests {
         let op = waits.watch_op(&thread(1), "q1");
         let mut call = waits.watch(&thread(1), "c1");
         assert_eq!(waits.settle_or_hold(&thread(1), "q1", answered("yes"), fallback("q1")), SettledFor::Held);
-        assert!(op.held() && op.asked() && !op.settled() && !op.undelivered() && op.take().is_none(), "not settled yet");
+        assert!(op.settled_or_held() && op.asked() && !op.settled() && !op.undelivered() && op.take().is_none(), "not settled yet");
         assert!(!*op.receiver().borrow(), "nor woken");
         call.asked("q1");
-        assert!(!op.held() && !op.asked() && op.settled() && !op.undelivered(), "the call has it");
+        assert!(op.settled_or_held() && !op.asked() && op.settled() && !op.undelivered(), "the call has it");
         assert_eq!(op.take().map(TakenPeer::delivered), Some((answered("yes"), true)));
         assert_eq!(call.until("q1", None, Duration::from_secs(5)).await, WaitOver::Settled(answered("yes")));
         drop((op, call));
@@ -1259,6 +1265,36 @@ mod tests {
         assert_eq!(*handed.lock().unwrap(), vec![fallback("q5"), fallback("q6")]);
         let later = waits.watch_op(&thread(1), "q6");
         assert!(later.settled() && !later.undelivered(), "steered: kept as delivered");
+    }
+
+    /// #90589: an answer let go by the call it was held for, on another
+    /// thread, is seen held or settled at every moment, never neither: an
+    /// `op_wait` that saw neither would say it from the transcript, and the
+    /// runner steer it too.
+    #[test]
+    fn an_answer_let_go_is_never_seen_neither_held_nor_settled() {
+        let waits = Arc::new(PeerWaits::default());
+        for round in 0..2_000 {
+            let question = format!("q{round}");
+            let (op, call) = (waits.watch_op(&thread(1), &question), waits.watch(&thread(1), "c1"));
+            assert!(!op.settled_or_held(), "nothing came back yet");
+            assert_eq!(waits.settle_or_hold(&thread(1), &question, answered("yes"), fallback(&question)), SettledFor::Held);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    drop(call);
+                });
+                start.wait();
+                loop {
+                    assert!(op.settled_or_held(), "round {round}: seen as neither");
+                    if op.settled() {
+                        break;
+                    }
+                }
+            });
+            assert_eq!(op.take().map(TakenPeer::delivered), Some((answered("yes"), false)));
+        }
     }
 
     /// itm_01MAMYXYKMW19SANMJBV07116A: a question asked is kept, once, for

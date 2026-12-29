@@ -1259,7 +1259,7 @@ impl HubOps {
         let live = |watch: PeerOpWatch, peer: Option<ThreadId>, asked_at: Option<pill_proto::Millis>| -> Result<Handle, String> { Ok(Handle::Peer(Box::new(PeerOp { question: question.clone(), watch, peer, asked_at, trouble: None }))) };
         // One held for a blocking call settles in a moment, delivered or not:
         // its asker's entry says it answered already, before anybody has it.
-        if watch.settled() || watch.held() {
+        if watch.settled_or_held() {
             return live(watch, None, None);
         }
         if let Some(way) = &self.way {
@@ -1270,7 +1270,7 @@ impl HubOps {
             }
         }
         // Settled (or held) while the record was read: the runner had it first.
-        if watch.settled() || watch.held() {
+        if watch.settled_or_held() {
             return live(watch, None, None);
         }
         let asked_here = watch.asked();
@@ -1282,7 +1282,7 @@ impl HubOps {
             // since).
             let mut settles = watch.receiver();
             let _ = tokio::time::timeout(SETTLE_GRACE, settles.wait_for(|settled| *settled)).await;
-            if watch.settled() {
+            if watch.settled_or_held() {
                 return live(watch, None, None);
             }
             earlier = self.earlier_peer(thread, &question).await;
@@ -1290,7 +1290,7 @@ impl HubOps {
         // Settled while the transcript was read, or asked through this hub
         // and still on its way (a busy runner, a turn being prepared): its
         // watch has it, or will.
-        if watch.settled() || watch.held() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
+        if watch.settled_or_held() || (asked_here && !matches!(earlier, Some(Earlier::Answered { .. } | Earlier::Unanswered { .. }))) {
             return live(watch, None, None);
         }
         let said = |status: &str, by: &ThreadId, more: Value| {
