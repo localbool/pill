@@ -140,6 +140,7 @@ fn what_would_undo_the_guard_is_refused() {
         &["cherry-pick", "x"],
         &["rm", "-f", "x"],
         &["submodule", "update"],
+        &["submodule--helper", "update"],
         &["difftool", "-y"],
         &["mergetool", "-y"],
         &["stage", "-A"],
@@ -279,6 +280,7 @@ fn a_setting_a_caller_gives_is_one_known_to_be_harmless() {
         "core.hooksPath=",
         "core.fsmonitor=/x",
         "core.fsmonitor=true",
+        "core.fsmonitor=00",
         "core.fsmonitor",
         "core.pager=/x",
         "core.editor=/x",
@@ -3270,7 +3272,7 @@ mod real_git {
         for args in [&["status"][..], &["add", "-A"], &["diff"], &["checkout", "main"], &["config", "--get", "user.name"]] {
             assert_eq!(told(&git, args), ["https://127.0.0.1:1/work/a"], "{args:?}");
         }
-        for args in [&["fetch"][..], &["remote"], &["ls-remote"], &["push"], &["maintenance", "run"], &["rev-parse", "HEAD"]] {
+        for args in [&["fetch"][..], &["remote"], &["ls-remote"], &["push"], &["maintenance", "run"], &["backfill"], &["rev-parse", "HEAD"]] {
             assert!(told(&git, args).is_empty(), "{args:?}");
         }
         assert_eq!(run_by(&git, &own, &["config", "--get", "user.name"]).1, "Worker\n");
@@ -3295,6 +3297,101 @@ mod real_git {
             let text = std::fs::read_to_string(ours.join(".gitconfig")).unwrap();
             assert!(text.contains("autocrlf = \"input\"") && !text.contains("[remote") && !text.contains("TOKEN"), "{text}");
             assert!(held.env.iter().all(|(_, value)| !value.as_ref().is_some_and(|value| value.to_string_lossy().contains("TOKEN"))));
+        }
+    }
+
+    /// git is asked for the member's config no more often than it takes, and
+    /// what a remote's address includes may itself ask for the branch.
+    #[test]
+    fn the_members_config_is_listed_no_more_often_than_it_takes() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        good(&own, &["remote", "add", "origin", "https://example.com/work/a"]);
+        let on_main = "[includeIf \"onbranch:main\"]\n\tpath = here\n";
+        std::fs::write(tmp.join("here"), "[told]\n\there = yes\n").unwrap();
+        let (count, plain) = (tmp.join("count"), "[told]\n\twork = yes\n".to_owned());
+        let nested = format!("{plain}{on_main}");
+        // The member's config, what it includes by the remote, how often it is
+        // listed, and which of the two is told.
+        for (global, work, times, told) in [
+            (String::new(), &plain, 1, (None, None)),
+            (on_main.to_owned(), &plain, 2, (None, Some("yes"))),
+            (BY_REMOTE.to_owned(), &plain, 2, (Some("yes"), None)),
+            (format!("{BY_REMOTE}{on_main}"), &plain, 3, (Some("yes"), Some("yes"))),
+            (BY_REMOTE.to_owned(), &nested, 4, (Some("yes"), Some("yes"))),
+        ] {
+            std::fs::write(tmp.join("work"), work).unwrap();
+            std::fs::write(&count, "").unwrap();
+            let git = as_the_member_has_it(tmp, &global, &format!("echo x >> '{}'", count.display()));
+            let held = hold_reading(&git, &own, &own, &["status"]).unwrap();
+            let read = settings(Path::new("git"), tmp, &held.confined.as_ref().unwrap().outer.0.join(".gitconfig")).unwrap();
+            assert_eq!((setting(&read, "told.work"), setting(&read, "told.here")), told, "{global}{work}");
+            assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), times, "{global}{work}");
+        }
+    }
+
+    /// More, or longer, addresses than git is told of are refused, never left
+    /// out: by a run that only reads too.
+    #[test]
+    fn more_addresses_than_git_is_told_of_are_refused() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        std::fs::write(tmp.join("work"), "").unwrap();
+        let config = std::fs::read_to_string(own.join(".git/config")).unwrap();
+        // `count` addresses, `long` bytes in all.
+        let remotes = |count: usize, long: usize| {
+            let each: String = (0..count).map(|n| {
+                let start = format!("https://example.com/{n:03}/");
+                let length = long / count + if n == 0 { long % count } else { 0 };
+                format!("[remote \"r{n}\"]\n\turl = {start}{}\n", "a".repeat(length - start.len()))
+            }).collect();
+            std::fs::write(own.join(".git/config"), format!("{config}{each}")).unwrap();
+        };
+        let refused = |why: String| why.contains("remotes") && why.contains(REFUSED);
+        let (asks, none) = (as_a_member_with(tmp, BY_REMOTE), tmp.join("none"));
+        std::fs::create_dir(&none).unwrap();
+        let none = as_a_member_with(&none, "");
+        for (count, long, fits) in [(500, 50_000, true), (501, 50_100, false), (2, 64 << 10, true), (2, (64 << 10) + 1, false)] {
+            remotes(count, long);
+            assert_eq!(hold(&asks, &own, &["status"]).map(drop).map_err(refused), if fits { Ok(()) } else { Err(true) }, "{count}, {long}");
+            assert_eq!(hold_reading(&asks, &own, &own, &["status"]).map(drop).map_err(refused), if fits { Ok(()) } else { Err(true) }, "{count}, {long}: it only reads");
+            // By a member whose config asks for none, it is no matter.
+            assert!(hold(&none, &own, &["status"]).is_ok() && hold_reading(&none, &own, &own, &["status"]).is_ok(), "{count}, {long}");
+            if fits {
+                assert!(run_by(&asks, &own, &["status", "--porcelain"]).0, "git starts, told of {count}, {long}");
+            }
+        }
+    }
+
+    /// Whether a setting is on is read as git reads it, a number too: whether
+    /// a worktree's own config is over the common one goes by it.
+    #[test]
+    fn a_setting_is_on_as_git_has_it() {
+        let dir = Dir::new();
+        let tmp = &dir.0;
+        let own = repo(tmp, "own");
+        let words = ["true", "Yes", "on", "false", "No", "OFF", ""];
+        let numbers = ["0", "00", "000", "-0", "+0", "+00", " 0", "\t00", "0x0", "0X00", "-0x0", "0k", "00K", "0m", "0G", "0x0k", "1", "01", "-1", "0x1", "10", "1k", "010"];
+        for value in words.iter().chain(&numbers) {
+            let said = good(&own, &["-c", &format!("a.b={value}"), "config", "--type=bool", "--get", "a.b"]);
+            assert_eq!(is_true(Some(value)).to_string(), said.trim(), "{value:?}");
+        }
+        // What is no number to git is no zero.
+        for value in ["0x", "0b", "0t", "0kk", "0 ", "- 0", "+-0", "k", "-", " ", "0.0", "08"] {
+            assert!(!git(&own, &["-c", &format!("a.b={value}"), "config", "--type=bool", "--get", "a.b"]).status.success() && !is_zero(value), "{value:?}");
+        }
+        assert!(!is_true(None) && !is_true(Some("0b0")), "git has it so, or ends at it");
+
+        // `config` names another folder, and `config.worktree` this one.
+        let other = tmp.join("other");
+        std::fs::create_dir(&other).unwrap();
+        good(&own, &["config", "core.worktree", other.to_str().unwrap()]);
+        std::fs::write(own.join(".git/config.worktree"), format!("[core]\n\tworktree = {}\n", own.display())).unwrap();
+        for (value, on) in [("true", true), ("1", true), ("0", false), ("00", false), ("0x0", false)] {
+            good(&own, &["config", "--file", ".git/config", "extensions.worktreeConfig", value]);
+            assert_eq!(hold(Path::new("git"), &own, &["status"]).map(drop).map_err(|why| why.contains("elsewhere")), if on { Ok(()) } else { Err(true) }, "{value}");
         }
     }
 

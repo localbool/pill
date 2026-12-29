@@ -1047,12 +1047,20 @@ const NOT_TOLD: [&str; 5] = ["http.", "url.", "credential.", "sendemail.", "imap
 /// know them have them in our config ([`Asks::Remotes`]); none is told of them
 /// otherwise ([`told_addresses`]): git takes the only remote there is for the
 /// one that is meant, and would go to it unasked.
-const TO_A_REMOTE: &[&str] = &["fetch", "fetch-pack", "ls-remote", "maintenance", "push", "remote", "send-pack"];
+///
+/// One that is missing here is told of them: look at this list again wherever
+/// a caller comes to run another command, or a later git has another that goes
+/// to a remote. (`pull` and `submodule` are refused before:
+/// [`IN_SUBMODULES`].)
+const TO_A_REMOTE: &[&str] = &["backfill", "fetch", "fetch-pack", "ls-remote", "maintenance", "push", "remote", "send-pack"];
 
 /// The most remotes whose addresses git is told, and how long those may be in
 /// all: a system starts no program with more than so much said to it.
 const ADDRESSES_MOST: usize = 500;
 const ADDRESSES_LONG: usize = 64 << 10;
+/// How long one of them may be: Windows has no variable of more than 32,767
+/// UTF-16 units, of which an address has no more than it has bytes.
+const ADDRESS_LONG: usize = if cfg!(windows) { 32_000 } else { ADDRESSES_LONG };
 
 /// The variables a setting is told git by, for each of [`ADDRESSES_MOST`].
 static TOLD_BY: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(|| (0..ADDRESSES_MOST).map(|n| (format!("GIT_CONFIG_KEY_{n}"), format!("GIT_CONFIG_VALUE_{n}"))).collect());
@@ -1063,7 +1071,9 @@ const TOLD_REMOTE: &str = "remote.pill-told-";
 
 /// Where the remotes of a repository are, by all of its config: each once.
 /// One with a line break is left out: what git runs may take each line of a
-/// value for a setting ([`written`]).
+/// value for a setting ([`written`]). One with any other control character is
+/// not, though no file of ours would have it: git goes by it all the same, and
+/// what is to be ignored by it would not be.
 fn addresses(read: &Settings, of_worktree: &Settings) -> std::collections::BTreeSet<String> {
     let of_remote = |key: &str| key.strip_prefix("remote.").is_some_and(|rest| rest.ends_with(".url"));
     let all = read.iter().chain(of_worktree).filter(|(key, _)| of_remote(key)).filter_map(|(_, value)| value.clone());
@@ -1075,11 +1085,11 @@ fn addresses(read: &Settings, of_worktree: &Settings) -> std::collections::BTree
 /// have git ignore in the repositories of one remote may be named there alone.
 /// Never in a file, as an address may hold a login. No other setting is told
 /// so: this process's own are taken away ([`AMBIENT_VARS`]), and the count is
-/// of these. Refused where there are too many: what is to be ignored there
-/// could not be told.
+/// of these. Refused where there are too many, or they are too long: what is to
+/// be ignored there could not be told.
 fn told_addresses(addresses: &std::collections::BTreeSet<String>, common_dir: &Path) -> Result<Vec<(&'static str, Option<OsString>)>, String> {
-    if addresses.len() > ADDRESSES_MOST || addresses.iter().map(String::len).sum::<usize>() > ADDRESSES_LONG {
-        return Err(unfit(common_dir, "has more remotes than git can be told of, by which your own git config includes a file"));
+    if addresses.len() > ADDRESSES_MOST || addresses.iter().map(String::len).sum::<usize>() > ADDRESSES_LONG || addresses.iter().any(|address| address.len() > ADDRESS_LONG) {
+        return Err(unfit(common_dir, "has more remotes, or longer addresses, than git can be told of, by which your own git config includes a file"));
     }
     let mut env: Vec<(&'static str, Option<OsString>)> = Vec::new();
     for (n, (address, (key, value))) in addresses.iter().zip(TOLD_BY.iter()).enumerate() {
@@ -1127,9 +1137,15 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, address
         }
         Ok(Ok(listed_settings(&out.stdout)))
     };
-    let list = |git_dir: &Path, common: Option<&Path>| match list_told(git_dir, common, &[])? {
-        Ok(listed) if !addresses.is_empty() && listed.iter().any(|(key, _)| key.starts_with("includeif.hasconfig:")) => list_told(git_dir, common, &told_addresses(addresses, common_dir)?),
-        listed => Ok(listed),
+    // (Each is listed whether or not it holds.)
+    let asks = |listed: &Settings, condition: &str| listed.iter().any(|(key, _)| key.strip_prefix("includeif.").is_some_and(|asked| asked.starts_with(condition)));
+    let by_branch = |listed: &Settings| asks(listed, "onbranch:");
+    // `listed`, or what is listed with the addresses where it asks for one.
+    let by_remote = |listed: Settings, git_dir: &Path, common: Option<&Path>| {
+        if addresses.is_empty() || !asks(&listed, "hasconfig:") {
+            return Ok(Ok(listed));
+        }
+        list_told(git_dir, common, &told_addresses(addresses, common_dir)?)
     };
     let head = match git_dir.read(OsStr::new("HEAD"), 64 << 10) {
         Ok(head) => head,
@@ -1137,16 +1153,18 @@ fn member_config(git: &Path, git_dir: &Folder, outer: &Path, own: &Path, address
         Err(_) if git_dir.kind(OsStr::new("HEAD")).is_ok_and(|kind| kind == Kind::Link) => b"ref: refs/none\n".to_vec(),
         Err(e) => return Err(not_told(&git_dir.path().join("HEAD"), &e)),
     };
-    // (Each is listed whether or not it holds.)
-    let by_branch = |listed: &Settings| listed.iter().any(|(key, _)| key.starts_with("includeif.onbranch:"));
-    let by_path = list(git_dir.path(), Some(own))?.ok().filter(|listed| !by_branch(listed));
+    // (What a remote's address includes may itself ask for the branch.)
+    let by_path = match list_told(git_dir.path(), Some(own), &[])? {
+        Ok(listed) if !by_branch(&listed) => by_remote(listed, git_dir.path(), Some(own))?.ok().filter(|listed| !by_branch(listed)),
+        _ => None,
+    };
     let listed = if let Some(listed) = by_path {
         listed
     } else {
         let ours = outer.join("told");
         let made = ["objects", "refs"].iter().try_for_each(|name| std::fs::create_dir_all(ours.join(name))).and_then(|()| std::fs::write(ours.join("HEAD"), head));
         made.map_err(|e| said(&e))?;
-        list(&ours, None)??
+        by_remote(list_told(&ours, None, &[])??, &ours, None)??
     };
     let attributes = member_attributes(git, &listed, outer, member_folder())?;
     let told = |key: &str| !key.starts_with("include.") && !key.starts_with("includeif.") && !key.starts_with(TOLD_REMOTE) && key != "core.attributesfile" && !NOT_TOLD.iter().any(|section| key.starts_with(section));
@@ -1206,8 +1224,26 @@ fn setting<'a>(read: &'a [(String, Option<String>)], key: &str) -> Option<&'a st
     read.iter().rev().find(|(named, _)| named == key).map(|(_, value)| value.as_deref().unwrap_or("true"))
 }
 
+/// Whether a setting is on, as git reads it: by a word, or by any number but
+/// zero. (What is neither ends git: on, here.)
 fn is_true(value: Option<&str>) -> bool {
-    value.is_some_and(|value| !matches!(value.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0" | ""))
+    value.is_some_and(|value| !is_off(value) && !is_zero(value))
+}
+
+/// Whether `value` is a word (or `0`) that turns a setting off.
+fn is_off(value: &str) -> bool {
+    matches!(value.to_ascii_lowercase().as_str(), "false" | "no" | "off" | "0" | "")
+}
+
+/// Whether `value` is a zero as git reads a number (`00`, `-0`, `0x0`, `0k`):
+/// by C's `strtoimax` in whichever base it is written, then a unit. (`0b0` is
+/// one by a newer C library; by another git ends at it.)
+fn is_zero(value: &str) -> bool {
+    let number = value.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    let number = number.strip_prefix(['+', '-']).unwrap_or(number);
+    let number = number.strip_suffix(['k', 'K', 'm', 'M', 'g', 'G']).unwrap_or(number);
+    let digits = ["0x", "0X", "0b", "0B"].iter().find_map(|base| number.strip_prefix(base)).unwrap_or(number);
+    !digits.is_empty() && digits.bytes().all(|b| b == b'0')
 }
 
 /// The config git is given in the repository's stead.
@@ -2150,7 +2186,8 @@ fn may_set(set: &str, command: &str) -> bool {
     if key.chars().chain(value.unwrap_or_default().chars()).any(char::is_control) {
         return false;
     }
-    let off = !is_true(Some(value.unwrap_or("true")));
+    // (By a word alone: `00` may be a program's name to `core.fsmonitor`.)
+    let off = value.is_some_and(is_off);
     let nowhere = matches!(value, Some("/dev/null")) || (cfg!(windows) && matches!(value, Some("NUL")));
     match (section.as_str(), named, name.as_str()) {
         ("user", None, "name" | "email" | "useconfigonly") | ("init", None, "defaultbranch") => true,
@@ -2631,8 +2668,9 @@ fn making<S: AsRef<OsStr>>(dir: &Path, args: &[S], at: usize, within: Option<&Pa
 /// The commands that start a git in a submodule, which reads its config and
 /// runs what that names (a `git status` there, by most), and have no option
 /// against it. (`git add` is one: its callers leave no submodule in its index.
-/// By its other name, `stage`, it is not known, and is refused.)
-const IN_SUBMODULES: [&str; 14] = ["am", "bisect", "cherry-pick", "commit", "difftool", "merge", "mergetool", "pull", "rebase", "revert", "rm", "stage", "stash", "submodule"];
+/// By its other name, `stage`, it is not known, and is refused. What `submodule`
+/// itself runs, `submodule--helper`, may be named as well.)
+const IN_SUBMODULES: [&str; 15] = ["am", "bisect", "cherry-pick", "commit", "difftool", "merge", "mergetool", "pull", "rebase", "revert", "rm", "stage", "stash", "submodule", "submodule--helper"];
 
 /// The options `checkout` and `switch` are run with here, in full. Not among
 /// them is any that has git look into a submodule (`--merge` and `--conflict`
