@@ -7,8 +7,9 @@
 //   on a Vault row, with Lock now (NI-W4).
 // - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
 //   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
-//   sign-in has answered. Lowering it applies at once, but for a hosted MCP server's sign-in, which the hub lets go
-//   as the level drops: that is asked first, and the profile then says Signed out with "Sign in again". Then "Add a limit", and what the level lets it do. A place it is
+//   sign-in has answered. A profile that signs in to nothing is asked once and raised there. Lowering it applies at
+//   once, but for a hosted MCP server's sign-in, which the hub lets go as the level drops: that is asked first, and the
+//   profile then says Signed out with "Sign in again". Then "Add a limit", and what the level lets it do. A place it is
 //   held lower in is set in Access, where every place is: it is not said twice.
 // - Access: each place, and the level this profile has there; where a place uses the whole integration, it says so.
 // - Git, for a GitHub or GitLab profile: how it clones, its SSH key, whether it may open pull requests, its server,
@@ -28,11 +29,11 @@ import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
-import { asSentence } from "./sentence";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
 import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
+import { saysNoMore } from "./failureCopy";
 import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
@@ -53,13 +54,23 @@ import { colon, sentences } from "../commas";
 /** The level control's choices: the levels the integration offers, and no other (#11966). */
 export const levelChoices = (e: Pick<Entry, "levels">): Array<{ value: Level; name: string }> => offeredLevels(e).map((l) => ({ value: l, name: LEVEL_WORD[l] }));
 
-/** What a change of level does: a raise asks for a sign-in first; a lower one applies at once. */
-export const levelChange = (from: Level | undefined, to: Level): "sign-in" | "now" | "same" => (from === to ? "same" : raisingNeedsSignIn(from, to) ? "sign-in" : "now");
+/**
+ * What a change of level does: a raise asks for a sign-in first, or, where the profile signs in to nothing (`signsIn`
+ * false), only asks; a lower one applies at once.
+ */
+export const levelChange = (from: Level | undefined, to: Level, signsIn = true): "sign-in" | "raise" | "now" | "same" =>
+  from === to ? "same" : !raisingNeedsSignIn(from, to) ? "now" : signsIn ? "sign-in" : "raise";
 
-/** The confirm before a raise. */
-export function raiseSays(e: Pick<Entry, "name">, p: Pick<ProfileRow, "name">, to: Level): { title: string; lead: string; ok: string } {
+/**
+ * The confirm before a raise. `signsIn` false: nothing grants the level but the member, so no sign-in is spoken of. What
+ * is said then is where else it counts: a place works at the lower of the profile's level and its own, so one set to
+ * Every profile rises too, held to the most it was given; one given this profile by name keeps its level, "No access" too.
+ */
+export function raiseSays(e: Pick<Entry, "name">, p: Pick<ProfileRow, "name">, to: Level, signsIn = true): { title: string; lead: string; ok: string } {
+  const title = t("settings.profile.raise", { name: p.name, levelWord: levelWord(to) });
+  if (!signsIn) return { title, lead: t("settings.profile.placesEveryProfileAlsoRise"), ok: t("settingsInline.setupSheet.raise2") };
   return {
-    title: t("settings.profile.raise", { name: p.name, levelWord: levelWord(to) }),
+    title,
     lead: t("settings.profile.mustGrantMoreSoSigns", { name: e.name, name2: p.name }),
     ok: t("settingsInline.deviceConnections.signAgain"),
   };
@@ -89,10 +100,30 @@ const hostedSignIn = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p:
  */
 export const HUB_SIGN_OUT_REASONS = ["Sign-in ended, sign in again", "Level lowered, sign in again"];
 
+/** Where the hub's reasons send the member ("— sign in again in Settings → Integrations"), at a reason's end. */
+const SENT_HERE = /(?:(?:\s*[—–:;,]|\s+-)\s*sign in again)?\s+in Settings(?:\s*→\s*|,\s*)Integrations[\s.]*$/i;
+/** A reason that says "Signed out" in other words. */
+const NOT_SIGNED_IN = /^[^.:;—–]+ is not signed in\.?$/i;
+
+/** A reason as this page says it: it is where the reason sends the member, so the way here is left off. */
+export const saidHere = (reason: string): string => reason.replace(SENT_HERE, "").trim();
+
+/**
+ * "Last error" as this page says it, beside a Status that says `why`: "" where it says no more than that, unless Details
+ * does (`more`).
+ */
+export function lastErrorSays(error: string, why: string, more: boolean): string {
+  const text = saidHere(error);
+  if (more) return text || error;
+  const out = AUTH_STATE_WORD.expired;
+  const again = saysNoMore(text, why) || saysNoMore(sentences(out, text), why) || (why.startsWith(out) && NOT_SIGNED_IN.test(text));
+  return again ? "" : text;
+}
+
 /** The reason an expired profile's row may show: a hosted sign-in's own, or the hub's word for a program's sign-in. */
 const shownReason = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p: Pick<ProfileRow, "provider" | "auth_reason">): string => {
   const reason = str(p.auth_reason).trim();
-  if (hostedSignIn(e, p)) return reason;
+  if (hostedSignIn(e, p)) return NOT_SIGNED_IN.test(saidHere(reason)) ? "" : saidHere(reason);
   return e.setup && hubSignIn(wayOf({ setup: e.setup }, p)) && HUB_SIGN_OUT_REASONS.includes(reason) ? reason : "";
 };
 
@@ -337,7 +368,10 @@ function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
         <StripeLinkProfileWallet k={k()} p={p()} />
       </Show>
       <Show when={offeredLevels(e()).length}>
-        <CanDo entry={e()} p={p()} places={places()} />
+        {/* Its own for each profile: a level still being written answers in the confirm it was pressed in, or a toast. */}
+        <Show when={p().id} keyed>
+          <CanDo entry={e()} k={k()} p={p()} places={places()} />
+        </Show>
       </Show>
       <Access entry={e()} p={p()} places={places()} />
       <Show when={offersAgentSandboxes(e())}>
@@ -397,6 +431,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const testToo = () => authStateOf(props.p) === "unchecked" && !!s().fix && !pair();
   const checked = () => checkedSays(lastTested(`${props.entry.id}/${props.p.id}`, checkedAt(props.p)));
   const err = () => (errorSaysMore(props.p) ? healthError(props.p) : "");
+  const lastError = () => err() && lastErrorSays(err(), s().why, !!healthErrorDetails(props.p));
   const rules = useRules();
   const reauth = () => autoReauthSays(autoReauthOf(rules.rows(), props.entry.id, props.p.slug));
   return (
@@ -429,7 +464,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
         />
         <FactRows facts={where()} />
         <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() ? undefined : checked()} />
-        <Show when={!testing() && err()}>
+        <Show when={!testing() && lastError()}>
           {(e) => (
             <>
               <LRow find="Last error" name={t("settingsInline.detail.lastError2")} line={e()} class="um-int-err" />
@@ -451,13 +486,18 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
 }
 
 /** Can do: the level, the places it is held lower in, and what the level lets it do. */
-function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[] }): JSX.Element {
+function CanDo(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileRow; places: readonly PlaceRef[] }): JSX.Element {
   const rows = integrationRows();
   const offered = () => offeredLevels(props.entry);
   const own = () => profileLevel(props.entry, props.p);
-  const lower = () => offered().filter((l) => rankOf(l) < rankOf(own()));
+  /** The level it works at: one kept above what is offered now (an old Admin) is held to the highest offered. */
+  const held = () => clampLevel(props.entry, own()) ?? own();
+  const lower = () => offered().filter((l) => rankOf(l) < rankOf(held()));
   /** The lowest level offered, where this profile is kept under them all: agents can run nothing on it until it is raised. */
   const raiseTo = () => raiseNeeded(props.entry, own()) ?? null;
+  /** The level the choice shows: the one it works at, or its own, which is none of them, until it is raised. */
+  const level = () => (raiseTo() ? own() : held());
+  const signsInAgain = () => profileSignsIn(props.entry, props.p, props.k);
   /**
    * What that means and what ends it, in the terms of what the row ends with. The level it is kept at is not said: nothing
    * here offers it. Said calmly, as every reason here is: red is a state's word alone.
@@ -466,55 +506,81 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
   const policy = (pl: PlaceRef) => policyFor(rows.policies(), pl.place, props.entry.id);
   // The places that name this profile, and the ones of those where it is held lower.
   const named = () => props.places.filter((pl) => !policy(pl)?.all_profiles && namedLevel(policy(pl), props.p, offered()) !== NONE);
-  const limited = () => named().filter((pl) => rankOf(namedLevel(policy(pl), props.p, offered()) as Level) < rankOf(own()));
+  const limited = () => named().filter((pl) => rankOf(namedLevel(policy(pl), props.p, offered()) as Level) < rankOf(held()));
   const free = () => named().filter((pl) => !limited().includes(pl));
 
   const [raise, setRaise] = createSignal<Level | null>(null);
   const [lowering, setLowering] = createSignal<Level | null>(null);
   const [busy, setBusy] = createSignal(false);
-  const [why, setWhy] = createSignal("");
-  const lowerNow = async (to: Level): Promise<string> => {
-    const a = await profileUpdate({ profile: props.p.id, capability_tier: to });
-    return a.ok ? "" : plainWords(a.reason, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved");
+  /** Why a level was refused, and which: the confirm of another never says it. */
+  const [why, setWhy] = createSignal<{ to: Level; says: string } | null>(null);
+  /** The level a confirm is open for: a raise or a lower one, never both. */
+  const asked = () => raise() ?? lowering();
+  const whyHere = () => (why()?.to === asked() ? (why()?.says ?? "") : "");
+  /** The level last written, kept past Cancel: its answer is its own confirm's alone. */
+  let writing: Level | null = null;
+  const late = lateAnswer({ id: () => refusedId(`${props.p.id}:level`), open: () => asked() === writing });
+  /** As a confirm opens for `to`: again while it is written, it is the same press; one refused while closed says why once. */
+  const opening = (to: Level) => {
+    if (!late.opened([to]) && !busy()) setWhy(null);
   };
   const change = async (to: Level) => {
-    const how = levelChange(own(), to);
+    const how = levelChange(level(), to, signsInAgain());
     if (how === "same") return;
-    // A raise waits for a sign-in: the choice goes back, and the level rises only once the sign-in has answered.
-    if (how === "sign-in") return void setRaise(to);
+    // A raise is asked first: the choice goes back, and the level rises only once it is agreed to and, where the profile
+    // signs in, the sign-in has answered.
+    if (how !== "now") {
+      opening(to);
+      return void setRaise(to);
+    }
     // A hosted MCP server's sign-in is let go as the level is lowered: asked first, the choice goes back meanwhile.
     if (lowerSignsOut(props.entry, props.p)) {
-      setWhy("");
+      opening(to);
       return void setLowering(to);
     }
-    const said = await lowerNow(to);
-    if (said) toast({ text: said, tone: "fault" });
+    const a = await profileUpdate({ profile: props.p.id, capability_tier: to });
+    if (!a.ok) toast({ text: plainWords(a.reason, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved"), tone: "fault" });
   };
-  const confirmLower = async () => {
-    const to = lowering();
-    if (!to || busy()) return;
+  /** Writes a level agreed to. A refusal is said by its own confirm, or in a toast once that is closed or the page left. */
+  const write = async (to: Level, how: "raised" | "lowered") => {
+    const { id, name } = props.p;
+    writing = to;
     setBusy(true);
-    const said = await lowerNow(to);
+    // Only the toast's id is taken: nothing here leads anywhere, so where the member goes meanwhile is not asked.
+    late.pressed()();
+    const a = await profileUpdate({ profile: id, capability_tier: to });
     setBusy(false);
-    if (said) return void setWhy(asSentence(said));
-    setLowering(null);
-    toast(t("settings.profile.lowered", { name: props.p.name, levelWord: levelWord(to) }));
+    if (!a.ok) {
+      setWhy({ to, says: whySays(a.reason, t("settingsInline.settings.notSaved")) });
+      return late.refused([to], refusedToast(how === "raised" ? t("settings.profile.notRaised", { name, levelWord: levelWord(to) }) : t("settings.profile.notLowered", { name, levelWord: levelWord(to) }), plainWords(a.reason, "")));
+    }
+    // Another level asked for meanwhile keeps its confirm.
+    if (asked() === to) {
+      setRaise(null);
+      setLowering(null);
+    }
+    late.done();
+    toast(how === "raised" ? t("settingsInline.setupSheet.raised", { name, levelWord: levelWord(to) }) : t("settings.profile.lowered", { name, levelWord: levelWord(to) }));
   };
-  const signIn = () => {
+  const confirmLower = () => {
+    const to = lowering();
+    if (to && !busy()) void write(to, "lowered");
+  };
+  const confirmRaise = () => {
     const to = raise();
+    if (!to || busy()) return;
+    if (!signsInAgain()) return void write(to, "raised");
     setRaise(null);
-    if (!to) return;
-    // The sign-in is at the level asked for; the record's level rises only once it has answered.
-    openSetup({ integration: props.entry.id, again: props.p.id, level: to, onDone: () => void profileUpdate({ profile: props.p.id, capability_tier: to }) });
+    // The sign-in is at the level asked for; the sheet writes it once that has answered.
+    openSetup({ integration: props.entry.id, again: props.p.id, level: to });
   };
+  const raising = () => (raise() ? raiseSays(props.entry, props.p, raise()!, signsInAgain()) : undefined);
   const limit = (pl: PlaceRef, v: string) => setProfileAccess(props.entry.id, pl.place, policy(pl), props.p, v === FULL ? own() : (v as Level), offered(), profilesOf(rows.profiles(), props.entry.id)).then((a) => wroteOf(a));
   const addLimit = (key: string) => {
     const pl = free().find((x) => x.key === key);
     const to = lower()[0];
     if (pl && to) void limit(pl, to).then((w) => w !== true && toast({ text: typeof w === "string" ? w : t("settingsInline.settings.notSaved"), tone: "fault" }));
   };
-  /** The level it works at: one kept above what is offered now (an old Admin) is held to the highest offered. */
-  const held = () => clampLevel(props.entry, own()) ?? own();
   /** What the level lets it do: none under the lowest level offered, where it can do nothing until raised, and never
       "Reads only" under the one level "Read-only", which says it twice. */
   const lines = () => {
@@ -533,13 +599,13 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
           fallback={
             <LRow
               find="Level" name={t("settingsInline.profile.level")}
-              value={raiseTo() ? undefined : levelWord(own())}
+              value={raiseTo() ? undefined : levelWord(held())}
               line={droppedLine()}
               end={raiseTo() ? <button type="button" class="u-btn" onClick={() => void change(raiseTo()!)}>{t("settingsInline.setupSheet.raise", { levelWord: levelWord(raiseTo()!) })}</button> : undefined}
             />
           }
         >
-          <SegRow name={t("settingsInline.profile.level")} value={own()} options={levelChoices(props.entry)} line={droppedLine()} onChange={(v) => change(v)} />
+          <SegRow name={t("settingsInline.profile.level")} value={level()} options={levelChoices(props.entry)} line={droppedLine()} onChange={(v) => change(v)} />
         </Show>
       </LRows>
       <Show when={limited().length}>
@@ -564,10 +630,12 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
       </Show>
       <Confirm
         open={!!raise()}
-        title={raise() ? raiseSays(props.entry, props.p, raise()!).title : ""}
-        lead={raise() ? raiseSays(props.entry, props.p, raise()!).lead : ""}
-        ok={t("settingsInline.deviceConnections.signAgain")}
-        onOk={signIn}
+        title={raising()?.title ?? ""}
+        lead={raising()?.lead ?? ""}
+        ok={raising()?.ok ?? t("settingsInline.setupSheet.raise2")}
+        busy={busy()}
+        why={whyHere()}
+        onOk={confirmRaise}
         onCancel={() => setRaise(null)}
       />
       <Confirm
@@ -576,8 +644,8 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
         lead={lowering() ? lowerSays(props.p, lowering()!).lead : ""}
         ok={t("settings.profile.lower2")}
         busy={busy()}
-        why={why()}
-        onOk={() => void confirmLower()}
+        why={whyHere()}
+        onOk={confirmLower}
         onCancel={() => setLowering(null)}
       />
     </LSection>

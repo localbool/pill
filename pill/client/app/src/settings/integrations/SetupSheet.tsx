@@ -486,9 +486,25 @@ export const kindOf = (w: RawWay | undefined): AuthKind => {
   return AUTH_KINDS.includes(f) ? f : "none";
 };
 
-/** The sheet's title (6.1). */
-export function titleOf(o: { name: string; kind: AuthKind; again?: { name: string }; more: boolean; picking?: boolean }): string {
+/**
+ * The level a sheet opened on a profile raises it to: the one asked for (`asked`) where that is over the one it is kept
+ * at, else the lowest offered where the kept one is under them all; undefined where it stays.
+ */
+const raisesTo = (e: Entry, again: ProfileRow | undefined, asked: Level | undefined): Level | undefined => {
+  if (!again) return undefined;
+  const kept = again.capability_tier ?? "standard";
+  const to = asked ? startLevel(e, asked) : raiseNeeded(e, kept);
+  return to && rankOf(to) > rankOf(kept) ? to : undefined;
+};
+
+/**
+ * The sheet's title (6.1). `level`: the one a profile opened again is raised to, where it is. `picking`: among several
+ * ways in none is chosen, or known, yet, so `kind` says nothing: the entry has no flow of its own then.
+ */
+export function titleOf(o: { name: string; kind: AuthKind; again?: { name: string }; more: boolean; picking?: boolean; level?: Level }): string {
   if (o.again) {
+    // Nothing to sign in to: what it is opened for is its level (the profile's, as its page asks), or its own values.
+    if (o.kind === "none" && !o.picking) return o.level ? t("settingsInline.setupSheet.raise3", { name: o.again.name, levelWord: levelWord(o.level) }) : t("settingsInline.setupSheet.update", { name: o.name });
     if (o.kind === "local_permission") return t("settingsInline.setupSheet.allowAgain", { name: o.name });
     if (o.kind === "extension_pair") return t("settingsInline.setupSheet.pairAgain", { name: o.again.name });
     return t("settingsInline.setupSheet.signAgain", { name: o.name });
@@ -496,6 +512,17 @@ export function titleOf(o: { name: string; kind: AuthKind; again?: { name: strin
   if (o.more) return o.kind === "extension_pair" ? t("settingsInline.setupSheet.pairAnotherBrowser") : t("settingsInline.setupSheet.newProfile", { name: o.name });
   // The list of ways (`picking`) has no kind of its own yet: named as the sheet each way opens, so a pick never renames it.
   return o.kind === "none" && !o.picking ? t("settingsInline.deviceConnections.add", { name: o.name }) : t("settingsInline.sandboxes.connect", { name: o.name });
+}
+
+/**
+ * The title while the catalog is waited on: a profile opened again is named by the way it took, where the ways listed so
+ * far have it. A way not listed yet is not known, and is never read as nothing to sign in to.
+ */
+export function waitTitle(e: Entry, again: ProfileRow | undefined, more: boolean, asked?: Level): string {
+  const ways = e.setup.providers ?? [];
+  const id = again && (again.provider || e.setup.legacy_provider);
+  const way = id ? ways.find((w) => w.id === id) : undefined;
+  return titleOf({ name: e.name, kind: kindOf(way ?? e.setup), again, more, picking: !way && (ways.length > 1 || !!again?.provider), level: raisesTo(e, again, asked) });
 }
 
 /**
@@ -656,7 +683,7 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
         </SheetShell>
       </Show>
       <Show when={instead() === "wait"}>
-        <CatalogWait entry={entry()!} again={again()} more={more()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />
+        <CatalogWait entry={entry()!} again={again()} level={req.level} more={more()} catalog={catalog} open={open()} onClose={close} onRise={rise} onGone={gone} />
       </Show>
       <For each={framed()}>
         {(e) => {
@@ -673,7 +700,7 @@ function SetupSheet(props: { request: SetupRequest }): JSX.Element {
 const CATALOG_WAIT_MS = 8000;
 
 /** A sign-in until the hub's catalog says which ways in there are: the wait, or that it did not come. */
-function CatalogWait(props: { entry: Entry; again?: ProfileRow; more: boolean; catalog: CatalogList; open: boolean; onClose: () => void; onRise: (rising: boolean) => void; onGone: () => void }): JSX.Element {
+function CatalogWait(props: { entry: Entry; again?: ProfileRow; level?: Level; more: boolean; catalog: CatalogList; open: boolean; onClose: () => void; onRise: (rising: boolean) => void; onGone: () => void }): JSX.Element {
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   const stuck = createMemo(() => late() || props.catalog.failed());
   // Once offered, Try again stays: busy, with the focus it had (K21), while the catalog is read anew, pressed or not.
@@ -687,7 +714,7 @@ function CatalogWait(props: { entry: Entry; again?: ProfileRow; more: boolean; c
   const up = setTimeout(() => props.onRise(false), phone() ? 320 : 160);
   onCleanup(() => clearTimeout(up));
   onCleanup(() => props.onGone());
-  const title = () => titleOf({ name: props.entry.name, kind: kindOf(props.entry.setup), again: props.again, more: props.more });
+  const title = () => waitTitle(props.entry, props.again, props.more, props.level);
   const lost = () => t("settingsInline.setupSheet.signOptionsDidNotLoad");
   const again = () => {
     if (!stuck()) return;
@@ -888,10 +915,12 @@ function Frame(props: FrameProps): JSX.Element {
   /** The way a profile signed in again started on (its own, or the legacy way). */
   const ownWay = again ? (again.provider || e.setup.legacy_provider || "") : "";
   /**
-   * It signed in a way this hub no longer offers (Telegram's QR or phone, once its feature is off): the entry has one way
-   * now, with no id, and the hub refuses this profile that one. What is said then, with nothing to type; else "".
+   * It signed in a way this hub no longer offers. Either the entry has one way now, with no id (Telegram's QR or phone,
+   * once its feature is off), and the hub refuses this profile that one; or it has several and the profile names none of
+   * them (the hub clears a way its catalog drops). What is said then, with nothing to type; else "".
    */
-  const wayGone = () => again?.provider && !ways ? t("settingsInline.setupSheet.signedWayPillDoesNot", { name: again.name }) : "";
+  const lostWay = (p: ProfileRow) => t("settingsInline.setupSheet.signedWayPillDoesNot", { name: p.name });
+  const wayGone = () => again?.provider && !ways ? lostWay(again) : again && ways && !startWay ? lostWay(again) : "";
   /**
    * The ways the member may change to: a new profile, any; one signed in again, its own and a one-click way that keeps
    * the very same secrets (an older pasted-token profile refreshed from the app on a Mac), else none.
@@ -910,6 +939,8 @@ function Frame(props: FrameProps): JSX.Element {
     return p ? { ...shared, ...p } : e.setup;
   };
   const kind = (): AuthKind => kindOf(wayOf(provider()));
+  /** Nothing to sign in to: the way is known, and is none. A way gone reads as `none` too, and signed in to something. */
+  const signsInToNone = () => kind() === "none" && !wayGone();
 
   // ---------------------------------------------------------------- a kept level no longer offered (#64359)
   /** The level a profile signed in again is kept at: one that names none reads as the hub's serde default (`Profile.tsx`). */
@@ -919,6 +950,11 @@ function Frame(props: FrameProps): JSX.Element {
    * raise was asked for before the sheet opened (`req.level`: the profile page's own confirm), so it is never asked twice.
    */
   const raiseTarget = again && !req.level ? raiseNeeded(e, keptLevel) : undefined;
+  /**
+   * The raise agreed to before the sheet opened, held to what is offered. None where Your Browser's sheet came upon Dia
+   * connected already: the level it carries over was picked for a new profile, and raises no other.
+   */
+  const askedRaise = req.level && !(props.unified && !props.unified.fixed) ? raisesTo(e, again, req.level) : undefined;
   const [raiseConfirmed, setRaiseConfirmed] = createSignal(false, { ownedWrite: true });
   /**
    * No raise is waited on: until then no kind is drawn, so nothing can sign in, install or write at a level the member
@@ -957,7 +993,7 @@ function Frame(props: FrameProps): JSX.Element {
    * waits on its sandbox, a machine's own MCP server does not, and a machine that is gone never does.
    */
   const letsIn = () => entryLetsIn(e, host(), props.machines(), !!props.machines.loaded?.(), sandboxesIntegrations);
-  /** The owner's off, or a raise agreed to here, that did not save (P2-5): the step to try again; the sheet stays open until it does. */
+  /** The owner's off, or a raise agreed to, that did not save (P2-5): the step to try again; the sheet stays open until it does. */
   const [proxyRetry, setProxyRetry] = createSignal<Made | null>(null, { ownedWrite: true });
   const proxyMeant = () => proxyOn() && letsIn();
   const [asking, setAsking] = createSignal(false, { ownedWrite: true });
@@ -1635,10 +1671,12 @@ function Frame(props: FrameProps): JSX.Element {
     if (id && m.account && !m.accountKept && (!again || !labelStands(e, again, m.account))) await profileUpdate({ profile: id, account_label: m.account });
     // Closed or stopped meanwhile: taken back, so its project is never given it.
     if (!live(my)) return;
-    // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it
-    // signed in; any other way's is written here. One raised further meanwhile is never lowered.
-    if (again && raiseTarget && raiseConfirmed() && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raiseTarget)) {
-      const a = await profileUpdate({ profile: again.id, capability_tier: raiseTarget });
+    // A raise agreed to, here or before the sheet opened, is kept only now that its sign-in has answered. A hosted
+    // server's was raised by the hub as it signed in; any other way's is written here. One raised further meanwhile is
+    // never lowered.
+    const raisedTo = again && (raiseTarget && raiseConfirmed() ? raiseTarget : askedRaise);
+    if (again && raisedTo && rankOf(profiles().find((p) => p.id === again.id)?.capability_tier ?? keptLevel) < rankOf(raisedTo)) {
+      const a = await profileUpdate({ profile: again.id, capability_tier: raisedTo });
       if (!live(my)) return;
       // Never closed as if raised: agents still could not use it.
       if (!a.ok) {
@@ -1668,7 +1706,9 @@ function Frame(props: FrameProps): JSX.Element {
     if (m.closes || again || !id) {
       const name = again?.name ?? e.name;
       done({ connection: k, profile: id || undefined, account: m.account, name });
-      toast(m.toast ?? (again ? (m.account ? t("settingsInline.setupSheet.signedAgain", { account: m.account }) : t("settingsInline.setupSheet.signedAgain2", { name })) : t("settingsInline.setupKinds.added", { name: e.name, hostName: hostName() })));
+      // One that signs in to nothing was only raised, or given other values.
+      const kept = raisedTo ? t("settingsInline.setupSheet.raised", { name, levelWord: levelWord(raisedTo) }) : t("settingsInline.setupSheet.updated", { name });
+      toast(m.toast ?? (again && signsInToNone() ? kept : again ? (m.account ? t("settingsInline.setupSheet.signedAgain", { account: m.account }) : t("settingsInline.setupSheet.signedAgain2", { name })) : t("settingsInline.setupKinds.added", { name: e.name, hostName: hostName() })));
       return;
     }
     setMade({ ...m, profile: id, connection: k });
@@ -1902,7 +1942,7 @@ function Frame(props: FrameProps): JSX.Element {
   function Raise(): JSX.Element {
     return (
       <div class="um-int-group">
-        <p class="um-int-say um-int-now um-int-raise-why">
+        <p class="um-int-say um-int-now um-int-raise-why" data-hosted={kind() === "remote_mcp_oauth" ? "" : undefined}>
           <Within words={raiseWhy(asPart(again?.name ?? ""))} draw={(v) => <strong>{v}</strong>} />
         </p>
         <Can raise />
@@ -2196,7 +2236,9 @@ function Frame(props: FrameProps): JSX.Element {
   const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? t("settingsInline.setupSheet.diaAlreadyConnected", { hostName: hostName() }) : "");
 
   const listing = () => mode === "list" && !provider() && !again;
-  const title = createMemo(() => (uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles, picking: listing() })));
+  /** What a sheet opened to raise a profile that signs in to nothing is for, from its first draw to its last. */
+  const raises = raisesTo(e, again, req.level);
+  const title = createMemo(() => (wayGone() ? titleOf({ name: e.name, kind: kind(), again, more: false, picking: true }) : raises && signsInToNone() ? titleOf({ name: e.name, kind: "none", again, more: false, level: raises }) : uni ? unifiedTitle({ parent: uni.parent.name, kind: kind(), again: uni.fixed ? again : undefined, dia: e.id !== uni.parent.id, more: hadAny }) : titleOf({ name: e.name, kind: kind(), again, more: !first && hadProfiles, picking: listing() })));
   /**
    * What the chosen way recommends in its stead (`auth.providers[].instead`: Google Workspace for Gmail), before a new
    * sign-in begins or once a try ended: none where the catalog does not show it, nor for a profile signed in again.
@@ -2229,7 +2271,7 @@ function Frame(props: FrameProps): JSX.Element {
   /** The way back to a quiet way's own choice: never to one a profile signed in again cannot take, nor a machine without it. */
   const backTo = () => (quiet && provider() === quiet.other.id && openWays().some((w) => w.id === quiet.main.id) && !telegramLack(host()) ? quiet.main : undefined);
   const top = () =>
-    ways && !listing() && idle() && !gone() ? (
+    !wayGone() && ways && !listing() && idle() && !gone() ? (
       linkScoped ? (
         // Each Link account keeps its own scope: a new one picks its own, a sign-in again keeps the one it has.
         <LinkScopes value={provider()} fixed={!!again} onPick={choose} />

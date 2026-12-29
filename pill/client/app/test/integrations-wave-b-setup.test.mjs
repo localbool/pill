@@ -1183,6 +1183,9 @@ test("the frame's parts, title and words", () => {
   assert.equal(S.titleOf({ name: "Bitwarden", kind: "session_vault", again: { name: "Personal" }, more: true }), "Sign in to Bitwarden again", "never Unlock: Pill cannot unlock a vault from here yet (N4)");
   assert.equal(S.titleOf({ name: "iMessage", kind: "local_permission", again: { name: "Mac mini" }, more: true }), "Allow iMessage again");
   assert.equal(S.titleOf({ name: "Your Browser", kind: "extension_pair", again: { name: "Chrome" }, more: true }), "Pair Chrome again");
+  assert.equal(S.titleOf({ name: "OpenTofu", kind: "none", again: { name: "Work" }, more: true, level: "standard" }), "Raise Work to Standard", "the profile is raised, as its page's confirm and the toast say");
+  assert.equal(S.titleOf({ name: "Web Browser", kind: "none", again: { name: "Work" }, more: true }), "Update Web Browser", "nothing to sign in to");
+  assert.equal(S.titleOf({ name: "Uber", kind: "browser_session", again: { name: "Personal" }, more: true, level: "standard" }), "Sign in to Uber again", "a raise that signs in is named by its sign-in");
   assert.equal(S.titleOf({ name: "Your Browser", kind: "extension_pair", more: true }), "Pair another browser");
   for (const w of ["Runs on", "Sign-in kept on", "Can do", "Profile name", "Set access", "Done", "Add a machine", "Your own threads can use it. Projects cannot until you give them access.", "Only threads on that machine can use it."])
     assert.ok(SHEET.includes(w), w);
@@ -1699,7 +1702,8 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   for (const id of ["coingecko", "kiwi"]) assert.deepEqual([byId(id).tier, byId(id).auth], ["remote", "none"], id);
   assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone\(\) && last\(\)\}>/);
   // A profile whose way in this hub stopped offering: said the same way, with Close alone, and never for a new profile.
-  assert.match(SHEET, /const wayGone = \(\) => again\?\.provider && !ways \? `\$\{again\.name\} signed in a way this Pill does not offer now\./);
+  assert.match(SHEET, /const wayGone = \(\) => again\?\.provider && !ways \? lostWay\(again\) : again && ways && !startWay \? lostWay\(again\) : "";/);
+  assert.match(SHEET, /const lostWay = \(p: ProfileRow\) => `\$\{p\.name\} signed in a way this Pill does not offer now\./);
   assert.match(foot, /^const foot = \(\) => \{\s*ver\(\);\s*if \(wayGone\(\)\) \{\s*return \(\s*<Btn kind="pri" onClick=\{close\}>\s*Close\s*<\/Btn>/);
 });
 
@@ -1981,7 +1985,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails, picking });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails, picking, title });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -3179,6 +3183,100 @@ function factsOf(entry) {
   }
   return facts.map((f) => [f.k, f.v === null ? codes.shift() : f.v, ...(f.help ? [f.help] : [])]);
 }
+
+/** What a sheet of `entry` says around its press: its button, its wait, its failure, and what it leaves the end to say. */
+function pressOf(entry, { again, level, request = {} } = {}) {
+  const said = [];
+  let parts;
+  let ran;
+  let stage = "idle";
+  const was = globalThis.__wbsSeen;
+  globalThis.__wbsSeen = (_, p, kids) => void said.push(...kids.filter((k) => typeof k === "string"));
+  try {
+    for (stage of ["idle", "working"])
+      SOLID.createRoot((dispose) => {
+        KN.NoneKind({ x: { entry, again, request, level: () => level, catalog: () => CAT, way: entry.setup, who: entry.name, stage: () => stage, hostName: () => "Mac Studio", values: () => ({}), use: (p) => (parts = p), run: (f) => (ran = f), Can: () => null } });
+        if (stage === "idle") {
+          said.length = 0;
+          const act = parts.act();
+          act.on();
+          ran.label = act.label;
+        }
+        dispose();
+      });
+  } finally {
+    globalThis.__wbsSeen = was;
+  }
+  return { label: ran.label, wait: said.find((s) => /^(Adding|Updating|Reaching)/.test(s)), fails: [parts.fail(), ran.fail()], made: ran.made() };
+}
+
+test("a tool with nothing to sign in to is added once: opened on a profile it has, the sheet raises or saves, and never says Add", () => {
+  const tofu = shipped("opentofu");
+  assert.deepEqual(pressOf(tofu, { level: "admin" }), { label: "Add", wait: "Adding OpenTofu to Mac Studio.", fails: Array(2).fill("OpenTofu could not be added to Mac Studio."), made: { closes: true, toast: "OpenTofu added to Mac Studio" } });
+  const again = { id: "ipf_1", name: "Work", capability_tier: "read_only" };
+  const updating = { wait: "Updating OpenTofu on Mac Studio.", fails: Array(2).fill("OpenTofu could not be updated on Mac Studio."), made: { closes: true } };
+  assert.deepEqual(pressOf(tofu, { again, level: "standard", request: { level: "standard" } }), { label: "Raise", ...updating });
+  assert.deepEqual(pressOf(tofu, { again, level: "standard" }), { label: "Save", ...updating }, "agreed to in the sheet: never asked to raise twice");
+  assert.equal(pressOf(tofu, { again: { ...again, capability_tier: "standard" }, level: "standard", request: { level: "standard" } }).label, "Save", "at it already");
+  // One that keeps a machine for each profile, and a vendor's own server, say no "added" either.
+  assert.deepEqual(pressOf(shipped("docker"), { level: "admin" }).made, { lead: "Added to ", given: "Mac Studio" });
+  assert.deepEqual(pressOf(shipped("docker"), { again, level: "admin" }).made, { closes: true });
+  const hosted = pressOf(shipped("coingecko"), { again, level: "read_only" });
+  assert.deepEqual([hosted.label, hosted.wait, hosted.made], ["Save", "Reaching CoinGecko.", { closes: true }]);
+  assert.equal(pressOf(shipped("coingecko"), {}).made.toast, "CoinGecko added");
+});
+
+test("several ways in and none of them known is never read as nothing to sign in to: the wait's title, and the sheet's", async () => {
+  const several = BUNDLED_MANIFESTS.map((m) => C.toEntry(m)).filter((e) => (e.setup.providers?.length ?? 0) > 1);
+  for (const id of ["aws", "emails", "telegram", "vdirsyncer", "wp-cli"]) assert.ok(several.some((e) => e.id === shipped(id).id), id);
+  const row = (o = {}) => ({ id: "ipf_1", name: "Work", capability_tier: "read_only", ...o });
+  for (const e of several) {
+    // The wait: the ways listed so far lack the profile's own, or it names none.
+    assert.equal(S.waitTitle(e, row({ provider: "not-listed-yet" }), true, "standard"), `Sign in to ${e.name} again`, e.id);
+    assert.doesNotMatch(S.waitTitle({ ...e, setup: { ...e.setup, legacy_provider: undefined } }, row(), true, "standard"), /^(Raise|Update) /, e.id);
+    assert.equal(S.waitTitle(e, undefined, false), `Connect ${e.name}`, `${e.id}: a first sign-in is named as the sheet it gives way to`);
+    for (const w of e.setup.providers) assert.equal(/^(Raise|Update) /.test(S.waitTitle(e, row({ provider: w.id }), true, "admin")), S.kindOf(w) === "none", `${e.id}, ${w.id}`);
+  }
+  // Known, and nothing to sign in to (WordPress on this machine; OpenTofu's one way): its level, or its values.
+  assert.equal(S.waitTitle(shipped("wp-cli"), row({ provider: "local", capability_tier: "admin" }), true), `Update ${shipped("wp-cli").name}`);
+  assert.equal(S.waitTitle(shipped("opentofu"), row(), true, "standard"), "Raise Work to Standard");
+  // The sheet: the hub cleared a way its catalog dropped. It says so with nothing to press but Close, never "Save".
+  // The way in is what is picked (`onPick`); Runs on may be `fixed` too, and is changed (`onChange`).
+  const wayIn = ({ p }) => "fixed" in p && "onPick" in p;
+  for (const id of ["emails", "vdirsyncer"]) {
+    const profile = row({ integration_id: shipped(id).id, capability_tier: "standard", auth_state: "expired" });
+    await onFrame(
+      async (r) => {
+        const words = r.seen.flatMap(({ kids }) => kids).filter((k) => typeof k === "string");
+        const title = `Sign in to ${shipped(id).name} again`;
+        assert.equal(r.sheet.title(), title);
+        assert.ok(words.includes("Work signed in a way this Pill does not offer now. To connect again, add a new profile."), id);
+        assert.ok(!r.seen.some(wayIn), `${id}: no way in is shown as the one it took`);
+        r.seen.length = 0;
+        r.sheet.foot();
+        assert.deepEqual(r.seen.flatMap(({ kids }) => kids).filter((k) => typeof k === "string"), ["Close"]);
+        assert.deepEqual(did.calls, [], "nothing written, so nothing to say was updated");
+      },
+      { entry: id, request: { again: "ipf_1", remote: false }, profiles: [profile], connections: [{ id: "icn_1", integration_id: shipped(id).id }] },
+    );
+    const provider = shipped(id).setup.providers[0].id;
+    await onFrame((r) => assert.ok(r.seen.some((x) => wayIn(x) && x.p.value === provider), `${id}: one it names is shown`), { entry: id, request: { again: "ipf_1", remote: false }, profiles: [{ ...profile, provider }], connections: [{ id: "icn_1", integration_id: shipped(id).id }] });
+  }
+});
+
+test("a level Your Browser's sheet carries over to a Dia connected already raises nothing: it was picked for a new profile", async () => {
+  const dia = { id: "ipf_dia", integration_id: "dia", name: "Dia", capability_tier: "read_only", auth_state: "expired" };
+  const over = { drawn: () => "dia#0", gone: new Set(), pick: () => "", fixed: false, parent: shipped("your-browser"), offersDia: () => true, detected: () => [], settled: async () => {} };
+  for (const [fixed, sent] of [[false, []], [true, ["standard"]]])
+    await onFrame(
+      async (r) => {
+        await r.sheet.makeSetup("").finish({ profile: "ipf_dia", connection: "icn_dia" });
+        await r.settle();
+        assert.deepEqual(callsOf("profileUpdate").map(([a]) => a.capability_tier), sent, fixed ? "asked of this profile" : "carried over");
+      },
+      { entry: "dia", request: { again: "ipf_dia", level: "standard" }, profiles: [dia], connections: [{ id: "icn_dia", integration_id: "dia" }], unified: { ...over, fixed }, hub: { profileUpdate: () => ({ ok: true, output: {} }), updateConnection: () => ({ ok: true, output: {} }) } },
+    );
+});
 
 test("a hosted server's Add sheet says where the server is, never who runs it, a tool or a download (CoinGecko, Kiwi)", () => {
   const closed = ["Source", "Pill cannot inspect it"];

@@ -4,13 +4,20 @@
 //
 //   dropped-several   OpenTofu (Standard and Admin) kept at Read-only: the notice under Level, neither choice taken
 //   dropped-hover     the mouse over Standard there (desktop alone): a tone under it, and still neither taken
-//   dropped-confirm   Standard pressed there: "Raise Work to Standard?"
+//   dropped-confirm   Standard pressed there: "Raise Work to Standard?", with no word of a sign-in: OpenTofu has none
+//   dropped-refused   Raise pressed there and the hub refusing it: the reason in the confirm, which stays
+//   dropped-raised    Raise pressed again and taken: Standard taken, no notice, and what it lets agents do
 //   dropped-one       Rippling (Standard alone) kept at Read-only: the notice, and Raise to Standard
 //   offered           OpenTofu kept at Standard: Standard taken, no notice
+//   raised-held       that one raised to Admin: Cobalt, given it at Standard, keeps Standard, and Harbor launch, set to Every
+//                     profile, rises to Admin, as the confirm said
+//   signed-out        Rippling signed out, as the hub says it: Status alone says so, once, and sends nobody to this page
+//   way-gone          Email (Himalaya) signed in a way its catalog has dropped, Sign in again pressed: that is said, with Close alone
 //
 // The profiles are legacy ones the way a real one is (integrations-raise-prompt-shots.mjs): the hub first runs on a copy
 // of the built-in plugins that still offer Read-only, the profiles are added at it, and the hub is started again on the
-// plugins as they are shipped. The hub itself refuses to add one at Read-only now.
+// plugins as they are shipped. The hub itself refuses to add one at Read-only now. That copy's Himalaya has one more way
+// in, which the hub itself clears from its profile as it starts on the shipped ones.
 //
 // Each picture of the page is held to its words, to which choice is taken, to the notice in the quieter ink (red is a
 // state's word alone) and the choice in full ink while none of it is taken, each 4.5:1 or more on what is behind it, to
@@ -18,8 +25,11 @@
 // no cut words, to pill shapes, to a finger-sized target, to no outlined box, and to its choice standing level with its
 // words (under them on the phone). Beside the pictures, on each screen: Tab alone reaches the choice, Space there asks to
 // raise to Standard and the arrow to Admin; Cancel and Escape send nothing, leave the hub's row at Read-only and neither
-// choice taken; a press on Admin asks to raise to Admin; and Sign in again opens the sign-in with the row still at
-// Read-only. Exits 1 where one is not as asked, or the page said an error.
+// choice taken; a press on Admin asks to raise to Admin; a refused raise (answered in the page: the hub has no reason to
+// refuse one) leaves the row at Read-only with nothing said to be raised; one refused only once another profile's page is
+// open is said in a toast, never in that one's confirm; and the raise itself is the page's own write to
+// the real hub, whose row is then at Standard, with no sign-in sheet opened. Each mode raises a profile of its own.
+// Exits 1 where one is not as asked, or the page said an error.
 //
 //   CHROME=… node test/integrations-dropped-level-shots.mjs [folder]   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper
 
@@ -62,19 +72,43 @@ for (const [id, offers] of [["opentofu", ["standard", "admin"]], ["rippling", ["
   m.runtime.capability_tiers = ["read_only", ...offers];
   writeFileSync(at, J(m));
 }
+{
+  const at = join(BEFORE, "integrations/emails/pill-plugin.json");
+  const m = JSON.parse(readFileSync(at, "utf8"));
+  m.auth.providers.push({ ...m.auth.providers.find((w) => w.id === "icloud"), id: "retired", name: "Retired" });
+  writeFileSync(at, J(m));
+}
 
-/** Keeps every integration command the page sends (`__sent`); its reads are not commands. */
+/** Why the hub refuses a raise, where the page answers one itself. */
+const REFUSED = "The hub is restarting. Try again in a moment.";
+/** What the hub keeps of a hosted sign-in it no longer has (`integrations.rs`, the catalog's sync). */
+const OUT = "Rippling is not signed in — sign in again in Settings → Integrations";
+const SIGN_IN = '.us-sec[aria-labelledby="int-sign-in"]';
+
+/** Keeps every integration command the page sends (`__sent`); its reads are not commands. While `__refuse` is set, a write of a profile is refused with it and never reaches the hub. */
 const LINE = `(() => {
   const sent = (globalThis.__sent = []);
   const Real = globalThis.Worker;
   globalThis.Worker = class extends Real {
     postMessage(m, ...rest) {
-      if (m && m.op === "cmd" && typeof m.name === "string" && m.name.startsWith("integration.")) sent.push(m.name);
+      if (m && m.op === "cmd" && typeof m.name === "string" && m.name.startsWith("integration.")) {
+        sent.push(m.name);
+        const reason = globalThis.__refuse;
+        if (reason && m.name === "integration.profile_update") return void setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: { id: m.id, ok: false, reason, rejected: { why: "invalid" } } } })), globalThis.__refuseIn ?? 40);
+      }
       return super.postMessage(m, ...rest);
     }
   };
 })();`;
 const levelNow = (app, profile) => rows(app.hub, "integration_profile").find((p) => p.id === profile)?.capability_tier;
+/** What the confirm says of places, and the two that show it is so: one given each OpenTofu profile by name, at that profile's own level, and one set to Every profile. */
+const PLACES = "Places set to Every profile also rise, up to their limit. Others keep the level set under Access.";
+const PLACE = "Cobalt";
+const EVERY = "Harbor launch";
+/** The level the hub keeps for that place. */
+const givenNow = (app, project, profile) => rows(app.hub, "integration_access").find((a) => a.integration_id === "opentofu" && a.place?.project === project)?.profiles?.find((g) => g.profile === profile)?.max_capability_tier;
+/** What the page's Access says a place may do. */
+const placeSays = (app, place = PLACE) => app.run(`(() => { const r = [...document.querySelectorAll('.us-sec[aria-labelledby="int-reach"] .us-row')].find((e) => e.querySelector('.us-row-n')?.textContent.trim() === ${J(place)}); return r?.querySelector('.us-row-v')?.textContent.trim() ?? null; })()`);
 
 /** Can do as painted: its words, its choice, its shapes and where they stand. */
 const SEEN = `(() => {
@@ -234,6 +268,96 @@ async function asks(app, title) {
   return up ? "" : J(String(await sheetText(app)).slice(0, 120));
 }
 
+/** What the toasts on show say. */
+const toasts = (app) => app.run("(document.querySelector('.u-toasts')?.innerText ?? '').trim()");
+/** The confirm on show: its words, its buttons, and what is wrong with how it is drawn. */
+async function confirm(app, finger) {
+  const at = await app.run(`(() => {
+    const s = ${SHEET};
+    if (!s) return { words: '', foot: [], sheets: 0 };
+    const foot = [...s.querySelectorAll('.u-sheet-f button')];
+    const tall = (b) => { const a = getComputedStyle(b, '::after'); return Math.max(b.getBoundingClientRect().height, a.content !== 'none' && a.position === 'absolute' ? parseFloat(a.height) || 0 : 0); };
+    return {
+      words: s.innerText, foot: foot.map((b) => b.textContent.trim()), sheets: document.querySelectorAll('.u-sheet').length,
+      sideways: Math.max(document.documentElement.scrollWidth - innerWidth, s.scrollWidth - s.clientWidth),
+      tall: Math.min(...foot.map(tall)),
+      pills: foot.every((b) => parseFloat(getComputedStyle(b).borderTopLeftRadius) >= b.clientHeight / 2 - 0.5),
+    };
+  })()`);
+  return { ...at, bad: [...(at.sheets === 1 ? [] : [`${at.sheets} sheets`]), ...(at.sideways > 0 ? [`sideways ${at.sideways}px`] : []), ...(at.pills ? [] : ["a button is no pill"]), ...(finger && at.tall < 44 ? [`a button is ${at.tall}px tall for a finger`] : [])] };
+}
+/** A signed-out profile's Sign-in, pictured: Status says it once, and nothing sends the member to the page they are on. */
+async function signedOut(app, tag) {
+  await app.until(`(document.querySelector(${J(SIGN_IN)})?.innerText ?? '').includes('Signed out')`, 10_000);
+  await app.run(`(document.activeElement?.blur?.(), document.querySelector(${J(SIGN_IN)}).scrollIntoView({ block: 'center' }), true)`);
+  await sleep(500);
+  const seen = await app.run(`(() => {
+    const s = document.querySelector(${J(SIGN_IN)});
+    const rows = [...s.querySelectorAll('.us-row')].filter((r) => r.getClientRects().length).map((r) => [r.querySelector('.us-row-n')?.textContent.trim() ?? '', r.querySelector('.us-row-s')?.textContent.replace(/[\\u2066-\\u2069]/g, '').trim() ?? '']);
+    return { rows, words: s.innerText, sideways: document.documentElement.scrollWidth - innerWidth };
+  })()`);
+  await picture(app, "signed-out", tag);
+  const status = seen.rows.find(([name]) => name === "Status")?.[1];
+  const bad = [
+    ...(status === "Signed out" ? [] : [`Status says ${J(status)}`]),
+    ...(seen.rows.some(([name]) => name === "Last error") ? [`Last error says ${J(seen.rows.find(([name]) => name === "Last error")[1])}`] : []),
+    ...(/in Settings|not signed in/i.test(seen.words) ? [J(seen.words)] : []),
+    ...(seen.words.includes("Sign in again") ? [] : ["no Sign in again"]),
+    ...(seen.sideways > 0 ? [`sideways ${seen.sideways}px`] : []),
+  ];
+  verdict("signed-out", tag, bad, `Status says "Signed out", with no Last error beside it: ${J(seen.rows.map(([name]) => name))}`);
+}
+
+/**
+ * A raise of `who` to Admin called off as it runs, then straight to Lab's page, whose own raise to Admin is asked: the
+ * refusal comes late, in a toast that names `who`, and never in Lab's confirm.
+ */
+async function crossed(app, tag, who) {
+  await app.run(`(globalThis.__refuse = ${J(REFUSED)}, globalThis.__refuseIn = 6000, true)`);
+  await press(app, /^Admin$/, CAN);
+  const first = await asks(app, `Raise ${who} to Admin?`);
+  await press(app, /^Raise$/);
+  await press(app, /^Cancel$/);
+  await closed(app);
+  await app.run(`(__pill.go({ project: null, screen: ${J({ kind: "settings-page", area: "integrations", path: ["opentofu", "lab"] })} }), true)`);
+  await app.until(`(document.querySelector('.us-sec[aria-labelledby="int-reach"] ul.us-rows')?.getAttribute('aria-label') ?? '').includes('Lab')`, 10_000);
+  const early = (await toasts(app)).includes("was not raised");
+  await press(app, /^Admin$/, CAN);
+  const second = await asks(app, "Raise Lab to Admin?");
+  const told = await until(async () => (await toasts(app)).includes(`${who} was not raised to Admin.`), 12_000);
+  await sleep(300);
+  const words = String(await sheetText(app));
+  verdict("straight to another profile", tag, [
+    ...(first ? [`${who}'s page asks ${first}`] : []),
+    ...(second ? [`Lab's page asks ${second}`] : []),
+    ...(early ? ["the refusal came before the page was left: nothing was crossed"] : []),
+    ...(told ? [] : [`the toast says ${J(await toasts(app))}`]),
+    ...(words.includes("Raise Lab to Admin?") && !words.includes(REFUSED) ? [] : [`Lab's confirm says ${J(words)}`]),
+  ], `${who}'s refusal is in a toast alone, Lab's confirm its own`);
+  await app.run("(delete globalThis.__refuse, delete globalThis.__refuseIn, true)");
+  await press(app, /^Cancel$/);
+  await closed(app);
+}
+
+/** Sign in again on a profile whose way in the catalog dropped: the sheet says so, and offers nothing that would save. */
+async function wayGone(app, tag, finger) {
+  await press(app, /^Sign in again$/, SIGN_IN);
+  const other = await asks(app, "Sign in to Email again");
+  await sleep(400);
+  await picture(app, "way-gone", tag);
+  const { words, foot, bad } = await confirm(app, finger);
+  verdict("way-gone", tag, [
+    ...bad,
+    ...(other ? [`it asks ${other}`] : []),
+    ...(words.includes("Mail signed in a way this Pill does not offer now. To connect again, add a new profile.") && !/Update|Save|provider/i.test(words) ? [] : [J(words)]),
+    ...(J(foot) === J(["Close"]) ? [] : [`foot ${J(foot)}`]),
+  ], "says the way is gone, with Close alone");
+  await press(app, /^Close$/);
+  await closed(app);
+  const went = await app.run("globalThis.__sent");
+  if (went.length) missed.push(`${tag}: a way that is gone sent ${J(went)}`);
+}
+
 const VIEWS = [
   ["desktop", 1440, 900, false],
   ["tablet", 834, 1194, true],
@@ -251,24 +375,42 @@ for (const [view, width, height, finger] of VIEWS) {
     await app.send("Page.navigate", { url: "about:blank" });
     node = await liveNode(app);
     const made = {};
-    for (const [integration_id, slug, name, capability_tier] of [["opentofu", "work", "Work", "read_only"], ["opentofu", "lab", "Lab", "standard"], ["rippling", "work", "Work", "read_only"]]) {
+    for (const [integration_id, slug, name, capability_tier] of [["opentofu", "work", "Work", "read_only"], ["opentofu", "client", "Client", "read_only"], ["opentofu", "lab", "Lab", "standard"], ["rippling", "work", "Work", "read_only"], ["rippling", "team", "Team", "standard"]]) {
       const kept = cmd(app.hub, "integration.connect", { integration_id, default_node: node.id });
       const added = cmd(app.hub, "integration.profile_add", { integration_id, name, slug, capability_tier });
       const id = createdId(added);
       if (!id || levelNow(app, id) !== capability_tier) throw new Error(`no ${integration_id} profile at ${capability_tier}: ${J(kept)} ${J(added)}`);
-      execFileSync(HUB, ["cmd", "hub.integration_profile_checked", J({ profile: id, auth_state: "ok" }), "--as-hub", "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"] });
+      for (const found of [{ auth_state: "ok" }, ...(slug === "team" ? [{ auth_state: "expired", reason: OUT }] : [])])
+        execFileSync(HUB, ["cmd", "hub.integration_profile_checked", J({ profile: id, ...found }), "--as-hub", "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"] });
       made[`${integration_id}/${slug}`] = id;
     }
+    cmd(app.hub, "integration.connect", { integration_id: "emails", default_node: node.id });
+    const mailed = cmd(app.hub, "integration.profile_add", { integration_id: "emails", name: "Mail", slug: "mail", provider: "retired", capability_tier: "read_only", fields: { email: "sam@northfield.example" } });
+    const mail = createdId(mailed);
+    if (!mail) throw new Error(`no Email profile: ${J(mailed)}`);
+    execFileSync(HUB, ["cmd", "hub.integration_profile_checked", J({ profile: mail, auth_state: "expired" }), "--as-hub", "--data", app.hub], { stdio: ["ignore", "pipe", "pipe"] });
+    const wayNow = () => rows(app.hub, "integration_profile").find((p) => p.id === mail)?.provider ?? null;
+    if (wayNow() !== "retired") throw new Error(`Mail signs in by ${J(wayNow())}`);
+    const project = rows(app.hub, "project").find((p) => p.name === PLACE)?.id;
+    const tofu = ["work", "client", "lab"].map((slug) => made[`opentofu/${slug}`]);
+    cmd(app.hub, "integration.set_access", { place: { kind: "project", project }, integration_id: "opentofu", all_profiles: false, max_capability_tier: "standard", profiles: tofu.map((profile) => ({ profile, max_capability_tier: levelNow(app, profile) })) });
+    if (J(tofu.map((p) => givenNow(app, project, p))) !== J(["read_only", "read_only", "standard"])) throw new Error(`${PLACE} is given ${J(tofu.map((p) => givenNow(app, project, p)))}`);
+    const every = rows(app.hub, "project").find((p) => p.name === EVERY)?.id;
+    const whole = cmd(app.hub, "integration.set_access", { place: { kind: "project", project: every }, integration_id: "opentofu", all_profiles: true, max_capability_tier: "admin", profiles: [] });
+    if (!rows(app.hub, "integration_access").some((a) => a.integration_id === "opentofu" && a.place?.project === every && a.all_profiles)) throw new Error(`${EVERY} is not set to Every profile: ${J(whole)}`);
     await app.restartHub(undefined, { PILL_HUB_PLUGINS: SHIPPED });
     const refused = cmd(app.hub, "integration.profile_add", { integration_id: "opentofu", name: "New", slug: "new", capability_tier: "read_only" });
     if (createdId(refused)) missed.push(`${view}: the hub still offers Read-only for OpenTofu: the profile is no legacy one`);
-    const work = made["opentofu/work"];
+    if (wayNow() !== null) missed.push(`${view}: the hub keeps the way its catalog dropped: ${J(wayNow())}`);
 
     for (const mode of MODES) {
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
       const phone = view === "phone";
+      // A raise is for good, so each mode has a profile of its own to raise.
+      const [slug, who] = mode === "ink" ? ["work", "Work"] : ["client", "Client"];
+      const work = made[`opentofu/${slug}`];
       try {
-        await profilePage(app, mode, ["opentofu", "work"], CHOOSE);
+        await profilePage(app, mode, ["opentofu", slug], CHOOSE);
         const stops = (await app.run(SEEN)).stops;
         await shot(app, "dropped-several", tag, { line: CHOOSE, choices: ["Standard", "Admin"], scopes: false, finger, phone });
         if (!finger) await hovered(app, tag);
@@ -300,13 +442,13 @@ for (const [view, width, height, finger] of VIEWS) {
             await untouched("Enter, then Escape");
           }
           await key(app, " ", 32, " ");
-          const other = await asks(app, "Raise Work to Standard?");
+          const other = await asks(app, `Raise ${who} to Standard?`);
           if (other) missed.push(`${tag}: Space on ${first} asks ${other}`);
           await key(app, "Escape", 27);
           await untouched("Space, then Escape");
           const back = await until(() => onChoice(app), 3000);
           await key(app, "ArrowRight", 39);
-          const admin = await asks(app, "Raise Work to Admin?");
+          const admin = await asks(app, `Raise ${who} to Admin?`);
           if (admin) missed.push(`${tag}: the arrow from ${J(back)} asks ${admin}`);
           await key(app, "Escape", 27);
           await untouched("the arrow, then Escape");
@@ -316,29 +458,92 @@ for (const [view, width, height, finger] of VIEWS) {
         // By pointer: each choice asks for its own level, twice over for the one called off.
         for (const [to, name] of [["Standard", ""], ["Admin", ""], ["Standard", "dropped-confirm"]]) {
           await press(app, new RegExp(`^${to}$`), CAN);
-          const other = await asks(app, `Raise Work to ${to}?`);
+          const other = await asks(app, `Raise ${who} to ${to}?`);
           if (other) missed.push(`${tag}: a press on ${to} asks ${other}`);
           if (name) {
             await sleep(400);
             await picture(app, name, tag);
-            const words = String(await sheetText(app));
-            verdict(name, tag, words.includes("OpenTofu must grant more, so Work signs in again.") && words.includes("Sign in again") ? [] : [J(words)], "asks first");
+            const { words, foot, bad } = await confirm(app, finger);
+            verdict(name, tag, [...bad, ...(words.includes(PLACES) && !/sign|grant/i.test(words) ? [] : [J(words)]), ...(J(foot) === J(["Cancel", "Raise"]) ? [] : [`foot ${J(foot)}`])], "asks first, with no word of a sign-in");
           } else {
             await press(app, /^Cancel$/);
             await untouched(`${to}, then Cancel`);
           }
         }
-        await press(app, /^Sign in again$/);
-        await until(async () => { const t = String(await sheetText(app)); return t && !t.includes("Raise Work to"); }, 5000);
-        const sheet = String(await sheetText(app)).replace(/\s+/g, " ");
-        // The sheet of a tool with nothing to sign in to never says a level: that the raise is not asked twice is held here.
-        const ok = sheet.includes("Sign in to OpenTofu again") && !sheet.includes("Agents cannot use") && levelNow(app, work) === "read_only";
-        verdict("sign-in", tag, ok ? [] : [`the profile is at ${levelNow(app, work)}: ${J(sheet.slice(0, 200))}`], `opens without asking to raise again, the profile still at read_only: ${J(sheet.slice(0, 160))}`);
+        // Refused: the confirm stays and says why, and nothing says it was raised.
+        await app.run(`(globalThis.__refuse = ${J(REFUSED)}, true)`);
+        await press(app, /^Raise$/);
+        await until(async () => String(await sheetText(app)).includes(REFUSED), 5000);
+        await sleep(400);
+        await picture(app, "dropped-refused", tag);
+        {
+          const { words, foot, bad } = await confirm(app, finger);
+          const { choices } = await app.run(SEEN);
+          const went = await app.run("globalThis.__sent");
+          verdict("dropped-refused", tag, [
+            ...bad,
+            ...(words.includes(`Raise ${who} to Standard?`) && words.includes(REFUSED) ? [] : [`the confirm says ${J(words)}`]),
+            ...(J(foot) === J(["Cancel", "Raise"]) ? [] : [`foot ${J(foot)}`]),
+            ...((await toasts(app)) ? [`a toast: ${J(await toasts(app))}`] : []),
+            ...(levelNow(app, work) === "read_only" ? [] : [`the profile is at ${levelNow(app, work)}`]),
+            ...(J(choices) === J(["Standard", "Admin"]) ? [] : [`choices ${J(choices)}`]),
+            ...(J(went) === J(["integration.profile_update"]) ? [] : [`sent ${J(went)}`]),
+          ], "the reason in the confirm, no toast, the profile still at read_only");
+        }
 
+        // Taken: the page's own write to the hub, with no other sheet on the way.
+        await app.run("(delete globalThis.__refuse, true)");
+        await press(app, /^Raise$/);
+        const shut = await until(() => app.run("!document.querySelector('.u-sheet')"), 5000);
+        const at = await until(() => levelNow(app, work) === "standard" && "standard", 5000);
+        const told = await until(async () => (await toasts(app)).includes(`${who} raised to Standard`), 3000);
+        await until(async () => (await app.run(SEEN))?.line === null, 5000);
+        const went = await app.run("globalThis.__sent");
+        const reach = await placeSays(app);
+        const wide = await placeSays(app, EVERY);
+        verdict("raise", tag, [
+          ...(shut ? [] : [`a sheet is up: ${J(String(await sheetText(app)).slice(0, 200))}`]),
+          ...(at ? [] : [`the hub's row is at ${levelNow(app, work)}`]),
+          ...(told ? [] : [`the toast says ${J(await toasts(app))}`]),
+          ...(J(went) === J(Array(2).fill("integration.profile_update")) ? [] : [`sent ${J(went)}`]),
+          ...(reach === "No access" && givenNow(app, project, work) === "read_only" ? [] : [`${PLACE} says ${J(reach)}, given ${givenNow(app, project, work)}`]),
+          ...(wide === "Every profile, standard" ? [] : [`${EVERY} says ${J(wide)}`]),
+        ], `the hub's row at standard, said in a toast, with no sign-in opened; ${PLACE} still has none, ${EVERY} rose to it`);
+        await shot(app, "dropped-raised", tag, { line: null, choices: ["Standard*", "Admin"], scopes: true, finger, phone });
+
+        await crossed(app, tag, who);
+        if (levelNow(app, work) !== "standard" || levelNow(app, made["opentofu/lab"]) !== "standard") missed.push(`${tag}: a refused raise moved a profile`);
         await profilePage(app, mode, ["opentofu", "lab"], "Standard");
         await shot(app, "offered", tag, { line: null, choices: ["Standard*", "Admin"], scopes: true, finger, phone });
+        // What the confirm says of places, in use: Cobalt works at Standard before the raise and after it, Harbor launch rises.
+        const lab = made["opentofu/lab"];
+        const before = await placeSays(app);
+        const low = await placeSays(app, EVERY);
+        await press(app, /^Admin$/, CAN);
+        const other = await asks(app, "Raise Lab to Admin?");
+        const { words } = await confirm(app, finger);
+        await press(app, /^Raise$/);
+        await until(() => levelNow(app, lab) === "admin", 5000);
+        const held = await until(async () => String((await app.run(SEEN))?.words ?? "").includes(`Held lower in ${PLACE}. Change it under Access.`), 5000);
+        const after = await placeSays(app);
+        const high = await placeSays(app, EVERY);
+        verdict("raise, a place given it", tag, [
+          ...(other ? [`Admin asks ${other}`] : []),
+          ...(words.includes(PLACES) ? [] : [J(words)]),
+          ...(levelNow(app, lab) === "admin" ? [] : [`the profile is at ${levelNow(app, lab)}`]),
+          ...(before === "Standard" && after === "Standard" && givenNow(app, project, lab) === "standard" ? [] : [`${PLACE} was ${J(before)}, is ${J(after)}, given ${givenNow(app, project, lab)}`]),
+          ...(low === "Every profile, standard" && high === "Every profile, admin" ? [] : [`${EVERY} was ${J(low)}, is ${J(high)}`]),
+          ...(held ? [] : [`Can do says ${J((await app.run(SEEN))?.words)}`]),
+        ], `${PLACE} keeps Standard, and Can do says so; ${EVERY} rose to Admin`);
+        await shot(app, "raised-held", tag, { line: null, choices: ["Standard", "Admin*"], scopes: true, finger, phone });
+        // Put back for the next mode.
+        cmd(app.hub, "integration.profile_update", { profile: lab, capability_tier: "standard" });
         await profilePage(app, mode, ["rippling", "work"], RAISE);
         await shot(app, "dropped-one", tag, { line: RAISE, presses: ["Raise to Standard"], scopes: false, finger, phone });
+        await profilePage(app, mode, ["rippling", "team"], "Standard");
+        await signedOut(app, tag);
+        await profilePage(app, mode, ["emails", "mail"], "Level");
+        await wayGone(app, tag, finger);
       } catch (e) {
         missed.push(`${tag}: ${String(e.message ?? e).slice(0, 300)}`);
       }
@@ -353,7 +558,7 @@ for (const [view, width, height, finger] of VIEWS) {
     await app?.close();
   }
 }
-const due = MODES.length * VIEWS.reduce((n, [, , , finger]) => n + (finger ? 4 : 5), 0);
+const due = MODES.length * VIEWS.reduce((n, [, , , finger]) => n + (finger ? 9 : 10), 0);
 if (taken !== due) missed.push(`${taken} pictures of ${due}`);
 writeFileSync(join(out, "notes.txt"), `${notes.join("\n")}\n\n${missed.length ? `not as asked:\n  ${missed.join("\n  ")}` : "every picture as asked"}\n`);
 console.log(notes.join("\n"));

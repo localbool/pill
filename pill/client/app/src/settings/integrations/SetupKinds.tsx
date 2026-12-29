@@ -27,7 +27,7 @@ import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, SETUP_CALL_TIMEOUT_MS, connect, connectionOf, disconnect, hubCallbackOrigin, hubOffline, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth, within } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, inEnglishName, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, inEnglishName, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, rankOf, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { APP_ORIGIN, OAUTH_BOUNCE_PATH, connectedBounceOrigin } from "./oauthBounce";
@@ -446,6 +446,9 @@ function NoneKind(p: { x: Setup }): JSX.Element {
   // An entry that keeps a machine for each profile (Docker, Tailscale) has one for this machine even with nothing to
   // sign in to: the profile is what says it is on that machine. It goes by the machine's name, and is not asked.
   const perOne = eachMachine(x.entry);
+  const failed = () => t(x.again ? "settingsInline.setupKinds.couldNotUpdated" : "settingsInline.setupKinds.couldNotAdded", { name, hostName: x.hostName() });
+  /** Its one press: a raise agreed to before the sheet opened is said by name; one agreed to in it is only saved. */
+  const label = () => t(!x.again ? "settingsInline.form.add" : x.request.level && rankOf(x.level()) > rankOf(x.again.capability_tier ?? "standard") ? "settingsInline.setupSheet.raise2" : "settingsInline.settings.save");
   const go = () => {
     if (!f.check()) return;
     // A vendor's hosted server with nothing to sign in to (CoinGecko, Kiwi) is still reached before it reads as
@@ -456,7 +459,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
         secrets: f.secrets,
         clear: f.clear,
         fail: () => t("settingsInline.setupKinds.didNotAnswerCheckUp", { name }),
-        made: () => ({ closes: true, toast: t("settingsInline.deviceConnections.added", { name }) }),
+        made: () => ({ closes: true, ...(x.again ? {} : { toast: t("settingsInline.deviceConnections.added", { name }) }) }),
       });
       return;
     }
@@ -465,17 +468,18 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       noTest: !f.has,
       secrets: f.secrets,
       clear: f.clear,
-      fail: () => t("settingsInline.setupKinds.couldNotAdded", { name, hostName: x.hostName() }),
+      fail: failed,
       ...(perOne && !f.has ? { name: () => x.hostName() } : {}),
-      made: () => (perOne && !f.has ? { lead: "Added to ", given: x.hostName() } : { closes: true, toast: t("settingsInline.setupKinds.added", { name, hostName: x.hostName() }) }),
+      // Opened on a profile it has, the sheet's own end says what changed.
+      made: () => (x.again ? { closes: true } : perOne && !f.has ? { lead: "Added to ", given: x.hostName() } : { closes: true, toast: t("settingsInline.setupKinds.added", { name, hostName: x.hostName() }) }),
     });
   };
   const f = useInputs(x, { onEnter: go });
   /** A profile is made, and it is held to a level: the level is asked. A tool only added has neither. */
   const makes = hosted || perOne || f.has;
   x.use({
-    fail: () => (hosted ? t("settingsInline.setupKinds.didNotAnswerCheckUp", { name }) : t("settingsInline.setupKinds.couldNotAdded", { name, hostName: x.hostName() })),
-    act: () => (working(x) ? null : { label: t("settingsInline.form.add"), on: go }),
+    fail: () => (hosted ? t("settingsInline.setupKinds.didNotAnswerCheckUp", { name }) : failed()),
+    act: () => (working(x) ? null : { label: label(), on: go }),
   });
   const by = () => x.entry.runs.by;
   const ver = versionSays(x.entry);
@@ -510,7 +514,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       <Show when={makes}>{f.can()}</Show>
       <Show when={working(x)}>
         <SettingUp x={x} own>
-          <Wait>{hosted ? t("settingsInline.setupKinds.reaching", { name }) : t("settingsInline.setupKinds.adding", { name, hostName: x.hostName() })}</Wait>
+          <Wait>{hosted ? t("settingsInline.setupKinds.reaching", { name }) : x.again ? t("settingsInline.setupKinds.updating", { name, hostName: x.hostName() }) : t("settingsInline.setupKinds.adding", { name, hostName: x.hostName() })}</Wait>
         </SettingUp>
       </Show>
     </>

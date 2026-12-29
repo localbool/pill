@@ -1852,6 +1852,7 @@ export const settings = english("settings", {
   "channels.noChannelsYet": "No channels yet.",
 
   "profile.raise": "Raise {name} to {levelWord}?",
+  "profile.placesEveryProfileAlsoRise": "Places set to Every profile also rise, up to their limit. Others keep the level set under Access.",
   "profile.mustGrantMoreSoSigns": "{name} must grant more, so {name2} signs in again. The level rises once the sign-in has answered.",
   "profile.lower": "Lower {name} to {levelWord}?",
   "profile.signEndsSignAgain": "Its sign-in ends. Sign in again at {lowLevel}.",
@@ -1873,6 +1874,8 @@ export const settings = english("settings", {
   "profile.skipPromptWhenAttachingServers": "Skip the prompt when attaching servers agents create.",
   "profile.profileNoLongerHere": "This profile is no longer here.",
   "profile.lowered": "{name} lowered to {levelWord}",
+  "profile.notRaised": "{name} was not raised to {levelWord}.",
+  "profile.notLowered": "{name} was not lowered to {levelWord}.",
   "profile.agentsCannotUntil.choose": "Agents cannot use this profile until you choose a level.",
   "profile.agentsCannotUntil.raise": "Agents cannot use this profile until you raise it.",
   "profile.heldLowerChangeUnderAccess": "Held lower in {said}. Change it under Access.",

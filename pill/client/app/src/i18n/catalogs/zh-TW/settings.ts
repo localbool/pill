@@ -1853,6 +1853,7 @@ export const settings: Translated<typeof en> = {
   "channels.noChannelsYet": "尚無管道。",
 
   "profile.raise": "將{name}提升至{levelWord}？",
+  "profile.placesEveryProfileAlsoRise": "設為「所有設定檔」的位置也會隨之提升，但不超過各自的上限。其餘位置保持「存取權限」中設定的層級。",
   "profile.mustGrantMoreSoSigns": "{name}需要授予更多權限，因此{name2}會重新登入。登入完成後，層級會提升。",
   "profile.lower": "將{name}降低至{levelWord}？",
   "profile.signEndsSignAgain": "它的登入會失效。請以「{lowLevel}」重新登入。",
@@ -1874,6 +1875,8 @@ export const settings: Translated<typeof en> = {
   "profile.skipPromptWhenAttachingServers": "掛接代理建立的伺服器時，不再詢問。",
   "profile.profileNoLongerHere": "此設定檔已不存在。",
   "profile.lowered": "{name}已降低至{levelWord}",
+  "profile.notRaised": "{name}未提升至{levelWord}。",
+  "profile.notLowered": "{name}未降低至{levelWord}。",
   "profile.agentsCannotUntil.choose": "在你選擇層級之前，代理無法使用此設定檔。",
   "profile.agentsCannotUntil.raise": "在你提升層級之前，代理無法使用此設定檔。",
   "profile.heldLowerChangeUnderAccess": "在{said}中設為較低層級。可在「存取權限」中變更。",

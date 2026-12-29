@@ -58,6 +58,7 @@ const GUIDE = "MCP Gateway";
 /** The built-in plugins as shipped, and a copy whose Rippling offers Read-only too. */
 const SHIPPED = resolve(dirname(fileURLToPath(import.meta.url)), "../../../plugins");
 const scratch = mkdtempSync(join(tmpdir(), "pill-raise-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
 const BEFORE = join(scratch, "plugins");
 cpSync(SHIPPED, BEFORE, { recursive: true });
 {
@@ -226,9 +227,9 @@ const VIEWS = [
 const MODES = ["ink", "paper"].filter((m) => !process.env.SHOTS_MODES || process.env.SHOTS_MODES.split(",").includes(m));
 
 for (const [view, width, height, finger] of VIEWS) {
-  const app = await openApp({ width, height, plugins: BEFORE, restartable: true, listen: true });
-  let node;
+  let app, node;
   try {
+    app = await openApp({ width, height, plugins: BEFORE, restartable: true, listen: true });
     if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINE });
     // The page is left first, so its line is not dialled while the hub is away.
@@ -324,11 +325,10 @@ for (const [view, width, height, finger] of VIEWS) {
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 400)}`);
   } finally {
-    await node?.stop();
-    await app.close();
+    await node?.stop().catch((e) => missed.push(`${view}: the node was not stopped: ${String(e.message ?? e).slice(0, 300)}`));
+    await app?.close();
   }
 }
-rmSync(scratch, { recursive: true, force: true });
 if (taken !== VIEWS.length * MODES.length * 2) missed.push(`${taken} pictures of ${VIEWS.length * MODES.length * 2}`);
 writeFileSync(join(out, "notes.txt"), `${notes.join("\n")}\n\n${missed.length ? `not as asked:\n  ${missed.join("\n  ")}` : "every picture as asked"}\n`);
 console.log(notes.join("\n"));

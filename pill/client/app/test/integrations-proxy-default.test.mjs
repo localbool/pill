@@ -506,6 +506,8 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     words: (r, w) => r || w,
     again,
     raiseTarget: undefined,
+    askedRaise: undefined,
+    signsInToNone: () => false,
     labelStands: C.labelStands,
     req: { project },
     rows: { policies: () => [] },

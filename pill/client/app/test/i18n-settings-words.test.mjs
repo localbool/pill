@@ -351,3 +351,32 @@ test("a Settings address that names nothing gives Back no name, in every languag
   assert.match(source("settings/Settings.tsx"), /nameSettingsPages\(\(area, path\) => \{\n[^}]*return name === notFound\(\) \? "" : name;/);
   assert.doesNotMatch(source("shell/settingsPageNames.ts"), /"Not found" \?/);
 });
+
+test("a raise with no sign-in names Every profile and Access as the page has them, in each language", async () => {
+  const words = () => [t("settings.profile.placesEveryProfileAlsoRise"), t("settingsInline.accessRequestCard.everyProfile"), t("settingsInline.detailParts.access")];
+  assert.equal(words()[0], "Places set to Every profile also rise, up to their limit. Others keep the level set under Access.");
+  for (const locale of CHINESE) {
+    const [lead, every, access] = await inLocale(locale, words);
+    const [open, close] = locale === "zh-CN" ? ["“", "”"] : ["「", "」"];
+    for (const word of [every, access]) assert.ok(lead.includes(`${open}${word}${close}`), `${locale}: ${word} in ${lead}`);
+    assert.doesNotMatch(lead, /[A-Za-z]/);
+  }
+});
+
+test("Last error is not Status over again, whatever stands between Status's two parts", async () => {
+  const { saysNoMore } = await load("settings/integrations/failureCopy.ts");
+  const page = source("settings/integrations/Profile.tsx");
+  const cut = page.slice(page.indexOf("const SENT_HERE = "), page.indexOf("/** The reason an expired profile's row may show"));
+  const { lastErrorSays } = new Function("AUTH_STATE_WORD", "saysNoMore", "sentences", `${ts.transpile(cut.replaceAll("export ", ""), { target: ts.ScriptTarget.ES2022 })}; return { lastErrorSays };`)(C.AUTH_STATE_WORD, saysNoMore, sentences);
+  const said = () => {
+    const out = C.AUTH_STATE_WORD.expired;
+    const why = sentences(out, "Level lowered, sign in again");
+    return [out, lastErrorSays("Level lowered, sign in again", why, false), lastErrorSays("Rippling is not signed in", out, false), lastErrorSays("The server refused the sign-in", why, false)];
+  };
+  assert.deepEqual(said(), ["Signed out", "", "", "The server refused the sign-in"]);
+  for (const locale of CHINESE) {
+    const [out, ...rest] = await inLocale(locale, said);
+    assert.match(out, /\p{Script=Han}/u);
+    assert.deepEqual(rest, ["", "", "The server refused the sign-in"], locale);
+  }
+});

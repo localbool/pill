@@ -261,7 +261,7 @@ test("the level control is built from the levels the manifest offers, and from n
   assert.deepEqual(P.levelChoices(byId("your-browser")).map((o) => o.value), ["read_only", "standard"]);
   assert.deepEqual(P.levelChoices(byId("github")).map((o) => o.name), ["Read-only", "Standard", "Admin"]);
   assert.deepEqual(P.levelChoices({ levels: [] }), []);
-  assert.match(profile, /<SegRow name="Level" value=\{own\(\)\} options=\{levelChoices\(props\.entry\)\}/);
+  assert.match(profile, /<SegRow name="Level" value=\{level\(\)\} options=\{levelChoices\(props\.entry\)\}/);
   assert.deepEqual(P.levelChoices(shipped("vdirsyncer")).map((o) => o.value), ["standard"]);
   assert.doesNotMatch(profile, /\bLEVELS\b/, "never the full list of levels");
   // A place's choices too: never past the profile's own, and only what is offered.
@@ -279,12 +279,31 @@ test("raising a level asks for a sign-in first; lowering it applies at once", ()
   const r = P.raiseSays(byId("github"), { name: "Work" }, "admin");
   assert.equal(r.title, "Raise Work to Admin?");
   assert.equal(r.ok, "Sign in again");
-  // A raise opens the confirm, then the sign-in sheet; the level is written only once the sign-in has answered.
-  assert.match(profile, /if \(how === "sign-in"\) return void setRaise\(to\);/);
-  // The sign-in runs at the level asked for (P2-6); the record's level rises only once it has answered.
-  assert.match(profile, /openSetup\(\{ integration: props\.entry\.id, again: props\.p\.id, level: to, onDone: \(\) => void profileUpdate\(\{ profile: props\.p\.id, capability_tier: to \}\) \}\)/);
-  assert.match(profile, /const a = await profileUpdate\(\{ profile: props\.p\.id, capability_tier: to \}\);/, "a lower level is written at once");
+  assert.match(r.lead, /GitHub must grant more, so Work signs in again\./);
+  // The sign-in runs at the level asked for (P2-6), and the sheet writes it once that has answered: never from here,
+  // where a refusal had nobody to say it.
+  assert.match(profile, /openSetup\(\{ integration: props\.entry\.id, again: props\.p\.id, level: to \}\)/);
+  assert.doesNotMatch(profile, /onDone:/);
   assert.match(profile, /<Menu\s+label="Add a limit in"/, "Add a limit is the kit's menu");
+});
+
+test("a profile that signs in to nothing is raised with no word of a sign-in; lowering it is as any other's", () => {
+  assert.equal(P.levelChange("read_only", "standard", false), "raise");
+  assert.equal(P.levelChange("admin", "standard", false), "now");
+  assert.equal(P.levelChange("standard", "standard", false), "same");
+  assert.deepEqual(P.raiseSays(shipped("opentofu"), { name: "Work" }, "standard", false), { title: "Raise Work to Standard?", lead: "Places set to Every profile also rise, up to their limit. Others keep the level set under Access.", ok: "Raise" });
+  for (const to of ["standard", "admin"]) assert.doesNotMatch(Object.values(P.raiseSays(shipped("opentofu"), { name: "Work" }, to, false)).join(" "), /sign|grant/i);
+  // What it says of places is so. Given by name, the profile is worth no more there once raised than before.
+  for (const [id, from, to, given] of [["foundry", "standard", "admin", "standard"], ["foundry", "read_only", "standard", "read_only"], ["opentofu", "read_only", "standard", "read_only"]]) {
+    const policy = { all_profiles: false, profiles: [{ profile: "ipf_1", max_capability_tier: given }] };
+    const at = (tier) => A.namedLevel(policy, { id: "ipf_1", capability_tier: tier }, C.offeredLevels(shipped(id)));
+    assert.equal(at(to), at(from), `${id}, ${from} to ${to}`);
+  }
+  // Set to Every profile, the place rises with it, to its own limit and no further.
+  for (const [from, to, limit, then] of [["read_only", "standard", "admin", "standard"], ["standard", "admin", "admin", "admin"], ["read_only", "admin", "standard", "standard"], ["standard", "admin", "standard", "standard"]]) {
+    const at = (tier) => C.accessOf({ all_profiles: true, max_capability_tier: limit }, [{ id: "ipf_1", capability_tier: tier }]).map((x) => x.level);
+    assert.deepEqual([at(from), at(to)], [[from], [then]], `${from} to ${to}, at most ${limit}`);
+  }
 });
 
 // Can do as drawn: each element is kept as a plain `{ tag, props, kids }`, and the page's signals live in `cells`, so a
@@ -298,7 +317,18 @@ const createSignal = (first) => {
 };
 const opened = [];
 const written = [];
+const toasts = [];
+/** What the hub answers a write of a profile: taken, but where a test says otherwise. */
+let hubSays = async () => ({ ok: true });
+let policies = [];
+const settle = () => new Promise((done) => setTimeout(done, 0));
 const named = (...names) => Object.fromEntries(names.map((n) => [n, n]));
+/** The app's own late answers (lateAnswer.ts), their toasts kept beside the page's; `leave` is the page's cleanups. */
+const lateKit = (globalThis.__wbcLate = { toasts, down: [], leave: [] });
+const LATE = await load("settings/integrations/lateAnswer", {
+  "solid-js": "const createRoot = (f) => f(() => {}), onCleanup = (f) => void globalThis.__wbcLate.leave.push(f);",
+  "../../kit": "const toast = (t) => void globalThis.__wbcLate.toasts.push(t), dismissToast = (id) => void globalThis.__wbcLate.down.push(id), onAddressChange = () => {};",
+});
 const CD = await loadTsx(
   "settings/integrations/Profile",
   {
@@ -307,12 +337,14 @@ const CD = await loadTsx(
     "./AccessSheet": A,
     "./Detail": D,
     "solid-js": { ...named("Show", "For"), createSignal },
-    "../../kit": named("Confirm", "Menu", "Seg"),
+    "../../kit": { ...named("Confirm", "Menu", "Seg"), toast: (t) => toasts.push(t) },
+    "../../shell/refusals": { plainWords: (reason, or) => reason || or },
+    "./lateAnswer": LATE,
     "../DetailParts": named("LActs", "LRow", "LRows", "LSection"),
     "../Form": { ...named("LWords"), uid: (base) => `${base}-1` },
     "./parts": { Scopes: "Scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
     "./launch": { openSetup: (a) => opened.push(a) },
-    "./api": { integrationRows: () => ({ policies: () => [], profiles: () => [] }), profileUpdate: async (a) => (written.push(a), { ok: true }) },
+    "./api": { integrationRows: () => ({ policies: () => policies, profiles: () => [] }), profileUpdate: (a) => (written.push(a), hubSays(a)) },
   },
   { h: "(tag, props, ...kids) => ({ tag, props: props ?? {}, kids })", tail: "export { CanDo as __CanDo, SegRow as __SegRow };" },
 );
@@ -323,13 +355,15 @@ const shown = (n) => {
   if (n.tag === "Show") return shown(n.props.when ? n.kids : n.props.fallback);
   return [n, ...shown(n.kids)];
 };
-const canDo = (entry, tier) => {
+const canDo = (entry, tier, { places = [], provider, grants = [] } = {}) => {
   cells = [];
-  opened.length = written.length = 0;
+  policies = grants;
+  opened.length = written.length = toasts.length = lateKit.down.length = lateKit.leave.length = 0;
+  hubSays = async () => ({ ok: true });
   const draw = () => {
     cell = 0;
-    const all = shown(CD.__CanDo({ entry: shipped(entry), p: prof({ id: "ipf_1", name: "Work", capability_tier: tier }), places: [] }));
-    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok === "Sign in again").props, says: all.find((n) => n.tag === "Scopes").props.lines };
+    const all = shown(CD.__CanDo({ entry: shipped(entry), p: prof({ id: "ipf_1", name: "Work", capability_tier: tier, ...(provider ? { provider } : {}) }), places }));
+    return { level: all.find((n) => n.tag === "LRow" && n.props.name === "Level")?.props, seg: all.find((n) => n.tag === CD.__SegRow), confirm: all.find((n) => n.tag === "Confirm" && n.props.ok !== "Lower").props, lowering: all.find((n) => n.tag === "Confirm" && n.props.ok === "Lower").props, limits: all.some((n) => n.tag === "Menu" && n.props.label === "Add a limit in"), lower: all.find((n) => n.tag === "p")?.kids.join(""), says: all.find((n) => n.tag === "Scopes").props.lines };
   };
   return draw;
 };
@@ -374,11 +408,8 @@ test("a profile kept under the one level offered says it cannot be used, and its
   assert.deepEqual([opened, written], [[], []], "nothing signed in or written yet");
   at.confirm.onOk();
   assert.equal(draw().confirm.open, false);
-  const [{ onDone, ...asked }] = opened;
-  assert.deepEqual(asked, { integration: shipped("vdirsyncer").id, again: "ipf_1", level: "standard" });
-  assert.deepEqual(written, [], "the level waits for the sign-in");
-  onDone();
-  assert.deepEqual(written, [{ profile: "ipf_1", capability_tier: "standard" }]);
+  assert.deepEqual(opened, [{ integration: shipped("vdirsyncer").id, again: "ipf_1", level: "standard" }]);
+  assert.deepEqual([written, toasts], [[], []], "the level is the sheet's to write, once the sign-in has answered");
   // Called off: nothing is left asked.
   const again = canDo("vdirsyncer", "read_only");
   again().level.end.props.onClick();
@@ -407,15 +438,153 @@ test("a profile kept under every one of several levels offered says so beside th
       // Called off: nothing is sent, and the choice still stands where it was.
       (await ask()).onCancel();
       assert.deepEqual([draw().confirm.open, draw().seg.props.value, opened, written], [false, "read_only", [], []], entry);
-      (await ask()).onOk();
-      assert.equal(draw().confirm.open, false);
-      const [{ onDone, ...asked }] = opened;
-      assert.deepEqual(asked, { integration: shipped(entry).id, again: "ipf_1", level: to });
-      assert.deepEqual(written, [], `${entry}: the level waits for the sign-in`);
-      onDone();
-      assert.deepEqual(written, [{ profile: "ipf_1", capability_tier: to }]);
+      const confirm = await ask();
+      assert.doesNotMatch(`${confirm.title} ${confirm.lead} ${confirm.ok}`, /sign|grant/i, `${entry} signs in to nothing`);
+      confirm.onOk();
+      assert.deepEqual([draw().confirm.open, draw().confirm.busy], [true, true], `${entry}: up until the hub has answered`);
+      confirm.onOk();
+      await settle();
+      assert.deepEqual([draw().confirm.open, draw().confirm.busy], [false, false]);
+      assert.deepEqual(opened, [], `${entry}: no second sheet`);
+      assert.deepEqual(written, [{ profile: "ipf_1", capability_tier: to }], `${entry}: written once, whatever is pressed meanwhile`);
+      assert.deepEqual(toasts, [`Work raised to ${word}`]);
     }
   }
+});
+
+test("a raise the hub refuses is said in the confirm, which stays; never closed or toasted as raised, and pressed again it is written", async () => {
+  const draw = canDo("opentofu", "read_only");
+  const answers = [{ ok: false, reason: "The hub is busy." }, { ok: false }, { ok: true }];
+  hubSays = async () => answers.shift();
+  await draw().seg.props.onChange("standard");
+  assert.equal(draw().confirm.why, "");
+  for (const why of ["The hub is busy.", "Not saved."]) {
+    draw().confirm.onOk();
+    await settle();
+    const { confirm } = draw();
+    assert.deepEqual([confirm.open, confirm.busy, confirm.why, toasts, opened], [true, false, why, [], []]);
+  }
+  // Called off, then asked again: the old refusal is gone.
+  draw().confirm.onCancel();
+  await draw().seg.props.onChange("standard");
+  assert.deepEqual([draw().confirm.open, draw().confirm.why], [true, ""]);
+  draw().confirm.onOk();
+  await settle();
+  assert.deepEqual([draw().confirm.open, toasts, written.length], [false, ["Work raised to Standard"], 3]);
+});
+
+/** The hub's answers to writes, held until the test gives each. */
+const heldAnswers = () => {
+  const held = [];
+  hubSays = () => new Promise((done) => held.push(done));
+  return async (a) => {
+    held.shift()(a);
+    await settle();
+  };
+};
+/** A late refusal's toast, as it reads. */
+const lateToasts = () => toasts.map((t) => (typeof t === "string" ? t : [t.text, t.subtitle, t.tone]));
+
+test("a raise refused after its confirm was closed is said in a toast, then once by the confirm when it is asked again", async () => {
+  const draw = canDo("opentofu", "read_only");
+  const answer = heldAnswers();
+  // One page all along: its own late answers are kept by it.
+  const page = draw();
+  await page.seg.props.onChange("standard");
+  page.confirm.onOk();
+  page.confirm.onCancel();
+  await answer({ ok: false, reason: "The hub is busy" });
+  assert.equal(draw().confirm.open, false);
+  assert.deepEqual(lateToasts(), [["Work was not raised to Standard.", "The hub is busy.", "fault"]]);
+  await page.seg.props.onChange("standard");
+  assert.deepEqual([draw().confirm.open, draw().confirm.why, lateKit.down], [true, "The hub is busy.", ["refused:ipf_1:level"]], "the confirm says it now, and the toast gives way");
+  page.confirm.onCancel();
+  await page.seg.props.onChange("standard");
+  assert.equal(draw().confirm.why, "", "once");
+});
+
+test("an answer is its own confirm's alone: another level asked for meanwhile is neither told of it nor closed by it", async () => {
+  for (const [ok, said] of [[false, ["Work was not raised to Standard.", "The hub is busy.", "fault"]], [true, "Work raised to Standard"]]) {
+    const draw = canDo("opentofu", "read_only");
+    const answer = heldAnswers();
+    const page = draw();
+    await page.seg.props.onChange("standard");
+    page.confirm.onOk();
+    page.confirm.onCancel();
+    await page.seg.props.onChange("admin");
+    assert.deepEqual([draw().confirm.title, draw().confirm.busy], ["Raise Work to Admin?", true], "one write at a time");
+    await answer(ok ? { ok } : { ok, reason: "The hub is busy." });
+    const { confirm } = draw();
+    assert.deepEqual([confirm.open, confirm.title, confirm.why, confirm.busy], [true, "Raise Work to Admin?", "", false], `answered ${ok}`);
+    assert.deepEqual(lateToasts(), [said]);
+    // Its own press goes as any other.
+    page.confirm.onOk();
+    await answer({ ok: true });
+    assert.deepEqual([draw().confirm.open, written.map((w) => w.capability_tier), toasts.at(-1)], [false, ["standard", "admin"], "Work raised to Admin"]);
+  }
+});
+
+test("a raise refused once the page is left is said in a toast, its confirm open or not", async () => {
+  // Another profile's page is another page: Can do is drawn anew for each, so one's answer never reaches the other's confirm.
+  assert.match(profile, /<Show when=\{p\(\)\.id\} keyed>\s*<CanDo /);
+  const draw = canDo("opentofu", "read_only");
+  const answer = heldAnswers();
+  const page = draw();
+  await page.seg.props.onChange("standard");
+  page.confirm.onOk();
+  for (const leave of lateKit.leave) leave();
+  await answer({ ok: false });
+  assert.deepEqual(lateToasts(), [["Work was not raised to Standard.", undefined, "fault"]]);
+});
+
+test("a lower level refused late is said as a raise is, and never in a raise's confirm", async () => {
+  // A hosted server's sign-in ends as its level drops, so lowering asks first; raising it signs in again.
+  const draw = canDo("linear", "standard");
+  const answer = heldAnswers();
+  const page = draw();
+  await page.seg.props.onChange("read_only");
+  assert.deepEqual([draw().lowering.open, draw().confirm.open], [true, false]);
+  page.lowering.onOk();
+  await answer({ ok: false, reason: "The hub is busy" });
+  assert.deepEqual([draw().lowering.open, draw().lowering.why, toasts], [true, "The hub is busy.", []]);
+  page.lowering.onOk();
+  page.lowering.onCancel();
+  await answer({ ok: false, reason: "The hub is busy" });
+  assert.deepEqual([draw().lowering.open, draw().confirm.why, lateToasts()], [false, "", [["Work was not lowered to Read-only.", "The hub is busy.", "fault"]]]);
+  await page.seg.props.onChange("read_only");
+  page.lowering.onOk();
+  await answer({ ok: true });
+  assert.deepEqual([draw().lowering.open, toasts.at(-1)], [false, "Work lowered to Read-only"]);
+});
+
+test("where an integration has several ways in, the one the profile took says whether its raise signs in", async () => {
+  for (const [provider, ok] of [["site", "Sign in again"], ["local", "Raise"]]) {
+    const draw = canDo("wp-cli", "read_only", { provider });
+    await draw().seg.props.onChange("admin");
+    assert.equal(draw().confirm.ok, ok, provider);
+    draw().confirm.onOk();
+    await settle();
+    assert.deepEqual([opened.length, written.length], provider === "site" ? [1, 0] : [0, 1], provider);
+  }
+});
+
+test("a profile kept above every level offered shows the one it works at, and is limited only under that", async () => {
+  const place = { kind: "project", project: "atlas" };
+  const places = [{ key: "atlas", name: "Atlas", place }];
+  /** Atlas given the profile at `max`. */
+  const given = (id, max) => ({ places, grants: [{ place, integration_id: shipped(id).id, all_profiles: false, profiles: [{ profile: "ipf_1", max_capability_tier: max }] }] });
+  const linear = canDo("linear", "admin", given("linear", "standard"));
+  assert.deepEqual([linear().lower, linear().limits], [undefined, true], "Atlas has all it can give, and may be held to Read-only");
+  assert.equal(linear().seg.props.value, "standard", "taken: never a choice with nothing in it");
+  await linear().seg.props.onChange("standard");
+  assert.deepEqual([linear().confirm.open, opened, written], [false, [], []], "the level it is at already");
+  await linear().seg.props.onChange("read_only");
+  assert.ok(linear().seg.props.value === "standard" && !linear().confirm.open);
+  const low = canDo("linear", "admin", given("linear", "read_only"))();
+  assert.deepEqual([low.lower, low.limits], ["Held lower in Atlas. Change it under Access.", false]);
+  // One level offered: that one is said, never the Admin nothing here offers; and nothing is under it to limit a place to.
+  const one = canDo("vdirsyncer", "admin", given("vdirsyncer", "standard"))();
+  assert.deepEqual([one.level.value, one.level.line, one.level.end, one.limits], ["Standard", undefined, undefined, false]);
 });
 
 test("several levels offered, and the profile kept at one of them or above them all: no notice", () => {
@@ -464,9 +633,10 @@ test("with none of its choices taken a row's choice is in the ink of what can be
   assert.match(css, /@media \(hover: hover\) \{\s*\.us-row\.um-int-segrow\[data-none\] > \.us-row-e > \.u-seg > button:hover[^{]*\{\s*background-color: color-mix\(in srgb, var\(--u-text\) 10%, var\(--u-step\)\);/);
 });
 
-test("a profile at or above the one level offered is told its level, with nothing to press", () => {
-  // At it, above it, and kept with no level (the hub's `standard`); then an entry whose one level is Read-only.
-  for (const [entry, tier, word] of [["vdirsyncer", "standard", "Standard"], ["vdirsyncer", "admin", "Admin"], ["vdirsyncer", undefined, "Standard"], ["tailscale", "read_only", "Read-only"], ["tailscale", "standard", "Standard"]]) {
+test("a profile at or above the one level offered is told the level it works at, with nothing to press", () => {
+  // At it, above it (held to it, as what it lets agents do is), and kept with no level (the hub's `standard`); then an
+  // entry whose one level is Read-only.
+  for (const [entry, tier, word] of [["vdirsyncer", "standard", "Standard"], ["vdirsyncer", "admin", "Standard"], ["vdirsyncer", undefined, "Standard"], ["tailscale", "read_only", "Read-only"], ["tailscale", "standard", "Read-only"]]) {
     const at = canDo(entry, tier)();
     assert.deepEqual([at.seg, at.level.value, at.level.line, at.level.end], [undefined, word, undefined, undefined], `${entry} at ${tier}`);
   }

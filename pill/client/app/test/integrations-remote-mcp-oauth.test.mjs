@@ -598,7 +598,8 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   const refusals = { plainWords: (r, f) => r || f };
   const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals });
   const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
-  const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals, "./AccessSheet": A, "./Detail": D });
+  const F = await load("settings/integrations/failureCopy");
+  const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": refusals, "./AccessSheet": A, "./Detail": D, "./failureCopy": F });
   const hosted = { auth: "remote_mcp_oauth", tier: "remote", setup: { flow: "remote_mcp_oauth" } };
   const byWay = { auth: "api_key_guided", tier: "remote", setup: { flow: "api_key_guided", providers: [{ id: "oauth", flow: "remote_mcp_oauth" }, { id: "key", flow: "api_key_guided" }] } };
   assert.equal(P.lowerSignsOut(hosted, {}), true);
@@ -610,11 +611,35 @@ test("lowering a hosted MCP server's level asks first, and its signed-out row sa
   assert.equal(says.title, "Lower Work to Read-only?");
   assert.equal(says.ok, "Lower");
   assert.ok(says.lead.length <= 60, "one short line");
-  assert.match(PROFILE, /if \(lowerSignsOut\(props\.entry, props\.p\)\) \{\n\s+setWhy\(""\);\n\s+return void setLowering\(to\);/);
+  assert.match(PROFILE, /if \(lowerSignsOut\(props\.entry, props\.p\)\) \{\n\s+opening\(to\);\n\s+return void setLowering\(to\);/);
   const k = { id: "con_1", integration_id: "notion" };
   const reason = "Level lowered, sign in again";
   assert.deepEqual(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: reason }, []), { word: "Needs attention", why: `Signed out. ${reason}`, fault: true, fix: "Sign in again" });
   assert.equal(P.signInState(hosted, k, { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason: "Signed out" }, []).why, "Signed out", "never said twice");
+  // The page the hub's reasons send the member to is this one: the way here is left off, and what is left is said once.
+  const lastError = (p, why) => (C.errorSaysMore(p) ? P.lastErrorSays(C.healthError(p), why, !!C.healthErrorDetails(p)) : "");
+  const HERE = "sign in again in Settings → Integrations";
+  for (const [auth_reason, why] of [
+    [`Rippling is not signed in — ${HERE}`, "Signed out"],
+    [`Linear moved to hosted sign-in — ${HERE}`, "Signed out. Linear moved to hosted sign-in"],
+    [`Linear no longer signs in the way this profile did — ${HERE}`, "Signed out. Linear no longer signs in the way this profile did"],
+    ["Zoho refused the sign-in (401): sign in again in Settings, Integrations", "Signed out. Zoho refused the sign-in (401)"],
+    ["Sign-in ended, sign in again", "Signed out. Sign-in ended, sign in again"],
+    [reason, `Signed out. ${reason}`],
+  ]) {
+    const p = { id: "ipr_1", name: "Work", auth_state: "expired", auth_reason, last_health_error: auth_reason };
+    assert.equal(P.signInState(hosted, k, p, []).why, why, auth_reason);
+    assert.equal(lastError(p, why), "", `${auth_reason}: Last error is not Status over again`);
+  }
+  // An error that says more stays, and so does one with more in Details.
+  const more = (last_health_error, auth_state = "expired") => lastError({ auth_state, last_health_error }, auth_state === "expired" ? "Signed out" : "");
+  assert.equal(more("The server refused the sign-in"), "The server refused the sign-in");
+  assert.equal(more(`Linear moved to hosted sign-in — ${HERE}`), "Linear moved to hosted sign-in", "Status did not say it");
+  assert.equal(more(`Rippling is not signed in — ${HERE}`, "ok"), "Rippling is not signed in", "nothing else on the page says it");
+  assert.notEqual(more("Rippling is not signed in\nHTTP 401 from mcp.rippling.com\nrequest refused at the edge"), "");
+  assert.equal(more(""), "");
+  assert.equal(P.saidHere("QuickBooks is not set: sign in to QuickBooks in Settings, Integrations"), "QuickBooks is not set: sign in to QuickBooks");
+  assert.equal(P.saidHere("Reconnect in Settings → Integrations → Flighty to refresh it."), "Reconnect in Settings → Integrations → Flighty to refresh it.", "never cut mid-sentence");
   // The way the profile took decides (wayOf), as lowerSignsOut: a key way of a hosted integration says no reason.
   assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "oauth", auth_state: "expired", auth_reason: reason }, []).why, `Signed out. ${reason}`);
   assert.equal(P.signInState(byWay, k, { id: "ipr_1", name: "Work", provider: "key", auth_state: "expired", auth_reason: "probe: HTTP 401" }, []).why, "Signed out");
@@ -3135,13 +3160,13 @@ const COMMANDS = ["install", "connect", "disconnect", "updateConnection", "profi
  * times its sign-in was drawn as it opened; `sent`, every command it sent; `frame`, its own parts, read again after a
  * press (signals here are plain values); `foot()`, the buttons it ends in; `body()`, the raise's words.
  */
-async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, provider, machines = [MACHINE], account, permissions, okAt, answer = () => ({ ok: true, output: {} }) } = {}) {
+async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, provider, machines = [MACHINE], account, permissions, okAt, flow = "remote_mcp_oauth", answer = () => ({ ok: true, output: {} }) } = {}) {
   const sent = [];
   const toasts = [];
   const cleanups = [];
   const said = { cancelled: 0, closed: 0, done: 0 };
   const row = { id: "ipr_again", slug: "work", name: "Work", integration_id: "example", auth_state: "expired", ...(tier ? { capability_tier: tier } : {}), ...(provider ? { provider } : {}), ...(account ? { account_label: account } : {}), ...(okAt ? { health_last_ok_at: okAt } : {}) };
-  const entry = { id: "example", name: "Example", tier: "remote", auth: "remote_mcp_oauth", runs: {}, setup: { flow: "remote_mcp_oauth", ...(permissions ? { permissions } : {}) }, levels };
+  const entry = { id: "example", name: "Example", tier: flow === "remote_mcp_oauth" ? "remote" : "open_source_cli", auth: flow, runs: {}, setup: { flow, ...(permissions ? { permissions } : {}) }, levels };
   const request = { integration: entry.id, ...(isNew ? {} : { again: row.id }), ...(level ? { level } : {}), onCancel: () => said.cancelled++, onDone: () => said.done++ };
   const signal = (v) => {
     let s = v;
@@ -3194,7 +3219,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
     "./LocalAdoptPanel": { useLocalAdopt: (o) => ((adopts = o), { found: () => null, running: () => false, press: () => {}, Panel: () => null }) },
-    "./types": { AUTH_KINDS: ["remote_mcp_oauth"] },
+    "./types": { AUTH_KINDS: ["remote_mcp_oauth", "oauth_pkce", "none"] },
     "./failureCopy": { failureCopy: (reason, fallback) => ({ summary: reason || fallback }) },
     "./profileWrites": writes,
     "./setupEnd": setupEnd,
@@ -3205,7 +3230,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
   }, h, (text) => {
     const at = "\n  return (\n    <SheetShell\n      open={props.open()}\n";
     assert.equal(text.split(at).length, 2, "the Frame's return is where the rig reads the sheet");
-    return text.replace(at, `\n  globalThis.__rmoFrame = { level, guide, needsRaise, idle, wayKey, makeSetup, foot, Raise, Can, stage, why, to, close, said, gone };\n${at.slice(1)}`);
+    return text.replace(at, `\n  globalThis.__rmoFrame = { level, guide, needsRaise, idle, wayKey, makeSetup, foot, Raise, Can, stage, why, to, close, said, gone, title };\n${at.slice(1)}`);
   });
   const was = { document: globalThis.document, raf: globalThis.requestAnimationFrame };
   globalThis.document = { querySelector: () => null, body: {}, activeElement: null };
@@ -3262,7 +3287,7 @@ test("a legacy Read-only profile signed in again where only Standard is offered:
   for (const words of [PROFILE, SHEET]) assert.doesNotMatch(words, /is no longer offered/);
   // One line where the sentence that takes its place is two: mid-screen it keeps two, so agreeing moves nothing. On the
   // phone the sheet rises from its top edge, and no empty line is kept.
-  assert.match(source("design/integrations.css"), /html:not\(\[data-u-at="phone"\]\) \.um-int-raise-why \{\s*min-height: 2lh;/);
+  assert.match(source("design/integrations.css"), /html:not\(\[data-u-at="phone"\]\) \.um-int-raise-why\[data-hosted\] \{\s*min-height: 2lh;/);
 });
 
 test("no sign-in already on the machine is offered while the raise is asked, and one is once it is agreed to", async () => {
@@ -3385,6 +3410,72 @@ test("a new level the hub did not save is said, never closed as raised; Try agai
     assert.equal(s.sent.length, 2);
     assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
   });
+});
+
+/** The sign-in answers, as its kind says it. */
+const answered = (s) => s.frame.makeSetup("").finish({ lead: "Connected to ", profile: "ipr_again", connection: "con_1" });
+
+test("a raise the profile's page asked for is written once the sign-in has answered; refused, the sheet says so and stays, and Try again writes it", async () => {
+  for (const flow of ["remote_mcp_oauth", "oauth_pkce"]) {
+    const answers = [{ ok: false, reason: "The hub is busy." }, { ok: false, reason: "" }, { ok: true, output: {} }];
+    await onRaise({ tier: "read_only", levels: ["read_only", "standard", "admin"], level: "standard", flow, answer: () => answers.shift() }, async (s) => {
+      assert.equal(s.frame.needsRaise(), false, "agreed to already");
+      assert.deepEqual(s.sent, []);
+      await answered(s);
+      for (const why of ["The hub is busy.", "The new level was not saved. Try again."]) {
+        assert.deepEqual([s.frame.stage(), s.frame.why()], ["failed", why], flow);
+        assert.deepEqual([s.said.done, s.said.closed, s.toasts], [0, 0, []], "never closed or toasted as raised");
+        assert.deepEqual(s.labels(), ["Cancel", "*Try again"]);
+        s.press("Try again");
+        await rest();
+      }
+      assert.deepEqual(s.sent, Array(3).fill(["profileUpdate", { profile: "ipr_again", capability_tier: "standard" }]));
+      assert.deepEqual([s.said.done, s.toasts], [1, ["Work signed in again"]]);
+    });
+  }
+});
+
+test("a level asked for is written only where it raises the profile, and only as far as is offered", async () => {
+  for (const [o, sent, why] of [
+    [{ tier: "standard", levels: ["standard", "admin"], level: "standard" }, [], "at it already"],
+    [{ tier: "admin", levels: ["standard", "admin"], level: "standard" }, [], "never lowered"],
+    [{ tier: "read_only", levels: ["read_only", "admin"], level: "standard" }, [], "not offered: it signed in at Read-only"],
+    [{ tier: "read_only", levels: ["standard"], level: "admin" }, ["standard"], "held to what is offered, as the sign-in was"],
+  ])
+    await onRaise(o, async (s) => {
+      await answered(s);
+      assert.deepEqual(s.sent.map(([, a]) => a.capability_tier), sent, why);
+      assert.equal(s.said.done, 1, why);
+    });
+});
+
+test("opened on a profile that signs in to nothing, the sheet speaks of its level or its values, never of a sign-in", async () => {
+  await onRaise({ tier: "read_only", levels: ["standard", "admin"], level: "admin", flow: "none" }, async (s) => {
+    assert.equal(s.frame.title(), "Raise Work to Admin");
+    await answered(s);
+    assert.deepEqual([s.sent.map(([, a]) => a.capability_tier), s.toasts], [["admin"], ["Work raised to Admin"]]);
+  });
+  // Asked in the sheet: its title says it from the start.
+  await onRaise({ tier: "read_only", flow: "none" }, async (s) => {
+    assert.equal(s.frame.title(), "Raise Work to Standard");
+    s.press("Raise to Standard");
+    await answered(s);
+    assert.deepEqual(s.toasts, ["Work raised to Standard"]);
+  });
+  await onRaise({ tier: "standard", flow: "none" }, async (s) => {
+    assert.equal(s.frame.title(), "Update Example");
+    await answered(s);
+    assert.deepEqual([s.sent, s.toasts], [[], ["Work updated"]]);
+  });
+});
+
+test("only a hosted sign-in keeps two lines for why it asks: no other kind puts a longer sentence there", async () => {
+  for (const [flow, hosted] of [["remote_mcp_oauth", ""], ["oauth_pkce", undefined], ["none", undefined]])
+    await onRaise({ tier: "read_only", flow }, async (s) => {
+      const why = s.frame.Raise().kids[0];
+      assert.match(why.props.class, /um-int-raise-why/);
+      assert.equal(why.props["data-hosted"], hosted, flow);
+    });
 });
 
 test("the raise goes to the lowest level offered, and a profile that names no level counts as Standard", async () => {

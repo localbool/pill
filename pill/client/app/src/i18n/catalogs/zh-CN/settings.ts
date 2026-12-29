@@ -1853,6 +1853,7 @@ export const settings: Translated<typeof en> = {
   "channels.noChannelsYet": "暂无渠道。",
 
   "profile.raise": "将{name}提升至{levelWord}？",
+  "profile.placesEveryProfileAlsoRise": "设为“所有配置”的位置也会随之提升，但不超过各自的上限。其余位置保持“访问权限”中设置的级别。",
   "profile.mustGrantMoreSoSigns": "{name}需要授予更多权限，因此{name2}会重新登录。登录完成后，级别会提升。",
   "profile.lower": "将{name}降低至{levelWord}？",
   "profile.signEndsSignAgain": "它的登录会失效。请以“{lowLevel}”重新登录。",
@@ -1874,6 +1875,8 @@ export const settings: Translated<typeof en> = {
   "profile.skipPromptWhenAttachingServers": "挂接智能体创建的服务器时，不再询问。",
   "profile.profileNoLongerHere": "此配置已不存在。",
   "profile.lowered": "{name}已降低至{levelWord}",
+  "profile.notRaised": "{name}未提升至{levelWord}。",
+  "profile.notLowered": "{name}未降低至{levelWord}。",
   "profile.agentsCannotUntil.choose": "在你选择级别之前，智能体无法使用此配置。",
   "profile.agentsCannotUntil.raise": "在你提升级别之前，智能体无法使用此配置。",
   "profile.heldLowerChangeUnderAccess": "在{said}中设为更低级别。可在“访问权限”中更改。",
