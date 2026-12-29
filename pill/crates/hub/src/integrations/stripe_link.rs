@@ -3428,7 +3428,7 @@ mod tests {
         let names = |payer: Payer, ask: u8, shop: Option<&str>| {
             let kept = reg.get("lsrq_1").unwrap();
             let ask = Some(format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{ask}").parse().unwrap());
-            reg.watch("lsrq_1", Watch { payer, ask, card_label: shop.map(|shop| format!("{shop}'s card")), merchant: shop.map(str::to_owned), ..kept }).unwrap();
+            reg.watch("lsrq_1", Watch { borrowed: !payer.own, payer, ask, card_label: shop.map(|shop| format!("{shop}'s card")), merchant: shop.map(str::to_owned), ..kept }).unwrap();
             let kept = reg.get("lsrq_1").unwrap();
             assert_eq!(kept.card_label, kept.merchant.as_ref().map(|shop| format!("{shop}'s card")));
             kept.merchant
@@ -3506,6 +3506,28 @@ mod tests {
         // Owed while another's account is asked with already: moved on still.
         reg.owe("lsrq_1", &reg.get("lsrq_1").unwrap(), true);
         assert_eq!(called(&mine, &one), own);
+
+        // The card and the merchant known of it are what its own calls said with
+        // the account it paid with: no word that comes with another is any,
+        // whether an end is owed or not, or another ask is followed for it.
+        let names = |by: &ThreadId, with: &IntegrationProfileRow, ask: u8, shop: Option<&str>| {
+            let kept = reg.get("lsrq_1").unwrap();
+            let ask = Some(format!("ask_01ARZ3NDEKTSV4RRFFQ69G5FA{ask}").parse().unwrap());
+            reg.watch("lsrq_1", Watch { borrowed: !payer.asks_as(by, Some(with)), ask, card_label: shop.map(|shop| format!("{shop}'s card")), merchant: shop.map(str::to_owned), ..kept }).unwrap();
+            let kept = reg.get("lsrq_1").unwrap();
+            (kept.merchant, kept.card_label)
+        };
+        let of = |shop: &str| (Some(shop.to_owned()), Some(format!("{shop}'s card")));
+        for owed in [true, false] {
+            assert_eq!(reg.get("lsrq_1").unwrap().outward_owed, owed);
+            assert_eq!(names(&mine, &one, 1, Some("Example Shop")), of("Example Shop"));
+            for (by, with, ask) in [(&mine, &two, 1), (&other, &two, 1), (&other, &one, 1), (&mine, &two, 2)] {
+                assert_eq!(names(by, with, ask, Some("Another Shop")), of("Example Shop"), "owed: {owed}, ask {ask}");
+                assert_eq!(names(&mine, &one, ask, None), of("Example Shop"), "its own again, that says neither");
+            }
+            assert_eq!(names(&mine, &one, 2, Some("Renamed Shop")), of("Renamed Shop"), "its own word is newer");
+            reg.took("lsrq_1", &mine, Took::Kept, true);
+        }
     }
 
     /// A run is Link's word on the request its call named alone, printed whole

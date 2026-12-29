@@ -7576,6 +7576,68 @@ async fn a_merchant_another_threads_link_call_names_is_never_put_on_the_payment(
     assert!(put.is_empty(), "{put:#?}");
 }
 
+/// A thread pays with one account, and asks after the request with another of
+/// its own, to print less: the merchant named there is none for its payment,
+/// neither while the hub asks with that account nor once the thread is back
+/// with the one it paid with, and neither says who the merchant is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_merchant_a_threads_other_link_account_names_is_never_put_on_its_payment() {
+    let mut w = link_world("integrations-proxy-link-merchant-other-account").await;
+    let work = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Work", "slug": "work", "provider": "payments", "capability_tier": "admin" }));
+    w.hub.signed_in(&work);
+    let id = "lsrq_574";
+    let (asked, look) = link_followed(&mut w, id).await;
+    let before = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+    assert!(before["counterparty"] == "Example Shop" && before["references"].to_string().contains("Link account Personal"), "{before}");
+    // All that was put there, each with what brought it.
+    let mut put = Vec::<String>::new();
+    let mut kept = |w: &mut World, says: &str, why: &str| {
+        let action = wait(says, QUICK, || Some(link_row(w, "outward_action", &before["id"])).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains(says))));
+        let its_own = (&action["references"], &action["counterparty"]) == (&before["references"], &before["counterparty"]);
+        if !its_own || !action["summary"].as_str().unwrap().ends_with(", Example Shop") {
+            put.push(format!("{why}: {} {} {}", action["summary"], action["counterparty"], action["references"]));
+        }
+    };
+    // As Link says it whole, but with no merchant.
+    let says = |status: &str| {
+        let mut printed = link_step_up(id);
+        printed["status"] = json!(status);
+        for left_out in ["merchant_name", "expires_at"] {
+            printed.as_object_mut().unwrap().remove(left_out);
+        }
+        printed
+    };
+    let asked_with = |order: &IntegrationOrder| match &order.op {
+        IntegrationOp::Exec { run, .. } => run.profile.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    let short = json!({ "id": id, "status": "pending_approval", "merchant_name": "Another Shop" });
+    let told = link_call_with(&mut w, "work", "retrieve", id, short).await;
+    assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &before["id"]), "{told}");
+    link_ran(&mut w, &look, &says("requires_action")).await;
+    kept(&mut w, "requires action", "a look sent out before the other account's word");
+    let look = link_looks(&mut w, id, "it is followed on").await;
+    assert_eq!(asked_with(&look), "work", "with the other account");
+    link_ran(&mut w, &look, &says("pending_approval")).await;
+    kept(&mut w, "pending approval", "a look with the other account");
+
+    // Back with the account it paid with, while a look with the other is out.
+    let look = link_looks(&mut w, id, "it is followed on").await;
+    assert_eq!(asked_with(&look), "work", "with the other account");
+    let told = link_call(&mut w, "retrieve", id, says("requires_action")).await;
+    assert_eq!(told["pill_outward_id"], before["id"], "{told}");
+    kept(&mut w, "requires action", "its own account's whole word");
+    link_ran(&mut w, &look, &says("pending_approval")).await;
+    kept(&mut w, "pending approval", "a look from before its own account's word");
+    let look = link_looks(&mut w, id, "it is followed on").await;
+    assert_eq!(asked_with(&look), "personal", "with its own account again");
+    link_ran(&mut w, &look, &says("requires_action")).await;
+    kept(&mut w, "requires action", "a look with its own account");
+    assert!(put.is_empty(), "{put:#?}");
+    assert_eq!(link_payments(&mut w, id).len(), 1);
+}
+
 /// Another thread that may write a request's payment, and pays with another
 /// account, brings word that the request waits: the payment says so, and goes
 /// on naming the account, the card and the merchant its own thread gave it.
