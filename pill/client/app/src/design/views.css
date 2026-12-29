@@ -284,34 +284,34 @@ button.vw-lrow.danger {
 /* About: the View's facts, its datasets, then its actions, each a flat group one tone over the sheet (`u-on-float`: a chip
    in it steps back to the sheet's own tone). No hairlines: the rail and the room between rows hold them. The same rhythm
    for a mouse and a finger, as only the thread's name is pressed: 32px a fact, 48 a dataset or an action. */
-.vw-about .vw-set {
+:is(.vw-about, .vw-approval) .vw-set {
   padding: 6px 14px;
   border-radius: var(--u-r-panel);
   background: var(--u-surf);
 }
 /* One rail at every width, a phone's too: its kit facts end-align their values, which runs a wrapped name or a list of
    datasets into the labels. */
-.vw-sheet.vw-about .u-facts {
+.vw-sheet:is(.vw-about, .vw-approval) .u-facts {
   --u-facts-k: 96px;
   gap: 0;
   margin: 0;
 }
-.vw-sheet.vw-about .u-facts > div {
+.vw-sheet:is(.vw-about, .vw-approval) .u-facts > div {
   grid-template-columns: var(--u-facts-k) minmax(0, 1fr);
   column-gap: 16px;
   align-items: start;
   min-height: 0;
   padding: 0;
 }
-.vw-sheet.vw-about .u-facts > div > :is(dt, dd) {
+.vw-sheet:is(.vw-about, .vw-approval) .u-facts > div > :is(dt, dd) {
   padding-block: 6px;
   font: var(--u-t-ui);
   text-align: start;
 }
-.vw-sheet.vw-about .u-facts > div > dt {
+.vw-sheet:is(.vw-about, .vw-approval) .u-facts > div > dt {
   color: var(--u-text-2);
 }
-.vw-sheet.vw-about .u-facts > div > dd {
+.vw-sheet:is(.vw-about, .vw-approval) .u-facts > div > dd {
   color: var(--u-text);
 }
 /* A name that wraps breaks into even lines, never leaving its last word or number alone. */
@@ -374,19 +374,19 @@ button.vw-lrow.danger {
 .vw-about .u-chip > .u-ic {
   color: var(--u-fault);
 }
-.vw-about .u-sheet-b {
+:is(.vw-about, .vw-approval) .u-sheet-b {
   scrollbar-width: thin;
 }
 /* A scrollbar that takes room (Windows, Linux, a Mac with a mouse) stands in the sheet's own margin: the groups keep
    their width, and their end edge stays over Copy ID's. */
-html:not([data-u-at="phone"]) .vw-about {
+html:not([data-u-at="phone"]) :is(.vw-about, .vw-approval) {
   container-type: inline-size;
 }
-html:not([data-u-at="phone"]) .vw-about .u-sheet-b {
+html:not([data-u-at="phone"]) :is(.vw-about, .vw-approval) .u-sheet-b {
   padding-bottom: 4px;
   padding-inline-end: 0;
 }
-html:not([data-u-at="phone"]) .vw-about .u-sheet-b > * {
+html:not([data-u-at="phone"]) :is(.vw-about, .vw-approval) .u-sheet-b > * {
   width: calc(100cqi - 40px);
 }
 .vw-move-find {

@@ -80,7 +80,7 @@ pub use migrate::{
 pub use reduce::{built, NOT_YET, PROJECT_SETUP_OPENING};
 pub use reduce::assistant::{HiveSibling, HiveView};
 pub use reduce::ask::{members_own as ask_answer_members_own, VAULT_PASSWORD_NEEDED};
-pub use reduce::remote::odd_char;
+pub use reduce::remote::{odd_char, plainly};
 pub use reduce::containment::{helps_in_vm, left_in_vm, runs_off_machines, HelpsInVm, Kept};
 pub use reduce::direct::{LocalKeyHold, DEVICE_ONLY, LOCAL_KEY_HOLDS, LOCAL_KEY_REFUSED};
 pub use reduce::pairing::device_holds;

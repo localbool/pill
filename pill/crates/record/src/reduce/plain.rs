@@ -248,6 +248,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("project.set_notifications", "Change whether {} may notify you", "a project"),
     ("card.set_public_links", "Change whether {} may share public pill.link cards", "your Assistant"),
     ("sidebar_page.delete", "Delete a View for good", ""),
+    ("sidebar_page.allow_paths", "Change what a View may read on a machine", ""),
     ("job.start", "Run a command for {}", "this thread"),
     ("thread.create", "Start a thread on another machine", ""),
     ("discussion.create", "Open a discussion on another machine", ""),

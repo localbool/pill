@@ -2993,6 +2993,12 @@ impl SandboxLinks {
         Some(ThreadSandboxLink { link: b.link, workspace: (!b.workspace.is_empty()).then_some(b.workspace) })
     }
 
+    /// Whether `link` is a thread's sandbox's, one it still has: not one
+    /// going or gone ([`SandboxLinks::thread_link`]).
+    pub fn link_kept(&self, link: &NodeId) -> bool {
+        self.store.by_link(link).is_some_and(|b| !matches!(b.state, BindingState::Destroying | BindingState::Expired))
+    }
+
     /// Whether `thread` is a helper that runs in another thread's cloud
     /// sandbox, over its link ([`SandboxLinks::binding_for`]): never one
     /// with a sandbox of its own, nor one over a real node's link, nor one
@@ -3003,6 +3009,15 @@ impl SandboxLinks {
     /// saves), the machine's once the machine runs it.
     pub fn helps_in_sandbox(&self, thread: &ThreadId) -> bool {
         self.binding(thread).is_none() && self.binding_for(thread).is_some()
+    }
+
+    /// Whether `thread`'s own cloud sandbox is what runs it, as the hub's
+    /// transcripts have it, connected or not: whatever its row says, which
+    /// may name a machine it was set to run on as this turn was placed.
+    /// Never by a sandbox merely kept for it, left for a machine that has
+    /// run it since.
+    pub fn runs_in_own(&self, thread: &ThreadId) -> bool {
+        self.binding(thread).is_some_and(|own| self.transcripts.view(thread).and_then(|view| view.runner()) == Some(own.link))
     }
 
     /// The warm bases its sandboxes boot from.

@@ -3791,7 +3791,13 @@ impl WayIn {
         // So is a sidebar page's: its bundle linted, its scripts and its
         // datasets checked and hashed off the runtime, the record given
         // their hashes alone; the bytes are written once it took them.
-        let staged = crate::sidebar_pages::stage(&self.record, &self.sidebar_pages, &envelope.actor, &mut envelope.command).await?;
+        // Told where the thread that publishes it runs, which only the hub
+        // knows.
+        let runs = match (envelope.actor.thread(), &envelope.command, self.files.get()) {
+            (Some(thread), Command::SidebarPageUpsert(_), Some(files)) => built_on_heap(|| files.runs_in(&self.record, thread)).await.map_err(|error| Rejected::Failed { error })?,
+            _ => Default::default(),
+        };
+        let staged = crate::sidebar_pages::stage(&self.record, &self.sidebar_pages, &envelope.actor, &mut envelope.command, runs).await?;
         // A new bundle smoke checked, new actions preflighted on their nodes,
         // before the record publishes them.
         if let Some(staged) = &staged {
@@ -5346,7 +5352,7 @@ impl WayIn {
             return;
         }
         let everywhere = Shown::KeptOff { on: None };
-        if crate::sidebar_page_actions::runs_in_sandbox(Some(self), thread) {
+        if self.files.get().is_some_and(|files| files.runs_over_link(thread)) {
             envelope.shown = everywhere;
             return;
         }

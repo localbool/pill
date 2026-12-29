@@ -6460,8 +6460,9 @@ async fn a_view_published_from_a_sandbox_approves_nothing_on_the_machine_its_thr
         m.member.done("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") }));
         let start = pill_proto::command::TurnStart { thread: thread.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false };
         m.hub.record.hub(format!("on-the-mac-{thread}"), Command::HubTurnStarted(start)).await.unwrap();
-        let (by, on) = (pill_proto::Actor::Thread { thread: thread.clone() }, mac.clone());
-        assert!(m.hub.record.read(move |s| s.sidebar_page_publisher_owns(&by, &on)).await.unwrap(), "the premise: judged by where it is now, it would approve its own");
+        let by = pill_proto::Actor::Thread { thread: thread.clone() };
+        let action = pill_proto::SidebarPageAction { name: "prs".into(), closure_sha256: format!("sha256:{}", "7".repeat(64)), target_node: Some(mac.clone()), ..Default::default() };
+        assert!(m.hub.record.read(move |s| s.sidebar_page_publish_approves(&by, &action, false, &pill_proto::Shown::Unsaid)).await.unwrap(), "the premise: judged by where it is now, it would approve its own");
 
         conn.send(&piece_for(&order, PAGE.as_bytes(), None)).await;
         match by_socket {

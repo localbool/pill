@@ -179,12 +179,13 @@ pub const DEVICE_ONLY: &str = "a device is already paired with this hub, so this
 /// way in, and no device paired meanwhile, gets past it. With no device
 /// paired nothing is held: a first launch is set up from the command line.
 ///
-/// Folders a thread's own call asks for (`thread.allow_paths`) are asked of
-/// the member first, whatever set its turn off, so only the key's own
-/// command is refused them here.
+/// Folders a thread's own call asks for (`thread.allow_paths`, or
+/// `sidebar_page.allow_paths` for a View) are asked of the member first,
+/// whatever set its turn off, so only the key's own command is refused them
+/// here.
 pub(crate) fn held_to_a_device(ctx: &Ctx, command: &Command) -> R<()> {
     let by_the_key = match command {
-        Command::ThreadAllowPaths(_) => ctx.local_key,
+        Command::ThreadAllowPaths(_) | Command::SidebarPageAllowPaths(_) => ctx.local_key,
         _ => by_local_key(ctx)?,
     };
     if !by_the_key || !for_a_device(ctx.conn, command)? {
@@ -285,6 +286,7 @@ pub const LOCAL_KEY_HOLDS: &[(&str, LocalKeyHold)] = &[
     ("role.update", LocalKeyHold::DeviceOnly),
     ("sandbox_provider.add", LocalKeyHold::DeviceOnly),
     ("sidebar_page.action_approve", LocalKeyHold::DeviceOnly),
+    ("sidebar_page.allow_paths", LocalKeyHold::DeviceOnly),
     ("sidebar_page.upsert", LocalKeyHold::DeviceOnly),
     ("skill.create", LocalKeyHold::DeviceOnly),
     ("skill.put_files", LocalKeyHold::DeviceOnly),
@@ -353,6 +355,8 @@ fn widens(conn: &Connection, command: &Command) -> R<bool> {
         // Whichever way it is set: cleared, it takes the wider one's, which
         // may be every folder.
         Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) | Command::ThreadAllowPaths(_) => true,
+        // Folders a View reads there; those taken back are let by.
+        Command::SidebarPageAllowPaths(a) => !a.remove,
         // What its threads may read there, too, and the secrets and the
         // connections they are given: any it did not send. Fewer is let by.
         Command::ProjectSetSent(a) => match ctx::get::<Project>(conn, a.project.as_str())? {

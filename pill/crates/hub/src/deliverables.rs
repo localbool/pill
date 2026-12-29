@@ -637,7 +637,7 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
     // to the walls its other reads are held to.
     let (within, walls) = match Box::pin(files.held_to(&way.record, actor, node, &[path])).await.map_err(ByteSourceError::Refused)? {
         Some(held) => {
-            let walls = Box::pin(files.walls_for(&way.record, actor, &held.thread, path, false)).await.map_err(ByteSourceError::NotFound)?;
+            let walls = Box::pin(files.walls_for(&way.record, actor, held.thread.as_ref(), path, false)).await.map_err(ByteSourceError::NotFound)?;
             (held.roots, Some(walls))
         }
         None => (within, None),
@@ -981,6 +981,59 @@ pub(crate) fn kept_seen<'a>(way: &'a WayIn, thread: &'a pill_proto::ThreadId, se
             .filter(|(_, carried, made)| carried.iter().all(|project| seen.contains(project)) && made.as_ref().is_none_or(|made| made_seen.contains(made)))
             .map(|(id, _, _)| id)
             .collect()
+    })
+}
+
+/// Which of the kept files `ids` a View of `project` (none: Home's) may
+/// read, by the rule a thread of work there is held to ([`kept_seen`]):
+/// the owner's files alone, in a project only those carried into it;
+/// outside projects, only those carried into projects its work sees, or
+/// carried nowhere and made in a thread whose work it sees that is not the
+/// assistant's. Never across a sealed compartment's wall. Fails closed.
+pub(crate) fn kept_seen_by_view<'a>(way: &'a WayIn, project: Option<pill_proto::ProjectId>, ids: Vec<pill_proto::AttachmentId>) -> OnHeap<'a, std::collections::HashSet<pill_proto::AttachmentId>> {
+    Box::pin(async move {
+        if ids.is_empty() {
+            return std::collections::HashSet::new();
+        }
+        let uploads = stores_of(way).uploads;
+        let of = project.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            let sender = crate::attachments::Sender::Work(of.clone());
+            ids.into_iter()
+                .filter(|id| crate::attachments::recall(&uploads, id).is_some() && thread_may_read_kept(&uploads, id, &sender, of.as_ref()))
+                .map(|id| {
+                    let (carried, made) = walls_to_check(&uploads, &id, &sender, of.as_ref());
+                    (id, carried, made)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        way.record
+            .read(move |store| {
+                let mine = crate::reach::of_work(store, project.as_ref())?;
+                let held = store.assistant_held_from_work()?;
+                let mut seen = std::collections::HashSet::new();
+                'files: for (id, carried, made) in checked {
+                    for name in carried {
+                        let Ok(into) = pill_proto::ProjectId::parse(&name) else { continue 'files };
+                        if !pill_proto::sees_thread(&mine, &crate::reach::of_work(store, Some(&into))?) {
+                            continue 'files;
+                        }
+                    }
+                    if let Some(name) = made {
+                        let Ok(maker) = pill_proto::ThreadId::parse(&name) else { continue };
+                        let Some(maker) = store.find_any_thread(maker.as_str())?.filter(|maker| !held.contains(&maker.id)) else { continue };
+                        if !pill_proto::sees_thread(&mine, &crate::reach::reaching_any(store, &maker)?) {
+                            continue;
+                        }
+                    }
+                    seen.insert(id);
+                }
+                Ok(seen)
+            })
+            .await
+            .unwrap_or_default()
     })
 }
 

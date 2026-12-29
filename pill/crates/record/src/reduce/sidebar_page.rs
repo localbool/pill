@@ -26,10 +26,11 @@ use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use serde_json::json;
 
+use super::remote::plainly;
 use crate::ctx::{self, invalid, no, not_allowed, Ctx, R};
 use crate::sidebar_page::{
-    by_slug, caller_of, entries, entry, member_count_with_prefix, member_entries_with_prefix, member_entry, no_page, node_owners, on_sidebar, page_for, publisher_owns, scope_for, sees_page, speaks_for,
-    Caller, MEMBER_STORE_MEMBERS_ONLY,
+    action_approvers, by_slug, caller_of, entries, entry, kept_from, member_count_with_prefix, member_entries_with_prefix, member_entry, no_page, node_owners, on_its_own, on_sidebar, page_for, publisher_owns, scope_for,
+    sees_page, speaks_for, thread_reaches, workspace_owners, Caller, MEMBER_STORE_MEMBERS_ONLY,
 };
 
 /// What a thread that published names: itself.
@@ -225,28 +226,118 @@ fn asks_before_commands(ctx: &Ctx) -> R<bool> {
     Ok(matches!(asks, AsksFirst::Commands | AsksFirst::Everything))
 }
 
-/// The closures a publish approves by itself: each action on a node the
-/// publisher owns, as `publisher_owns` holds it (the owner, or a thread of
-/// theirs, the workspace asking nothing first). An action for another
-/// member's node, or from a thread kept off the machine, waits for that
-/// owner's `sidebar_page.action_approve`. So does one the page `had` that was
-/// not approved: whoever publishes the page again with it did not write it,
-/// and may not have read it.
-fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, had: &[SidebarPageAction], actions: &[SidebarPageAction]) -> R<()> {
-    let Some(member) = speaks_for(ctx.conn, &ctx.actor)? else { return Ok(()) };
+/// The actions a publish approves by itself ([`publish_approver`]), each
+/// with its schedule. Any other action waits for its machine's owner's
+/// `sidebar_page.action_approve`, once: the approval is kept with the page.
+///
+/// So does one the page `had` that was waiting, on whatever schedule or
+/// under whatever name it is sent now: whoever publishes the page again with
+/// it did not write it, and may not have read it. One whose only approval is
+/// from earlier rules ([`SidebarPage::approval_outdated`]) was not waiting:
+/// it is weighed again by today's, as if it were new.
+/// `from_sandbox`: as the hub said of the publisher
+/// ([`SidebarPageUpsert::from_sandbox`]).
+fn approve_own(ctx: &mut Ctx, page: &mut SidebarPage, had: &[SidebarPageAction], actions: &[SidebarPageAction], from_sandbox: bool) -> R<()> {
+    let waiting: Vec<&SidebarPageAction> = had.iter().filter(|was| !page.approves(was) && !page.approval_outdated(was)).collect();
     for action in actions {
-        let Some(node) = &action.target_node else { continue };
         if action.closure_sha256.is_empty() {
             continue;
         }
-        if had.iter().any(|was| was.closure_sha256 == action.closure_sha256 && was.target_node.as_ref() == Some(node)) {
+        if waiting.iter().any(|was| was.closure_sha256 == action.closure_sha256 && was.target_node == action.target_node) {
             continue;
         }
-        if publisher_owns(ctx, &ctx.actor, node)? {
-            page.approve(SidebarPageApproval { closure_sha256: action.closure_sha256.clone(), node: node.clone(), by: member.clone(), at: ctx.now });
+        if let Some(by) = publish_approver(ctx, action, from_sandbox)? {
+            page.approve(action, by, ctx.now);
         }
     }
     Ok(())
+}
+
+/// Where an action would run, to the thread that publishes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunsAt {
+    /// Where the thread itself runs, or a server its project's agents
+    /// manage: what it may run there by hand already.
+    Own,
+    /// A machine of an owner's the thread does not run on.
+    Machine,
+}
+
+/// The member a publish by the actor approves `action` for, as it is
+/// published; none when its machine's owner is to be asked first.
+///
+/// The member's own publish approves what [`publisher_owns`] says. A
+/// thread's never does past the walls there (one that only reads, a
+/// contact's, or one that does not reach the machine), whatever it was
+/// told, nor while its approvals ask first. Nor does one kept off the
+/// owner's machines, in an Isolated VM, a cloud sandbox or on an
+/// Agent-Managed server, on any machine outside: its owner approves each
+/// one himself, on his own word and with remote commands on too. Past them:
+///
+/// - **Where it runs itself** (its machine, its cloud sandbox, the server it
+///   lives on, or from a machine its project's Agent-Managed server), a
+///   plain action is approved: the thread could run the same there now.
+/// - **Anything that reaches further is the owner's to say:** a machine it
+///   does not run on, a schedule that goes on after the thread is done, or
+///   a kept secret or a member's sign-in given to the script. Approved only
+///   while its turn carries the member's direct instruction
+///   ([`super::direct::effective_direct_auth`]: never a contact's, a
+///   routine's or an uninstructed turn), and only for that member's own
+///   machine, one that takes commands from elsewhere.
+fn publish_approver(ctx: &Ctx, action: &SidebarPageAction, from_sandbox: bool) -> R<Option<MemberId>> {
+    let Some(node) = &action.target_node else { return Ok(None) };
+    let Actor::Thread { thread } = &ctx.actor else {
+        return Ok(if publisher_owns(ctx, &ctx.actor, node)? { speaks_for(ctx.conn, &ctx.actor)? } else { None });
+    };
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(None) };
+    if asks_before_commands(ctx)? || matches!(super::direct::asks_first(ctx, &row)?, AsksFirst::Commands | AsksFirst::Everything) {
+        return Ok(None);
+    }
+    let Some((at, takes_commands)) = runs_at(ctx, &row, node, from_sandbox)? else { return Ok(None) };
+    let lasting = action.schedule_ms.is_some() || !action.secret_refs.is_empty() || !action.auth_refs.is_empty();
+    let by = if at == RunsAt::Own && !lasting {
+        speaks_for(ctx.conn, &ctx.actor)?
+    } else if at == RunsAt::Own || takes_commands {
+        super::direct::effective_direct_auth(ctx, &row)?.map(|auth| auth.member)
+    } else {
+        None
+    };
+    let Some(by) = by else { return Ok(None) };
+    // Its own: whoever says what runs there. A node from before its owner
+    // was kept is told apart by `publisher_owns`.
+    let there = ctx.get::<Node>(node.as_str())?;
+    let theirs = action_approvers(ctx.conn, node)?.contains(&by) && (there.is_none() || publisher_owns(ctx, &ctx.actor, node)?);
+    Ok(theirs.then_some(by))
+}
+
+/// Where `node` is to `row`'s thread, and whether it takes commands from
+/// other places; none when the thread may have nothing run there unasked
+/// ([`thread_reaches`], [`kept_from`]).
+///
+/// Whether the thread runs in a cloud sandbox now is said twice, and either
+/// is enough to keep it off every machine: by the hub (`from_sandbox`), as a
+/// helper run in its parent's sandbox may have a role, a target or a place
+/// that names a machine it does not run on; and by the record
+/// ([`super::containment::kept_with_helped`]). An id the record keeps no
+/// node by is the sandbox the hub says it runs in, as the hub lets no
+/// publish name any other (`sidebar_pages::stage`).
+fn runs_at(ctx: &Ctx, row: &Thread, node: &NodeId, from_sandbox: bool) -> R<Option<(RunsAt, bool)>> {
+    let Some(on) = ctx.get::<Node>(node.as_str())? else {
+        let in_vm = super::containment::kept_with_helped(ctx, row)? == Some(super::containment::Kept::Vm);
+        let walled = in_vm || row.contact_conversation() || super::ask::reads_only(ctx, &row.id)?;
+        return Ok((from_sandbox && !walled).then_some((RunsAt::Own, true)));
+    };
+    if from_sandbox || kept_from(ctx, row, node)? || !thread_reaches(ctx.conn, row, node)? {
+        return Ok(None);
+    }
+    let own = on.agent_managed.is_some() || on_its_own(ctx, row, node)? || super::remote::home_node(ctx, row)?.as_ref() == Some(node);
+    Ok(Some((if own { RunsAt::Own } else { RunsAt::Machine }, on.remote_commands)))
+}
+
+/// Whether a publish by the actor approves `action` as it is published,
+/// for the hub to know what a preflight may reach ahead of the record.
+pub(crate) fn publish_approves(ctx: &Ctx, action: &SidebarPageAction, from_sandbox: bool) -> R<bool> {
+    Ok(publish_approver(ctx, action, from_sandbox)?.is_some())
 }
 
 pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
@@ -384,10 +475,12 @@ pub(crate) fn upsert(ctx: &mut Ctx, a: &SidebarPageUpsert) -> R<Output> {
     };
     let new_version = content_changed || origin != page.origin;
     page.origin = origin;
+    // Sent again as they are too: one approved under earlier rules alone is
+    // approved anew, and one waiting waits still.
+    if a.actions.is_some() {
+        approve_own(ctx, &mut page, &before.actions, &actions, a.from_sandbox)?;
+    }
     if new_version {
-        if actions != page.actions {
-            approve_own(ctx, &mut page, &before.actions, &actions)?;
-        }
         page.version += 1;
         page.kit_version = kit_of(a, (bundle == page.bundle_sha256).then_some(&before))?;
         page.bundle_sha256 = bundle.clone();
@@ -774,6 +867,7 @@ fn pin_wiki_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, doc: &
         updated_at: ctx.now,
         versions: Vec::new(),
         approved: Vec::new(),
+        read_grants: Vec::new(),
         origin: None,
         contracts: Vec::new(),
         rev: Revision::ZERO,
@@ -877,6 +971,7 @@ fn pin_create(ctx: &mut Ctx, caller: &Caller, a: &SidebarPageUpsert, del: &Deliv
         updated_at: ctx.now,
         versions: Vec::new(),
         approved: Vec::new(),
+        read_grants: Vec::new(),
         origin: None,
         contracts: Vec::new(),
         rev: Revision::ZERO,
@@ -944,12 +1039,13 @@ fn create(ctx: &mut Ctx, a: &SidebarPageUpsert, project: Option<ProjectId>, slug
         updated_at: ctx.now,
         versions: vec![SidebarPageVersion { version: 1, bundle_sha256: bundle, actions: actions.clone(), at: ctx.now, by_thread, note, reverted_from: None, contracts: contracts.clone(), origin_state, kit_version: Some(kit_version) }],
         approved: Vec::new(),
+        read_grants: Vec::new(),
         origin,
         contracts,
         rev: Revision::ZERO,
         created_rev: Revision::ZERO,
     };
-    approve_own(ctx, &mut page, &[], &actions)?;
+    approve_own(ctx, &mut page, &[], &actions, a.from_sandbox)?;
     ctx.put(&mut page)?;
     Ok(published(ctx, &page, true))
 }
@@ -1007,6 +1103,8 @@ pub(crate) fn update_meta(ctx: &mut Ctx, a: &SidebarPageUpdateMeta) -> R<Output>
             room_on(ctx, &scope)?;
             page.project = target;
             page.rank = last_rank(ctx, &scope)?;
+            // What it was let read was allowed for the work it did there.
+            page.read_grants.clear();
         }
     }
     let scope = page.scope();
@@ -1045,6 +1143,10 @@ pub(crate) fn update_meta(ctx: &mut Ctx, a: &SidebarPageUpdateMeta) -> R<Output>
                 moved.project = page.project.clone();
                 ctx.put(&mut moved)?;
             }
+        }
+        // And nothing more is given it for the work it did there.
+        for mut open in open_path_asks(ctx, &page.id)? {
+            crate::hub::withdraw_ask_telling_asker(ctx, &mut open, "its View moved to another sidebar")?;
         }
     }
     ctx.emit(
@@ -1092,6 +1194,10 @@ pub(crate) fn delete(ctx: &mut Ctx, a: &SidebarPageOn) -> R<Output> {
     // their answers. Each keeps where it was raised (`derive::ask_place`).
     for mut open in open_asks_of(ctx, &page.id, None)? {
         crate::hub::withdraw_ask(ctx, &mut open, "its view was deleted", None)?;
+    }
+    // So do the asks a thread raised for more of its folders.
+    for mut open in open_path_asks(ctx, &page.id)? {
+        crate::hub::withdraw_ask_telling_asker(ctx, &mut open, "its View was deleted")?;
     }
     ctx.remove(RowKind::SidebarPage, page.id.as_str())?;
     ctx.emit(EventKind::SidebarPageDeleted, ctx::row_ref(&page), json!({ "page": page.id, "project": page.project, "slug": page.slug, "by": ctx.actor }));
@@ -1452,6 +1558,7 @@ pub(crate) fn dataset_put(ctx: &mut Ctx, a: &SidebarPageDatasetPut) -> R<Output>
     // An answer ends a refresh under way, or one waiting for its node.
     dataset.refreshing_since = None;
     dataset.waiting = None;
+    dataset.waiting_for = None;
     match error {
         Some(error) => {
             dataset.state = SidebarPageDatasetState::Failed;
@@ -1507,8 +1614,9 @@ pub(crate) fn auth_disconnect(_ctx: &mut Ctx, a: &pill_proto::command::SidebarPa
 }
 
 /// `sidebar_page.action_approve`: the target node's owner approves an
-/// action's closure, as it is now, to run on their node. Kept with the
-/// page: bringing back a version whose closure was approved asks nothing.
+/// action's closure to run on their node, on the schedule it has: as they
+/// were shown both, never as it was published since. Kept with the page:
+/// bringing back a version whose closure was approved asks nothing.
 pub(crate) fn action_approve(ctx: &mut Ctx, a: &SidebarPageActionApprove) -> R<Output> {
     let member = ctx.member("sidebar_page.action_approve")?;
     let caller = caller_of(ctx.conn, &ctx.actor)?;
@@ -1523,19 +1631,255 @@ pub(crate) fn action_approve(ctx: &mut Ctx, a: &SidebarPageActionApprove) -> R<O
     let (Some(node), false) = (action.target_node.clone(), action.closure_sha256.is_empty()) else {
         return invalid(format!("action `{name}` names no node and closure to approve: publish it again"));
     };
-    if !node_owners(ctx.conn, &node)?.contains(&member) {
+    if !action_approvers(ctx.conn, &node)?.contains(&member) {
         return not_allowed(format!("only the owner of node {node} approves what runs on it"));
     }
-    if !page.approve(SidebarPageApproval { closure_sha256: action.closure_sha256.clone(), node: node.clone(), by: member.clone(), at: ctx.now }) {
+    // Said in plain words: the app shows them as they are.
+    if a.expected_closure_sha256.is_empty() {
+        return invalid("this app does not say which version it approves: update it, then approve again");
+    }
+    if !a.is_to(&action) {
+        return no(Rejected::Conflict { reason: "this action changed since you were shown it: review it again, then approve it".into() });
+    }
+    // His yes is to the action he was shown, its schedule with it.
+    if !page.approve(&action, member.clone(), ctx.now) {
         return Ok(output(&page, false));
     }
     ctx.put(&mut page)?;
     ctx.emit(
         EventKind::SidebarPageActionApproved,
         ctx::row_ref(&page),
-        json!({ "page": page.id, "action": name, "closure_sha256": action.closure_sha256, "node": node, "by": member }),
+        json!({ "page": page.id, "action": name, "closure_sha256": action.closure_sha256, "node": node, "schedule_ms": action.schedule_ms, "by": member }),
     );
     Ok(output(&page, false))
+}
+
+/// What `sidebar_page.allow_paths` would do to a View, worked out without
+/// changing it.
+struct AllowPlan {
+    page: SidebarPage,
+    /// The paths it would be given, or have taken back.
+    changed: Vec<String>,
+}
+
+/// [`AllowPlan`] for a call: the View one that is there and runs (never a
+/// pin); the machine one its own work reaches, a View's across a sealed
+/// wall or a machine gone refused alike; each path one a task may name
+/// (`task_paths_ok`: never a whole machine, a home, a system folder, keys,
+/// logins or Pill's own data), and none any agent's read is refused by its
+/// name. A path it may read already is left out.
+fn allow_plan(ctx: &Ctx, a: &SidebarPageAllowPaths) -> R<AllowPlan> {
+    let Some(page) = ctx.get::<SidebarPage>(a.page.as_str())? else { return no_page(&a.page) };
+    if page.is_pin() {
+        return pin_refuses(&page, "folders of its own");
+    }
+    if a.why.as_deref().is_some_and(|why| why.chars().count() > SIDEBAR_PAGE_WHY_MOST) {
+        return invalid(format!("`why` is at most {SIDEBAR_PAGE_WHY_MOST} characters"));
+    }
+    let given = task_paths_ok(&a.paths).or_else(invalid)?;
+    if given.is_empty() {
+        return invalid("name the folders the View may read: `paths`");
+    }
+    if a.remove {
+        let changed = page.granted_on(&a.node).into_iter().filter(|path| given.contains(path)).collect();
+        return Ok(AllowPlan { page, changed });
+    }
+    if let Some(never) = given.iter().find(|path| node_files::host_read(path) == node_files::HostRead::Never) {
+        return invalid(node_files::host_never_read(never));
+    }
+    let places = ctx.list::<Place>("1", &[])?;
+    let work = super::reach::of_work(ctx, page.project.as_ref())?;
+    let reached = ctx.get::<Node>(a.node.as_str())?.is_some_and(|on| !on.revoked && on.sandbox.is_none() && targets::machine_reaches(&[], &places, &a.node, Some(&on), false, &work));
+    if !reached {
+        return no(Rejected::not_found(RowRef::new(RowKind::Node, a.node.to_string())));
+    }
+    let mut held = page.granted_on(&a.node);
+    if let Some(project) = &page.project {
+        if let Some(project) = ctx.get::<Project>(project.as_str())? {
+            held.extend(sent_folder_paths_on_node(&project.settings.sent.folders, Some(&a.node)));
+        }
+    }
+    let changed: Vec<String> = given.into_iter().filter(|path| !path_within(path, &held)).collect();
+    if page.read_grants.len() + changed.len() > SIDEBAR_PAGE_READ_GRANTS_MOST {
+        return invalid(format!("a View is let read at most {SIDEBAR_PAGE_READ_GRANTS_MOST} folders beside its project's: take one back first (`remove`)"));
+    }
+    Ok(AllowPlan { page, changed })
+}
+
+/// Why a call would change nothing, so nobody is asked about it.
+pub(crate) fn allow_paths_held(ctx: &Ctx, a: &SidebarPageAllowPaths) -> R<Option<String>> {
+    Ok(allow_plan(ctx, a)?.changed.is_empty().then(|| (if a.remove { "the View was let read none of those there" } else { "the View may read those there already" }).to_owned()))
+}
+
+/// A call as its owner is asked about it, and who is asked: exactly the
+/// paths the ask shows ([`AllowPlan`]'s `changed`), for the View on the
+/// sidebar it is on now. What his yes applies is this, so nothing that
+/// changes meanwhile (the project's folders, what the View was let read,
+/// where it sits) widens it. Asked of one of the machine's owners, the
+/// member it is asked for (`of`) when it is theirs; refused where it has
+/// none.
+pub(crate) fn allow_paths_asked(ctx: &Ctx, a: &SidebarPageAllowPaths, of: Option<&MemberId>) -> R<(SidebarPageAllowPaths, MemberId)> {
+    let AllowPlan { page, changed } = allow_plan(ctx, a)?;
+    let owners = node_owners(ctx.conn, &a.node)?;
+    let Some(to) = owners.iter().find(|owner| Some(*owner) == of).or(owners.first()).cloned() else {
+        return not_allowed("that machine has no owner to ask");
+    };
+    Ok((SidebarPageAllowPaths { paths: changed, asked_on: Some(page.scope()), ..a.clone() }, to))
+}
+
+/// Whether what a call was asked for is no longer there to give: the View
+/// gone or on another sidebar than when its owner was asked, or the machine
+/// gone or out of its work's reach.
+pub(crate) fn allow_paths_drifted(ctx: &Ctx, a: &SidebarPageAllowPaths) -> R<bool> {
+    let Some(page) = ctx.get::<SidebarPage>(a.page.as_str())? else { return Ok(true) };
+    if a.asked_on.as_ref() != Some(&page.scope()) {
+        return Ok(true);
+    }
+    match allow_plan(ctx, a) {
+        Ok(_) => Ok(false),
+        Err(ctx::Stop::No(Rejected::NotFound { .. })) => Ok(true),
+        // Anything else says why as it is applied, and the ask stays.
+        Err(ctx::Stop::No(_)) => Ok(false),
+        Err(other) => Err(other),
+    }
+}
+
+/// The change a part of an ask would make to a View's folders, if it is one.
+fn paths_asked(spec: &PartSpec) -> Option<&SidebarPageAllowPaths> {
+    match spec {
+        PartSpec::Change { of: Some(ChangeOf::Setting { command }), .. } => match &**command {
+            Command::SidebarPageAllowPaths(asked) => Some(asked),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Every open ask for a View's folders, whoever raised it: the View
+/// itself, or a thread for it. Only asks whose text names the command are
+/// read at all.
+fn open_path_asks(ctx: &Ctx, page: &SidebarPageId) -> R<Vec<Ask>> {
+    let mut found = ctx.list::<Ask>("state = 'open' AND body LIKE '%sidebar_page.allow_paths%'", &[])?;
+    found.retain(|ask| ask.parts.iter().any(|part| paths_asked(&part.spec).is_some_and(|asked| &asked.page == page)));
+    Ok(found)
+}
+
+/// The ask for a View's folders, in plain words: its title, what it may
+/// read there now beside its project's, and what is asked. The View and the
+/// machine by their names, the paths whole, and whose words `why` is: each
+/// is another's to write, so a character in one that would hide or reorder
+/// what the owner reads is said by its code (`remote::plainly`). What his
+/// yes gives is the path itself, as it was sent.
+pub(crate) fn allow_paths_words(ctx: &Ctx, a: &SidebarPageAllowPaths) -> R<(String, String, String)> {
+    let AllowPlan { page, changed } = allow_plan(ctx, a)?;
+    let listed = |paths: &[String]| paths.iter().map(|path| plainly(path)).collect::<Vec<_>>().join("\n");
+    let machine = plainly(&super::project::machine_name(ctx, &a.node)?);
+    let view = plainly(&page.title);
+    let title = if a.remove { format!("Stop the View \"{view}\" reading folders on {machine}") } else { format!("Let the View \"{view}\" read more folders on {machine}") };
+    let had = page.granted_on(&a.node);
+    let before = if had.is_empty() { "Its project's folders alone".to_owned() } else { listed(&had) };
+    let mut after = listed(&changed);
+    if let Some(why) = a.why.as_deref().map(|why| why.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|why| !why.is_empty()) {
+        after.push_str(&format!("\nWhy, as it was asked: {}", plainly(&why)));
+    }
+    Ok((title, before, after))
+}
+
+/// `sidebar_page.allow_paths`: a machine's owner lets a View read folders
+/// there beside its project's, or takes them back. A thread's call was
+/// asked of them first (`setting::by_thread`), and a View's own is asked
+/// here ([`ask_for_paths`]): neither is ever done unasked. Kept with the
+/// View until it is moved; each read is still held to every wall an agent's
+/// is (`hub::files`). What was given on a machine with no owner left (one
+/// revoked or gone) opens nothing, and a workspace's owner may take it back,
+/// so it never fills the View's room for good.
+pub(crate) fn allow_paths(ctx: &mut Ctx, a: &SidebarPageAllowPaths) -> R<Output> {
+    if let Actor::Page { member, .. } = &ctx.actor {
+        let member = member.clone();
+        return ask_for_paths(ctx, a, &member);
+    }
+    let member = ctx.member("sidebar_page.allow_paths")?;
+    let AllowPlan { mut page, changed } = allow_plan(ctx, a)?;
+    // Asked for the View on another sidebar: `setting::apply_answered` lets
+    // such an ask lapse first, so this only backs it up.
+    if a.asked_on.as_ref().is_some_and(|on| *on != page.scope()) {
+        return ctx::conflict("the View moved to another sidebar after this was asked: ask again");
+    }
+    let owners = node_owners(ctx.conn, &a.node)?;
+    let orphaned = a.remove && owners.is_empty() && workspace_owners(ctx.conn)?.contains(&member);
+    if !owners.contains(&member) && !orphaned {
+        return not_allowed("only a machine's owner says what a View reads there");
+    }
+    if changed.is_empty() {
+        return Ok(output(&page, false));
+    }
+    if a.remove {
+        page.read_grants.retain(|grant| grant.node != a.node || !changed.contains(&grant.path));
+    } else {
+        page.read_grants.extend(changed.iter().map(|path| SidebarPageReadGrant { node: a.node.clone(), path: path.clone(), by: member.clone(), at: ctx.now }));
+    }
+    page.updated_at = ctx.now;
+    ctx.put(&mut page)?;
+    ctx.emit(
+        EventKind::SidebarPageUpdated,
+        ctx::row_ref(&page),
+        json!({ "page": page.id, "project": page.project, "from_project": page.project, "slug": page.slug, "read_paths": { "node": a.node, "paths": changed, "removed": a.remove }, "by": ctx.actor }),
+    );
+    Ok(output(&page, false))
+}
+
+/// A View asks to read more folders: an ask to the machine's owner (the
+/// member viewing it, when it is theirs), which their own yes alone
+/// applies (`member_answers_alone`). Never the same ask again while one is
+/// open, and no more open at once than a View's other asks.
+fn ask_for_paths(ctx: &mut Ctx, a: &SidebarPageAllowPaths, viewing: &MemberId) -> R<Output> {
+    if a.remove {
+        return not_allowed("a View asks for folders to read, and takes none back: the machine's owner does");
+    }
+    if let Some(reason) = allow_paths_held(ctx, a)? {
+        return Ok(Output::Skipped { reason });
+    }
+    let (a, to) = allow_paths_asked(ctx, a, Some(viewing))?;
+    let a = &a;
+    let open = open_asks_of(ctx, &a.page, None)?;
+    // The same folders, however they were written or ordered.
+    let folders = |asked: &SidebarPageAllowPaths| asked.paths.iter().cloned().collect::<std::collections::BTreeSet<String>>();
+    let asks_this = |spec: &PartSpec| paths_asked(spec).is_some_and(|kept| kept.node == a.node && folders(kept) == folders(a));
+    if open.iter().any(|ask| ask.parts.iter().any(|part| asks_this(&part.spec))) {
+        return ctx::conflict("this view has the same ask open already: wait for its answer");
+    }
+    if open.iter().filter(|ask| ask.to.as_ref() == Some(&to)).count() >= SIDEBAR_PAGE_OPEN_ASKS_MOST {
+        return ctx::conflict(format!("a view keeps at most {SIDEBAR_PAGE_OPEN_ASKS_MOST} asks open at once for each member: wait for one to be answered or withdrawn"));
+    }
+    let (title, before, after) = allow_paths_words(ctx, a)?;
+    let raise = AskRaise {
+        deliverables: Vec::new(),
+        retention_sources: Default::default(),
+        kept_media: Vec::new(),
+        project: None,
+        id: None,
+        item: None,
+        thread: None,
+        to: Some(to),
+        title,
+        attachments: Vec::new(),
+        blocking: false,
+        gate: None,
+        gates: Vec::new(),
+        parts: vec![NewPart {
+            id: None,
+            spec: PartSpec::Change { of: Some(ChangeOf::Setting { command: Box::new(Command::SidebarPageAllowPaths(a.clone())) }), before, after },
+            required: true,
+            recommended: None,
+            on: None,
+            blocks: Vec::new(),
+            when: None,
+        }],
+        together: false,
+        brief: Default::default(),
+        blocks: Vec::new(),
+    };
+    super::ask::raise_checked(ctx, &raise)
 }
 
 /// `hub.sidebar_page_refresh`: a dataset's refresh under way, waiting for
@@ -1599,7 +1943,7 @@ pub(crate) fn refresh(ctx: &mut Ctx, a: &SidebarPageRefreshMark) -> R<Output> {
         }
     };
     let mut dataset = kept.dataset.take().unwrap_or_default();
-    let before = (dataset.refreshing_since, dataset.waiting.clone());
+    let before = (dataset.refreshing_since, dataset.waiting.clone(), dataset.waiting_for.take());
     let state = if a.over {
         dataset.refreshing_since = None;
         dataset.waiting = None;
@@ -1607,13 +1951,14 @@ pub(crate) fn refresh(ctx: &mut Ctx, a: &SidebarPageRefreshMark) -> R<Output> {
     } else if let Some(waiting) = a.waiting.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
         dataset.refreshing_since = None;
         dataset.waiting = Some(sidebar_page_cut(waiting, SIDEBAR_PAGE_NOTE_MOST));
+        dataset.waiting_for = a.waiting_for.clone();
         "waiting"
     } else {
         dataset.refreshing_since = Some(ctx.now);
         dataset.waiting = None;
         "refreshing"
     };
-    let unchanged = (dataset.refreshing_since, dataset.waiting.clone()) == before && state != "refreshing";
+    let unchanged = (dataset.refreshing_since, dataset.waiting.clone(), dataset.waiting_for.clone()) == before && state != "refreshing";
     let waiting = dataset.waiting.clone();
     kept.dataset = Some(dataset);
     if unchanged {
@@ -1779,6 +2124,9 @@ pub(crate) fn page_may(ctx: &Ctx, page: &SidebarPageId, member: &MemberId, comma
         // Its own badge alone, never another view's: not there to it.
         Command::SidebarPageSetBadge(a) if a.page == *page => Ok(()),
         Command::SidebarPageSetBadge(a) => no_page(&a.page),
+        // More folders for itself alone; asked, never done (`allow_paths`).
+        Command::SidebarPageAllowPaths(a) if &a.page == page => Ok(()),
+        Command::SidebarPageAllowPaths(a) => no_page(&a.page),
         _ => not_allowed(format!("a page does not send `{name}` as itself")),
     }
 }

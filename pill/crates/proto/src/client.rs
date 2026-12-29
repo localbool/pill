@@ -144,7 +144,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `cua_frame_deferral`: see [`CUA_FRAME_DEFERRAL_FEATURE`].
 ///
 /// `device_node_link`: see [`DEVICE_NODE_LINK_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE];
+///
+/// `sidebar_page_approval_policy`: see [`PAGE_APPROVAL_POLICY_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE, DEVICE_NODE_LINK_FEATURE, PAGE_APPROVAL_POLICY_FEATURE];
 
 /// The feature that says a hub keeps which machine a device runs on
 /// (`Device::node`, `device.set_node`). A hub that did not say so knows
@@ -333,6 +335,17 @@ pub const WEB_DEPLOY_ACTIONS_FEATURE: &str = "web_deploy_actions";
 
 /// The feature a hub says it keeps a member's sign-ins for Views with.
 pub const PAGE_AUTH_FEATURE: &str = "sidebar_page_auth";
+
+/// The feature a hub says when its approvals of Views' scripts say the rules
+/// and the schedule they were given for
+/// ([`crate::sidebar_page::SidebarPageApproval`]'s `policy_version` and
+/// `approved_schedule_ms`), and one that says neither lets nothing run. A
+/// hub from before it says neither of any and runs what they approve: a
+/// client counts an approval there by its closure and machine alone. It says
+/// too that the hub holds a yes to the action as its owner was shown it
+/// ([`crate::sidebar_page::SidebarPageActionApprove`]'s `expected_*`); one
+/// from before it reads neither and approves whatever is live.
+pub const PAGE_APPROVAL_POLICY_FEATURE: &str = "sidebar_page_approval_policy";
 
 /// The rest of the message is raw DEFLATE of the JSON.
 pub const FLAG_DEFLATE: u8 = 0x01;
@@ -4074,6 +4087,13 @@ mod tests {
         // One that is no more says nothing else.
         let ended = serde_json::to_value(FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread(), None))).unwrap();
         assert_eq!(ended, serde_json::json!({ "t": "live_screen_held", "thread_id": thread(), "seq": 0, "timestamp_ms": 0, "ended": true }));
+    }
+
+    /// A hub says its approvals carry the rules they were given under.
+    #[test]
+    fn a_hub_says_its_views_approvals_say_their_rules() {
+        assert!(CLIENT_FEATURES.contains(&PAGE_APPROVAL_POLICY_FEATURE));
+        assert_eq!(PAGE_APPROVAL_POLICY_FEATURE, "sidebar_page_approval_policy", "as the app's `frames.ts` says it");
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

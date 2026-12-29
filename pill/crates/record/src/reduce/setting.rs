@@ -442,7 +442,7 @@ pub(crate) fn named_row(ctx: &Ctx, command: &Command) -> R<Option<Named>> {
         // where it is one; a View deleted is about its project's sidebar
         // (TP-3): across a sealed wall, refused as one not there.
         C::RuleMark(RuleMark { rule, .. }) => named(RowKind::Rule, rule.as_str(), ctx.get::<Rule>(rule.as_str())?.map(|r| scoped(r.scope))),
-        C::SidebarPageDelete(SidebarPageOn { page }) => named(
+        C::SidebarPageDelete(SidebarPageOn { page }) | C::SidebarPageAllowPaths(SidebarPageAllowPaths { page, .. }) => named(
             RowKind::SidebarPage,
             page.as_str(),
             ctx.get::<SidebarPage>(page.as_str())?.map(|p| p.project.into_iter().collect()),
@@ -467,6 +467,23 @@ pub(crate) fn named_row(ctx: &Ctx, command: &Command) -> R<Option<Named>> {
             named(RowKind::Routine, routine, ctx.get::<Routine>(routine)?.map(|r| scoped(r.scope)))
         }
     }))
+}
+
+/// Whether `row`'s thread sees the View a command names, where it sits on
+/// Home's sidebar and so in no project whose wall would hold it: as the
+/// reads show it (`crate::sidebar_page::sees_page`), never to a thread with
+/// a sealed side, a straddler or a contact's conversation. Any other row:
+/// its projects' walls say.
+fn home_view_seen(ctx: &Ctx, row: &Thread, named: &Named) -> R<bool> {
+    if named.row.kind != RowKind::SidebarPage || !named.projects.is_empty() {
+        return Ok(true);
+    }
+    let Some(page) = ctx.get::<SidebarPage>(&named.row.id)? else { return Ok(false) };
+    match crate::sidebar_page::caller_of(ctx.conn, &Actor::Thread { thread: row.id.clone() }) {
+        Ok(caller) => crate::sidebar_page::sees_page(ctx.conn, &caller, &page),
+        Err(Stop::No(_)) => Ok(false),
+        Err(other) => Err(other),
+    }
 }
 
 /// The one project a row named by its id belongs to: a project's routine,
@@ -874,6 +891,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::SidebarPageArchive(_)
         | Command::SidebarPageUnarchive(_)
         | Command::SidebarPageDelete(_)
+        | Command::SidebarPageAllowPaths(_)
         | Command::SidebarPageRevert(_)
         | Command::SidebarPageReadyAck(_)
         | Command::SidebarPageReportError(_)
@@ -1513,6 +1531,13 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
     if matches!(command, Command::ProjectCreate(_)) {
         return Ok(());
     }
+    // A thread that only reads makes, changes and fills no View, nor asks
+    // for one to be: a View's page and its actions run for the member after
+    // the thread is done. Held here, where every command of a thread's
+    // comes in and an asked one is weighed again, whatever its tools were.
+    if changes_views(command) && super::ask::reads_only(ctx, &row.id)? {
+        return not_allowed(READER_VIEWS);
+    }
     let own = row.project.as_ref();
     // A row named by its id (a role, a rule, a playbook, a routine, a
     // folder, a contact) that is not there, or that a project the thread
@@ -1523,7 +1548,7 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
     // (`playbook.copy`'s `to_project`): the same answer for both, so
     // nothing tells the two apart. `by_thread` gives the same answer.
     if let Some(named) = named_row(ctx, command)? {
-        if !named.found {
+        if !named.found || !home_view_seen(ctx, &row, &named)? {
             return no(Rejected::NotFound { row: named.row });
         }
         // A routine (run now, tested, turned on or off, changed) is seen as
@@ -1744,6 +1769,16 @@ fn runs_a_program_on(routine: &Routine, node: &NodeId) -> bool {
     };
     let gate = routine.gate.as_ref().map(|gate| &gate.runs_on);
     [watch, script, gate].into_iter().flatten().any(|on| matches!(on, RoutineRunsOn::Node { node: pinned } if pinned == node))
+}
+
+/// Why a thread that only reads is refused every change to a View.
+const READER_VIEWS: &str = "this thread only reads: it makes and changes no View";
+
+/// Whether a command a thread may send changes a View, what it keeps or
+/// what it may reach (`sidebar_page.*`). By name, so one added later is
+/// held too.
+fn changes_views(command: &Command) -> bool {
+    command.name().starts_with("sidebar_page.")
 }
 
 /// [`CHOSEN_ID_REFUSED`], for a command that names a new row's id.
@@ -4076,6 +4111,8 @@ pub(crate) fn always_asked(command: &Command) -> bool {
                 | Command::NotificationsTest(_)
                 | Command::DeviceSetPushMeta(_)
                 | Command::SidebarPageDelete(_)
+                // Folders a View may read on a machine: its owner's say.
+                | Command::SidebarPageAllowPaths(_)
                 // A rule marked wrong or right is the member's feedback on
                 // it: asked on any turn without his direct word, even one
                 // in the rule's own project (TP-3 Review 2, ahead of Hive's
@@ -4325,6 +4362,7 @@ fn machines_named(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<(NodeId, 
         C::IntegrationProfileUpdate(a) => profile(&a.node, &a.git),
         C::IntegrationInstall(a) => host(&a.node_id),
         C::IntegrationPluginAdd(a) => host(&a.node),
+        C::SidebarPageAllowPaths(a) => host(&a.node),
         C::AccountAdd(a) => match &a.serves {
             Serves::OwnTurns { node, .. } => host(node),
             Serves::Any => Vec::new(),
@@ -4836,7 +4874,8 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
     }
     // Nor is a folder more to use: a thread never gives itself one, nor its
     // project, on a word that did not name it.
-    if matches!(command, Command::ThreadAllowPaths(_)) || sends_new_folders(ctx, command)? {
+    // Nor one more for a View to read, which goes on past the turn.
+    if matches!(command, Command::ThreadAllowPaths(_) | Command::SidebarPageAllowPaths(_)) || sends_new_folders(ctx, command)? {
         return Ok(false);
     }
     if !super::containment::allows(ctx, row, command)? {
@@ -5331,13 +5370,20 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             return Ok(Output::Skipped { reason });
         }
     }
+    // A View's folders the same: the machine first, then the View and its
+    // project, as any row it names, and only then (below) what the owner's
+    // yes would refuse or change nothing by. Keep in step with
+    // `asked_rows_seen`.
+    if matches!(command, Command::SidebarPageAllowPaths(_)) {
+        super::folder_access::seen(ctx, &row, command)?;
+    }
     // A row it names by its id that is not there is refused now, never
     // asked about: the same answer as for one across a sealed compartment.
     // Keep in step with `asked_rows_seen`, which makes this check again,
     // as the thread, on the member's yes.
     let named = named_row(ctx, command)?;
     if let Some(named) = &named {
-        if !named.found {
+        if !named.found || !home_view_seen(ctx, &row, named)? {
             return no(Rejected::NotFound { row: named.row.clone() });
         }
         for project in &named.projects {
@@ -5346,6 +5392,11 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
             {
                 return no(Rejected::NotFound { row: named.row.clone() });
             }
+        }
+    }
+    if let Command::SidebarPageAllowPaths(a) = command {
+        if let Some(reason) = super::sidebar_page::allow_paths_held(ctx, a)? {
+            return Ok(Output::Skipped { reason });
         }
     }
     targets_seen(ctx, &row, command)?;
@@ -5760,6 +5811,21 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }
         _ => command,
     };
+    // A View's folders are asked of the machine's owner, whose yes alone
+    // gives them, and kept in the ask as it shows them
+    // (`sidebar_page::allow_paths_asked`).
+    let mut to = None;
+    let paths;
+    let command = match command {
+        Command::SidebarPageAllowPaths(a) => {
+            let of = crate::sidebar_page::speaks_for(ctx.conn, &ctx.actor)?;
+            let (asked, owner) = super::sidebar_page::allow_paths_asked(ctx, a, of.as_ref())?;
+            to = Some(owner);
+            paths = Command::SidebarPageAllowPaths(asked);
+            &paths
+        }
+        _ => command,
+    };
     let (title, part) = asked_part(ctx, &row, command, project.as_ref(), role_change.as_ref().map(|(was, will, _)| (was, will)), job_why.as_deref(), false)?;
     let mut parts = vec![part];
     if let Some(spec) = key_part.clone() {
@@ -5815,7 +5881,7 @@ pub(crate) fn by_thread(ctx: &mut Ctx, command: &Command) -> R<Output> {
         id: None,
         item: None,
         thread: Some(thread.clone()),
-        to: None,
+        to,
         title,
         attachments: Vec::new(),
         blocking: false,
@@ -6201,6 +6267,8 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 };
                 (if held { title.replacen(" read more files", " read and write more files", 1) } else { title }, before, after)
             }
+            // A View's folders: which View, which machine, each path.
+            Command::SidebarPageAllowPaths(a) => super::sidebar_page::allow_paths_words(ctx, a)?,
             // Every other setting in plain words: its own title, what it is
             // now and what it would be, rows by their names; never the
             // command's name, its arguments as data, or an id.
@@ -7060,6 +7128,13 @@ fn apply_answered(ctx: &mut Ctx, ask: &mut Ask, at: usize, command: Command, mem
             return themes_lapsed(ctx, ask, at);
         }
     }
+    // A View's folders, asked for the View on one sidebar, on a machine its
+    // work reached: moved, gone or walled off since, the yes gives nothing.
+    if let Command::SidebarPageAllowPaths(asked) = &command {
+        if super::sidebar_page::allow_paths_drifted(ctx, asked)? {
+            return view_paths_lapsed(ctx, ask, at);
+        }
+    }
     // A change to a routine's programs, asked while they were as the ask
     // shows them: if they have changed since (the member, or anything
     // else) or the routine is gone, the yes would overwrite what he never
@@ -7393,7 +7468,7 @@ fn asked_rows_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     }
     let named = named_row(ctx, command)?;
     if let Some(named) = &named {
-        if !named.found {
+        if !named.found || !home_view_seen(ctx, row, named)? {
             return no(Rejected::NotFound { row: named.row.clone() });
         }
         for project in &named.projects {
@@ -7655,6 +7730,16 @@ fn sandbox_sizing_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&
         ),
     };
     lapsed(ctx, ask, at, &note, told, "sandbox-sizing-lapsed")
+}
+
+/// A View's folders whose yes came after the View moved to another sidebar
+/// or was deleted, or its machine was let go or walled off from it: nothing
+/// is given or taken back. The member is told why, and the thread that
+/// asked, if one did, to ask anew.
+fn view_paths_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize) -> R<()> {
+    let note = "The View or the machine changed after this was asked, so what the View may read was left as it is.";
+    let told = "Your change to what a View may read was not made: the View moved or was deleted, or its machine is out of its reach, after you asked. If the View still needs those folders, ask anew with sidebar_page_allow_paths.".to_owned();
+    lapsed(ctx, ask, at, note, told, "view-paths-lapsed")
 }
 
 fn routine_update_lapsed(ctx: &mut Ctx, ask: &mut Ask, at: usize, name: Option<&str>) -> R<()> {
@@ -8940,7 +9025,7 @@ mod tests {
         "workspace.set_hub_node", "workspace.pause_hub", "workspace.resume_hub", "workspace.turn_off_hub", "workspace.set_connection",
         "dictation.local_model_download", "dictation.local_model_remove",
         "integration.install", "integration.plugin_add", "integration.plugin_approve", "integration.plugin_remove",
-        "place.add", "place.update", "place.remove", "project.set_places", "source.add", "source.rescan", "thread.allow_paths",
+        "place.add", "place.update", "place.remove", "project.set_places", "source.add", "source.rescan", "thread.allow_paths", "sidebar_page.allow_paths",
         "project.set_sent", "git_account.add", "job.start", "role.create",
         "node.set_folder_access", "project.set_folder_access", "workspace.set_folder_access",
         "integration.update", "integration.disconnect", "integration.profile_update", "integration.profile_remove",
@@ -10527,6 +10612,7 @@ mod tests {
             ("integration.profile_update", json!({ "profile": id(IntegrationProfileId::PREFIX), "git": { "forge": "github", "sign_in": cli } })),
             ("integration.install", json!({ "integration_id": "github", "node_id": it })),
             ("integration.plugin_add", json!({ "file": "/srv/plugin.json", "node": it })),
+            ("sidebar_page.allow_paths", json!({ "page": id(SidebarPageId::PREFIX), "node": it, "paths": ["/srv/reports"] })),
             ("account.add", json!({ "name": "Gemini", "provider": "gemini", "kind": "sign_in", "format": "acp", "address": "https://models.example", "serves": { "kind": "own_turns", "node": it, "harness": "codex" } })),
             ("account.sign_in", json!({ "account": "Gemini", "shape": "local_return", "helper": { "kind": "node", "node": it } })),
             ("integration.set_access", json!({ "place": { "kind": "project", "project": project }, "integration_id": "github", "runtime": access.runtime })),

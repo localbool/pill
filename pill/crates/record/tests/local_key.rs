@@ -1696,6 +1696,7 @@ fn widenings() -> Vec<(&'static str, Widens)> {
         ("a project's folders, cleared", |on| command("project.set_folder_access", json!({ "project": on.project }))),
         ("a thread's folders", |on| command("thread.allow_paths", json!({ "thread": on.thread, "paths": ["/srv/photos"] }))),
         ("a thread's folders on one machine", |on| command("thread.allow_paths", json!({ "thread": on.thread, "paths": ["/srv/photos"], "node": on.other }))),
+        ("a View's folders", |on| command("sidebar_page.allow_paths", json!({ "page": on.page, "node": on.other, "paths": ["/srv/photos"] }))),
         ("a folder sent with a project's work", |on| command("project.set_sent", json!({ "project": on.project, "sent": { "folders": [{ "path": "/srv/kit", "node": null }, { "path": "/srv/photos", "node": null }] } }))),
         ("the hub moved to an address", |_| command("workspace.move_hub", json!({ "to": "https://hub.example.com" }))),
         ("the hub moved to a machine", |on| command("workspace.move_hub", json!({ "dest": { "kind": "node", "node": on.other }, "digest": digest(0x31) }))),
@@ -1724,7 +1725,7 @@ fn widenings() -> Vec<(&'static str, Widens)> {
         ("a View's action on no machine named", |on| command("sidebar_page.upsert", json!({ "page": on.page, "actions": [{ "name": "a0", "script_sha256": digest(0x40), "closure_sha256": digest(0x5f) }] }))),
         ("a View's page alone", |on| command("sidebar_page.upsert", json!({ "page": on.page, "bundle_sha256": digest(0x42) }))),
         ("a View's title alone", |on| command("sidebar_page.upsert", json!({ "page": on.page, "title": "Releases" }))),
-        ("a yes to a View's action", |on| command("sidebar_page.action_approve", json!({ "page": on.page, "action": "a0" }))),
+        ("a yes to a View's action", |on| command("sidebar_page.action_approve", json!({ "page": on.page, "action": "a0", "expected_closure_sha256": digest(0x51) }))),
         ("a connection on another machine", |on| connection("Another", json!({ "on": "node", "node": on.other }))),
         ("a connection on any machine of a kind", |_| connection("Another", json!({ "on": "kind", "kind": "any" }))),
         ("a connection there, changed", |on| command("connection.update", json!({ "connection": on.reads_there, "backend": cli("other") }))),
@@ -1829,7 +1830,9 @@ fn the_local_key_still_closes_what_was_opened() {
     as_him(&mut on.w, &phone, command("card.set_public_links", json!({ "project": on.project, "allow": true })));
     as_him(&mut on.w, &phone, command("workspace.move_hub", json!({ "to": "https://hub.example.com" })));
     let snippet: SnippetId = made(&as_him(&mut on.w, &phone, command("snippet.save", json!({ "title": "Go", "body": "Go on" }))));
+    as_him(&mut on.w, &phone, command("sidebar_page.allow_paths", json!({ "page": on.page, "node": on.other, "paths": ["/srv/photos"] })));
     for (name, args) in [
+        ("sidebar_page.allow_paths", json!({ "page": on.page, "node": on.other, "paths": ["/srv/photos"], "remove": true })),
         ("card.set_public_links", json!({ "project": on.project, "allow": false })),
         ("workspace.move_hub", json!({})),
         ("project.set_sent", json!({ "project": on.project, "sent": on.sent(json!({})) })),

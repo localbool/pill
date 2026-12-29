@@ -185,6 +185,18 @@ pub fn odd_char(c: char) -> bool {
         )
 }
 
+/// `text` as the member reads it: a character that would hide, reorder or
+/// break up what he reads ([`odd_char`]) said by its code.
+pub fn plainly(text: &str) -> String {
+    text.chars().fold(String::with_capacity(text.len()), |mut said, c| {
+        match odd_char(c) {
+            true => said.push_str(&format!("\u{27E8}U+{:04X}\u{27E9}", c as u32)),
+            false => said.push(c),
+        }
+        said
+    })
+}
+
 /// Whether a job's `folder` is one a command may be run in: some words,
 /// not too long, no NUL nor any other control, bidi format or invisible
 /// character (so it never adds a line to, reorders or hides any of what
@@ -213,7 +225,7 @@ pub(crate) fn folder_ok(folder: &str) -> Result<(), String> {
 /// The machine of the owner's `thread` lives on
 /// ([`pill_proto::targets::home_machine`]): none for one in a cloud
 /// sandbox, whatever its place says.
-fn home_node(ctx: &Ctx, thread: &Thread) -> R<Option<NodeId>> {
+pub(crate) fn home_node(ctx: &Ctx, thread: &Thread) -> R<Option<NodeId>> {
     let place = match &thread.place {
         Some(place) => ctx.get::<Place>(place.as_str())?,
         None => None,

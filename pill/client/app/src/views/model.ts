@@ -35,6 +35,16 @@ export const VIEW_READY_MS = 5000;
 export type ViewStatus = "draft" | "pinned" | "archived";
 export type ViewLayout = "reading" | "wide" | "full";
 
+/**
+ * A secret or a sign-in an action is given: the name it is kept under and who keeps it, never a value. A secret is the
+ * hub's, or in the keychain of the machine the action runs on (`node`); a sign-in is the View's own (`page`), or the one
+ * its member keeps for all their Views (`workspace`).
+ */
+export interface ViewGiven {
+  name: string;
+  from: "hub" | "node" | "page" | "workspace";
+}
+
 export interface ViewAction {
   name: string;
   interpreter: string;
@@ -42,6 +52,10 @@ export interface ViewAction {
   dataset: string | null;
   closure_sha256: string;
   schedule_ms: number | null;
+  /** The secrets it is given (`secret_refs`). */
+  secrets: ViewGiven[];
+  /** The sign-ins it is given of whoever looks at the View, by provider (`auth_refs`). */
+  sign_ins: ViewGiven[];
 }
 
 export interface ViewVersion {
@@ -56,11 +70,17 @@ export interface ViewVersion {
   datasets: string[];
   /** The kit it needs; null for one kept before versions said theirs. */
   kit: number | null;
+  /** Its actions as an approval names them: which one a closure was, and where it ran. */
+  actions: Pick<ViewAction, "name" | "closure_sha256" | "target_node">[];
 }
 
 export interface ViewApproval {
   closure_sha256: string;
   node: string;
+  /** The rules it was given under; 0 for one from before they were kept, which lets nothing run. */
+  policy_version: number;
+  /** The shortest schedule it was given for; null for one given only to runs somebody asks for. */
+  approved_schedule_ms: number | null;
 }
 
 /** One Data Contract slot a View declares (F2): its data, filled by whichever source the member binds it to. */
@@ -129,6 +149,20 @@ const arr = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v.fi
 
 /** The datasets a list of actions fills, by name. */
 const filledBy = (actions: unknown): string[] => arr(actions).map((a) => s(a.dataset)).filter(Boolean);
+
+// Whose a reference is, as the record reads each (`sidebar_page_secret_ref`, `sidebar_page_auth_ref` in `pill-proto`; keep
+// them alike). The two are written apart: a colon that is not one of its own kind's is part of a secret's name.
+/** `github` and `hub:github` are the hub's, `node:github` the machine's keychain's. */
+const secretOf = (ref: string): ViewGiven => (ref.startsWith("node:") ? { name: ref.slice(5), from: "node" } : { name: ref.replace(/^hub:/, ""), from: "hub" });
+/** `github` and `page:github` are the View's own, `workspace:github` the one for all of its member's Views. */
+const signInOf = (ref: string): ViewGiven => (ref.startsWith("workspace:") ? { name: ref.slice(10), from: "workspace" } : { name: ref.replace(/^page:/, ""), from: "page" });
+
+/** What an action is given, each once: two of one name kept in two places are two. */
+const givenTo = (refs: unknown, read: (ref: string) => ViewGiven): ViewGiven[] => {
+  if (!refs || typeof refs !== "object" || Array.isArray(refs)) return [];
+  const all = Object.values(refs).map(s).filter(Boolean).map(read);
+  return all.filter((g, i) => all.findIndex((x) => x.name === g.name && x.from === g.from) === i);
+};
 
 /** The icon of its own a row keeps (`icon_custom`), if this app knows its kind. */
 export function ownIconOf(v: unknown): ViewOwnIcon | null {
@@ -201,12 +235,14 @@ export function viewOf(row: Loose): ViewRow | null {
       dataset: sn(a.dataset),
       closure_sha256: s(a.closure_sha256),
       schedule_ms: nn(a.schedule_ms),
+      secrets: givenTo(a.secret_refs, secretOf),
+      sign_ins: givenTo(a.auth_refs, signInOf),
     })),
     created_by_thread: sn(row.created_by_thread),
     created_at: n(row.created_at),
     updated_at: n(row.updated_at),
-    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from), slots: arr(v.contracts).length > 0, datasets: filledBy(v.actions), kit: nn(v.kit_version) })),
-    approved: arr(row.approved).map((a) => ({ closure_sha256: s(a.closure_sha256), node: s(a.node) })),
+    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from), slots: arr(v.contracts).length > 0, datasets: filledBy(v.actions), actions: arr(v.actions).map((a) => ({ name: s(a.name), closure_sha256: s(a.closure_sha256), target_node: sn(a.target_node) })), kit: nn(v.kit_version) })),
+    approved: arr(row.approved).map((a) => ({ closure_sha256: s(a.closure_sha256), node: s(a.node), policy_version: n(a.policy_version), approved_schedule_ms: nn(a.approved_schedule_ms) })),
     contracts: arr(row.contracts)
       .filter((c) => s(c.slot) && s(c.contract))
       .map((c) => {
@@ -542,10 +578,63 @@ export function layoutCss(layout: ViewLayout): string {
   return "";
 }
 
+/** The rules an approval counts under now: `SIDEBAR_PAGE_APPROVAL_POLICY` in `pill-proto`. */
+const APPROVAL_POLICY = 1;
+
+/** The welcome's word for a hub whose approvals say the rules and the schedule they were given for (`@pill/sync` `PAGE_APPROVAL_POLICY`). */
+export const APPROVAL_POLICY_FEATURE = "sidebar_page_approval_policy";
+let rulesSaid: () => boolean = () => false;
+/** Says how to ask whether the hub said so (`features.ts`, which holds its word); until it is said, it did not. */
+export function approvalRulesSaidBy(ask: () => boolean): void {
+  rulesSaid = ask;
+}
+
+/**
+ * Whether an approval is one of an action as it is now, as the hub reads it (`SidebarPageApproval::covers` in
+ * `pill-proto`; keep the two alike): given under today's rules, to the same closure on the same machine, and, for one on
+ * a schedule, to a schedule at least as often. A hub from before those rules says none of any approval, and runs what
+ * each approves: there, by its closure and machine alone.
+ */
+export const approvalCovers = (x: ViewApproval, a: ViewAction): boolean =>
+  x.closure_sha256 === a.closure_sha256 &&
+  x.node === a.target_node &&
+  (!rulesSaid() ||
+    (x.policy_version >= APPROVAL_POLICY &&
+      !!a.closure_sha256 &&
+      (a.schedule_ms === null || (x.approved_schedule_ms !== null && a.schedule_ms >= x.approved_schedule_ms))));
+
 /** The actions waiting for their machine's owner to say they may run there (`sidebar_page.action_approve`). */
 export function pendingActions(v: Pick<ViewRow, "actions" | "approved">): ViewAction[] {
-  return v.actions.filter((a) => a.target_node && !v.approved.some((x) => x.closure_sha256 === a.closure_sha256 && x.node === a.target_node));
+  return v.actions.filter((a) => a.target_node && !v.approved.some((x) => approvalCovers(x, a)));
 }
+
+/**
+ * Who says what runs on a machine, to the member reading: `you`; the `member` who paired it; the workspace's `owners`; or
+ * nobody at all, as the machine was `removed`, the member who paired it `left`, or the hub is too `old` to take anyone's
+ * yes for a sandbox. `unread`: the machines are not all in yet, so an id with none may still be somebody's.
+ */
+export type Approver = "you" | "member" | "owners" | "removed" | "left" | "old" | "unread";
+
+/**
+ * Who approves what runs on `node`, as the record holds it (`action_approvers`, `node_owners`): a machine's own is who
+ * paired it, or a workspace owner for one paired before that was kept, and nobody's once it is revoked or they are. An id
+ * no machine has is the cloud sandbox an agent published the action from: a workspace owner's, and nobody's to a hub from
+ * before these rules (`approvalRulesSaidBy`), which refuses everyone's.
+ */
+export function approverOf(node: string | null, me: string | null | undefined, nodes: readonly Record<string, unknown>[], members: readonly Record<string, unknown>[], loaded = true): Approver {
+  const owners = (): Approver => (!!me && members.some((x) => x.id === me && x.role === "owner") ? "you" : "owners");
+  const row = node ? nodes.find((x) => x.id === node) : undefined;
+  if (!row) return !loaded || !node ? "unread" : rulesSaid() ? owners() : "old";
+  if (row.revoked === true) return "removed";
+  const by = s(row.paired_by);
+  if (!by) return owners();
+  if (by === me) return "you";
+  return members.some((x) => x.id === by && x.revoked === true) ? "left" : "member";
+}
+
+/** Whether the member `me` may approve what runs on `node` (`approverOf`). */
+export const approvesOn = (node: string | null, me: string | null | undefined, nodes: readonly Record<string, unknown>[], members: readonly Record<string, unknown>[], loaded = true): boolean =>
+  approverOf(node, me, nodes, members, loaded) === "you";
 
 /** The actions that fill a dataset: a View with any has `Refresh`. */
 export const refreshable = (v: Pick<ViewRow, "actions">): ViewAction[] => v.actions.filter((a) => !!a.dataset);
@@ -555,8 +644,8 @@ export const refreshable = (v: Pick<ViewRow, "actions">): ViewAction[] => v.acti
 /**
  * Runs Refresh: each of a View's actions with a dataset, in turn. Returns what its toast says, or `null` for none:
  * a failure first, then an action that waits for its machine (`{ state: "waiting" }`, the hub's own words), and
- * "Refreshed" only when every action ran. An action waiting for its owner's approval is `asked` (the bar's Needs
- * approval banner says it already), so it toasts nothing of its own.
+ * "Refreshed" only when every action ran. An action waiting for its owner's approval is `asked` (its
+ * approval sheet says it), so it toasts nothing of its own.
  */
 export async function runRefresh(
   actions: readonly Pick<ViewAction, "name">[],

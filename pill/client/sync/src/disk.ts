@@ -117,6 +117,9 @@ const KEPT_OFF: readonly string[] = [
   "media_render.approve",
   "media_render.cancel",
   "media_render.upsert",
+  // A View's action approved to run on its owner's machine: a yes to the action as it was shown. Replayed after a reload
+  // it would answer for one the member no longer sees.
+  "sidebar_page.action_approve",
   // A profile's secret read on its machine from an app signed in there (Flighty on a Mac), on the owner's one click:
   // replayed after a reload it would read the account's token again with nobody watching.
   "integration.profile_secret_import",

@@ -541,7 +541,23 @@ async fn a_page_sends_as_itself_and_is_held_to_its_scope_s2() {
     let row = hub.record.read({ let page = page.clone(); move |store| store.find::<SidebarPage>(page.as_str()) }).await.unwrap().unwrap();
     let action = row.action("prs").unwrap();
     assert!(sidebar_page_blob(&action.closure_sha256));
-    assert!(row.approves(&action.closure_sha256, &studio), "the owner's thread published it for the owner's node");
+    // The worker runs on no machine here, so one it names is another's to
+    // it: nothing runs there before the owner's yes (security audit C-2).
+    assert!(!row.approves(action), "approved by a thread that does not run there");
+    // His yes is to what he was shown: one from an app that does not say
+    // what that was approves nothing, nor one to another script or schedule.
+    let yes = json!({ "page": page, "action": "prs", "expected_closure_sha256": action.closure_sha256, "expected_schedule_ms": null });
+    let why = command_refused(&mut member, "sidebar_page.action_approve", json!({ "page": page, "action": "prs" }));
+    assert!(why.contains("does not say which version it approves"), "{why}");
+    for (field, value) in [("expected_closure_sha256", json!(format!("sha256:{}", "f".repeat(64)))), ("expected_schedule_ms", json!(60_000))] {
+        let mut other = yes.clone();
+        other[field] = value;
+        let why = command_refused(&mut member, "sidebar_page.action_approve", other);
+        assert!(why.contains("this action changed since you were shown it"), "{field}: {why}");
+    }
+    let refused = hub.record.read({ let page = page.clone(); move |store| store.find::<SidebarPage>(page.as_str()) }).await.unwrap().unwrap();
+    assert!(!refused.approves(action), "a refused yes approved it");
+    command(&mut member, "sidebar_page.action_approve", yes);
     let checked = read(&mut client, "sidebar_page.action_preflight", json!({ "page": page }));
     assert_eq!(checked["ok"], true, "{checked}");
     assert!(checked.to_string().contains("is away"), "{checked}");

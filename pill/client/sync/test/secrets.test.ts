@@ -181,6 +181,14 @@ test("a render's approve, cancel and upsert are sent from memory only", () => {
   assert.ok(!keptOffDevice("media_render.status", {}), "only those");
 });
 
+// SEC-1: a View's action is approved as it was shown. Kept on the device, a yes pressed offline would be sent after a
+// reload for an action published again since, which the owner never saw.
+test("a yes to a View's action is sent from memory only", () => {
+  const yes = { page: "spg_01JD0000000000000000000001", action: "prs", expected_closure_sha256: `sha256:${"a".repeat(64)}`, expected_schedule_ms: 60_000 };
+  assert.ok(keptOffDevice("sidebar_page.action_approve", yes));
+  assert.ok(!keptOffDevice("sidebar_page.archive", { page: yes.page }), "what else is done to a View is kept");
+});
+
 // B28: a `secret` part's answer carries the value pasted (or a saved secret named) in `given`, on its way to the hub's
 // key store: never written to the device, and never drawn in the copy (only the name it is kept under).
 test("a secret ask's answer is kept off the device and drawn by the name alone", () => {

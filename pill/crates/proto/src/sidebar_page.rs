@@ -174,6 +174,9 @@ pub const SIDEBAR_PAGE_SENDS: &[&str] = &[
     "outcome.resume",
     "ask.raise",
     "sidebar_page.badge_set",
+    // More folders to read, always asked of a machine's owner: the record
+    // raises the ask itself, and nothing is read before the yes.
+    "sidebar_page.allow_paths",
 ];
 
 /// The icons a page may wear: a curated set of stroke icons the host draws.
@@ -412,8 +415,20 @@ impl SidebarPageAction {
     }
 }
 
+/// The rules an approval kept now was given under
+/// ([`SidebarPageApproval::policy_version`]). Raised when the rules on who
+/// approves what are tightened: an approval kept under an earlier number
+/// lets nothing run, and its machine's owner is asked again.
+pub const SIDEBAR_PAGE_APPROVAL_POLICY: u32 = 1;
+
 /// A closure the target node's owner said may run there: kept on the page,
 /// so a page brought back to an earlier version runs it again unasked.
+///
+/// The closure says what runs, not how often: a yes to running it on a
+/// schedule is kept beside it (`approved_schedule_ms`), never taken from a
+/// yes to the same script run by hand. [`SidebarPageApproval::covers`] is
+/// the one reading of whether an action may run; the app's
+/// `pendingActions` (`views/model.ts`) mirrors it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageApproval {
     /// `sha256:<hex>` ([`sidebar_page_closure`]).
@@ -422,7 +437,60 @@ pub struct SidebarPageApproval {
     /// The node's owner, who approved it.
     pub by: MemberId,
     pub at: Millis,
+    /// The rules it was given under ([`SIDEBAR_PAGE_APPROVAL_POLICY`]). An
+    /// approval from before this was kept reads 0: whose yes it was cannot
+    /// be told, so it lets nothing run.
+    #[serde(default)]
+    pub policy_version: u32,
+    /// The shortest schedule it was approved to run on, in milliseconds;
+    /// none when it was approved to run only when asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_schedule_ms: Option<u64>,
 }
+
+impl SidebarPageApproval {
+    /// `by`'s yes to `action` as it is now, its schedule included, under
+    /// today's rules. None for an action that names no node or closure.
+    pub fn of(action: &SidebarPageAction, by: MemberId, at: Millis) -> Option<SidebarPageApproval> {
+        let node = action.target_node.clone().filter(|_| !action.closure_sha256.is_empty())?;
+        Some(SidebarPageApproval {
+            closure_sha256: action.closure_sha256.clone(),
+            node,
+            by,
+            at,
+            policy_version: SIDEBAR_PAGE_APPROVAL_POLICY,
+            approved_schedule_ms: action.schedule_ms,
+        })
+    }
+
+    /// Whether this yes is to `action` as it is now: given under today's
+    /// rules, to the same closure on the same node, and, for one on a
+    /// schedule, to a schedule at least as often. A yes to a schedule is
+    /// one to running it by hand too, never the other way round.
+    pub fn covers(&self, action: &SidebarPageAction) -> bool {
+        self.policy_version >= SIDEBAR_PAGE_APPROVAL_POLICY
+            && !action.closure_sha256.is_empty()
+            && self.closure_sha256 == action.closure_sha256
+            && action.target_node.as_ref() == Some(&self.node)
+            && action.schedule_ms.is_none_or(|every| self.approved_schedule_ms.is_some_and(|least| every >= least))
+    }
+}
+
+/// A folder (or a file) on one machine its owner let a View read, beside
+/// the folders its project sends with its work: that path and what lies in
+/// it, there alone. It never opens what no agent reads (keys and logins,
+/// Pill's own data), nor a machine the View's work does not reach.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageReadGrant {
+    pub node: NodeId,
+    pub path: String,
+    /// The machine's owner, who allowed it.
+    pub by: MemberId,
+    pub at: Millis,
+}
+
+/// The most folders one View is let read beside its project's.
+pub const SIDEBAR_PAGE_READ_GRANTS_MOST: usize = 32;
 
 /// Whether a View only reads a contract's data or writes it too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -611,6 +679,11 @@ pub struct SidebarPage {
     /// at most [`SIDEBAR_PAGE_APPROVALS_KEPT`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approved: Vec<SidebarPageApproval>,
+    /// What it was let read on machines beside its project's folders, at
+    /// most [`SIDEBAR_PAGE_READ_GRANTS_MOST`]. Let go when it moves to
+    /// another sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_grants: Vec<SidebarPageReadGrant>,
     /// The stock template a built-in View was made of; none for a custom
     /// View or a pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -684,24 +757,50 @@ impl SidebarPage {
         self.actions.iter().find(|a| a.name == name)
     }
 
-    /// Whether a closure was approved to run on a node.
-    pub fn approves(&self, closure: &str, node: &NodeId) -> bool {
-        self.approved.iter().any(|a| a.closure_sha256 == closure && &a.node == node)
+    /// The paths it was let read on `node` beside its project's folders.
+    pub fn granted_on(&self, node: &NodeId) -> Vec<String> {
+        self.read_grants.iter().filter(|grant| &grant.node == node).map(|grant| grant.path.clone()).collect()
     }
 
-    /// Keeps an approval, once. Past the most kept, the oldest that none of
-    /// its live actions runs by is dropped first; only with none left, the
-    /// oldest of all. Never the one just given: a publish approves its
-    /// actions before they are the live ones.
-    pub fn approve(&mut self, approval: SidebarPageApproval) -> bool {
-        if self.approves(&approval.closure_sha256, &approval.node) {
+    /// Whether an action was approved to run, as it is now
+    /// ([`SidebarPageApproval::covers`]): what every run, scheduled, asked
+    /// for or waiting for its node, is held to.
+    pub fn approves(&self, action: &SidebarPageAction) -> bool {
+        self.approved.iter().any(|a| a.covers(action))
+    }
+
+    /// Whether the only approval kept of an action's closure on its node is
+    /// one from earlier rules, which lets nothing run.
+    pub fn approval_outdated(&self, action: &SidebarPageAction) -> bool {
+        let mut same = self.approved.iter().filter(|a| a.closure_sha256 == action.closure_sha256 && action.target_node.as_ref() == Some(&a.node)).peekable();
+        same.peek().is_some() && same.all(|a| a.policy_version < SIDEBAR_PAGE_APPROVAL_POLICY)
+    }
+
+    /// Keeps `by`'s approval of `action` as it is now; false when one kept
+    /// covers it already. One entry is kept for a closure on a node: a yes
+    /// to a schedule, or to a shorter one, takes the place of the yes before
+    /// it, never losing a schedule that was approved. One kept under earlier
+    /// rules lends it nothing.
+    ///
+    /// Past the most kept, the oldest that none of its live actions runs by
+    /// ([`SidebarPageApproval::covers`]: one from earlier rules, or a plain
+    /// yes to a script on a schedule, lets none run) is dropped first; only
+    /// with none left, the oldest of all. Never the one just given: a
+    /// publish approves its actions before they are the live ones.
+    pub fn approve(&mut self, action: &SidebarPageAction, by: MemberId, at: Millis) -> bool {
+        if self.approves(action) {
             return false;
         }
+        let Some(mut approval) = SidebarPageApproval::of(action, by, at) else { return false };
+        let same = |a: &SidebarPageApproval| a.closure_sha256 == approval.closure_sha256 && a.node == approval.node;
+        let had = self.approved.iter().filter(|a| same(a) && a.policy_version >= SIDEBAR_PAGE_APPROVAL_POLICY).filter_map(|a| a.approved_schedule_ms).min();
+        self.approved.retain(|a| !same(a));
+        approval.approved_schedule_ms = approval.approved_schedule_ms.into_iter().chain(had).min();
         let mut over = (self.approved.len() + 1).saturating_sub(SIDEBAR_PAGE_APPROVALS_KEPT);
         if over > 0 {
             let actions = &self.actions;
             self.approved.retain(|kept| {
-                let live = actions.iter().any(|a| a.closure_sha256 == kept.closure_sha256 && a.target_node.as_ref() == Some(&kept.node));
+                let live = actions.iter().any(|a| kept.covers(a));
                 let drops = over > 0 && !live;
                 over -= usize::from(drops);
                 !drops
@@ -803,6 +902,36 @@ pub struct SidebarPageDataset {
     /// served meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// What that refresh is of, and who asked for it: what the hub holds it
+    /// to when it goes, after a restart too. None says neither (one from
+    /// before this was kept): the hub calls it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<SidebarPageWaitingFor>,
+}
+
+/// The run a refresh waits to be: of this closure, on this node, for one of
+/// those who asked, and never for more than any of them may.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageWaitingFor {
+    pub node: NodeId,
+    /// `sha256:<hex>`: the closure asked for.
+    pub closure_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<SidebarPageAsked>,
+}
+
+/// Who asked for a refresh: a member, a thread, or (neither) the action's
+/// schedule.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageAsked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MemberId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadId>,
+    /// They showed the hub its local key and nothing more: held to the hub's
+    /// own machine once a device is paired.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_key: bool,
 }
 
 impl SidebarPageDataset {
@@ -1011,6 +1140,14 @@ pub struct SidebarPageUpsert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub kit: Option<u32>,
+    /// The publishing thread runs in a cloud sandbox now (its own, or one it
+    /// helps in), whatever machine its row, role or place names: the hub's
+    /// alone to say, set or cleared as the command comes in, whoever sent
+    /// it. Then no machine is the thread's own, and an id the record keeps
+    /// no node by is that sandbox. Never offered to agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub from_sandbox: bool,
 }
 
 /// `sidebar_page.update_meta`: a page renamed, given another icon, layout
@@ -1148,13 +1285,65 @@ pub struct SidebarPageCallNoted {
     pub member: Option<MemberId>,
 }
 
+/// `sidebar_page.allow_paths`: folders on a machine a View may read beside
+/// its project's own, or taken back. The machine's owner's: asked of them
+/// when a View or a thread sends it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SidebarPageAllowPaths {
+    pub page: SidebarPageId,
+    /// The machine they are on.
+    pub node: NodeId,
+    /// Absolute, or under the home folder (`~/reports`).
+    pub paths: Vec<String>,
+    /// Take these back instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove: bool,
+    /// Why the View needs them, in a line, for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The sidebar the View was on when its owner was asked
+    /// ([`SidebarPage::scope`]), kept with the ask by the record: a yes
+    /// given after the View moved to another gives nothing. Whoever sends
+    /// the command, the record says it anew as it asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub asked_on: Option<String>,
+}
+
+/// The longest a View's `why` is, in characters.
+pub const SIDEBAR_PAGE_WHY_MOST: usize = 300;
+
 /// `sidebar_page.action_approve`: the target node's owner says an action's
-/// closure, as it is now, may run on their node.
+/// closure, as they were shown it, may run on their node. Refused where the
+/// live action is another by now: a press sent late (kept while the device
+/// was offline), or one that crosses a publish, approves nothing its owner
+/// did not see.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SidebarPageActionApprove {
     pub page: SidebarPageId,
     /// The action, by name.
     pub action: String,
+    /// Its `closure_sha256` as it was shown: its script, machine, secrets,
+    /// sign-ins and the rest of what runs. Left out by an app from before
+    /// it, whose yes is refused.
+    #[serde(default)]
+    pub expected_closure_sha256: String,
+    /// Its `schedule_ms` as it was shown, which the closure leaves out;
+    /// none for one that runs only when asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_schedule_ms: Option<u64>,
+}
+
+impl SidebarPageActionApprove {
+    /// A yes to `shown`, an action of `page` as it was shown.
+    pub fn of(page: SidebarPageId, shown: &SidebarPageAction) -> Self {
+        SidebarPageActionApprove { page, action: shown.name.clone(), expected_closure_sha256: shown.closure_sha256.clone(), expected_schedule_ms: shown.schedule_ms }
+    }
+
+    /// Whether `live` is the action that was shown.
+    pub fn is_to(&self, live: &SidebarPageAction) -> bool {
+        self.expected_closure_sha256 == live.closure_sha256 && self.expected_schedule_ms == live.schedule_ms
+    }
 }
 
 /// `hub.sidebar_page_refresh`: the hub marks a dataset's refresh under way,
@@ -1169,6 +1358,9 @@ pub struct SidebarPageRefreshMark {
     /// Waiting for its node: what the page says meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting: Option<String>,
+    /// With `waiting`: what it waits to run, and for whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for: Option<SidebarPageWaitingFor>,
     /// Called off: neither under way nor waiting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub over: bool,
@@ -2899,7 +3091,10 @@ mod tests {
             assert_ne!(&first, hash, "change {i} must move the hash");
         }
         // What the record keeps of a run (its name, its dataset, its
-        // schedule) is no part of what runs.
+        // schedule) is no part of what runs, so a node checks the same
+        // closure either way. Its schedule is no less the owner's to
+        // approve: the approval keeps it beside the closure
+        // (`a_yes_to_a_script_run_by_hand_is_none_to_a_schedule`).
         assert_eq!(first, sidebar_page_closure(&SidebarPageAction { name: "other".into(), schedule_ms: Some(60_000), stale_after_ms: Some(5), ..action.clone() }, SCRIPT, &node));
         // The default timeout is the one written out.
         assert_eq!(sidebar_page_closure(&action, SCRIPT, &node), sidebar_page_closure(&SidebarPageAction { timeout_ms: Some(SIDEBAR_PAGE_TIMEOUT_DEFAULT), ..action.clone() }, SCRIPT, &node));
@@ -2994,48 +3189,125 @@ mod tests {
             updated_at: 0,
             versions: Vec::new(),
             approved: Vec::new(),
+            read_grants: Vec::new(),
             origin: None,
             contracts: Vec::new(),
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         };
         let member: MemberId = "mem_01JD0000000000000000000001".parse().unwrap();
-        let closure = |n: usize| format!("sha256:{n:064}");
+        let nth = |n: usize| SidebarPageAction { name: format!("a{n}"), closure_sha256: format!("sha256:{n:064}"), target_node: Some(node()), ..py_action() };
         for n in 0..(SIDEBAR_PAGE_APPROVALS_KEPT + 3) {
-            assert!(page.approve(SidebarPageApproval { closure_sha256: format!("sha256:{n:064}"), node: node(), by: member.clone(), at: 0 }));
+            assert!(page.approve(&nth(n), member.clone(), 0));
         }
         assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT);
-        assert!(!page.approves(&format!("sha256:{:064}", 0), &node()), "the oldest went first");
-        let newest = format!("sha256:{:064}", SIDEBAR_PAGE_APPROVALS_KEPT + 2);
-        assert!(page.approves(&newest, &node()));
-        assert!(!page.approve(SidebarPageApproval { closure_sha256: newest, node: node(), by: member.clone(), at: 1 }), "kept once");
+        assert!(!page.approves(&nth(0)), "the oldest went first");
+        let newest = nth(SIDEBAR_PAGE_APPROVALS_KEPT + 2);
+        assert!(page.approves(&newest));
+        assert!(!page.approve(&newest, member.clone(), 1), "kept once");
+        // Nothing is approved of an action that names no node or closure.
+        for bare in [SidebarPageAction { target_node: None, ..newest.clone() }, SidebarPageAction { closure_sha256: String::new(), ..newest }] {
+            assert!(!page.approve(&bare, member.clone(), 1) && !page.approves(&bare));
+        }
 
         // One a live action runs by outlasts any number that none does, on
         // its own node alone.
-        let given = |page: &mut SidebarPage, n: usize| assert!(page.approve(SidebarPageApproval { closure_sha256: closure(n), node: node(), by: member.clone(), at: 0 }));
-        let live = |n: usize, node: NodeId| SidebarPageAction { name: format!("a{n}"), closure_sha256: closure(n), target_node: Some(node), ..Default::default() };
+        let given = |page: &mut SidebarPage, n: usize| assert!(page.approve(&nth(n), member.clone(), 0));
         let elsewhere: NodeId = "nod_01JD0000000000000000000099".parse().unwrap();
         page.approved.clear();
-        page.actions = vec![live(0, node()), live(1, elsewhere)];
+        page.actions = vec![nth(0), SidebarPageAction { target_node: Some(elsewhere), ..nth(1) }];
         for n in 0..(SIDEBAR_PAGE_APPROVALS_KEPT * 3) {
             given(&mut page, n);
-            assert!(page.approves(&closure(n), &node()), "the one just given is kept");
+            assert!(page.approves(&nth(n)), "the one just given is kept");
         }
         assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT);
-        assert!(page.approves(&closure(0), &node()), "a live action's, though the oldest");
-        assert!(!page.approves(&closure(1), &node()), "live on another node");
-        assert!(!page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT * 2), &node()) && page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT * 2 + 1), &node()), "of the rest, the oldest went first");
+        assert!(page.approves(&nth(0)), "a live action's, though the oldest");
+        assert!(!page.approves(&nth(1)), "live on another node");
+        assert!(!page.approves(&nth(SIDEBAR_PAGE_APPROVALS_KEPT * 2)) && page.approves(&nth(SIDEBAR_PAGE_APPROVALS_KEPT * 2 + 1)), "of the rest, the oldest went first");
 
         // All of them live: the oldest goes, for the one just given, which a
         // publish approves before its actions are the live ones.
         page.approved.clear();
-        page.actions = (0..SIDEBAR_PAGE_APPROVALS_KEPT).map(|n| live(n, node())).collect();
+        page.actions = (0..SIDEBAR_PAGE_APPROVALS_KEPT).map(nth).collect();
         for n in 0..=SIDEBAR_PAGE_APPROVALS_KEPT {
             given(&mut page, n);
         }
         assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT);
-        assert!(!page.approves(&closure(0), &node()) && page.approves(&closure(1), &node()));
-        assert!(page.approves(&closure(SIDEBAR_PAGE_APPROVALS_KEPT), &node()), "never the one just given");
+        assert!(!page.approves(&nth(0)) && page.approves(&nth(1)));
+        assert!(page.approves(&nth(SIDEBAR_PAGE_APPROVALS_KEPT)), "never the one just given");
+
+        // One of a live action's closure that lets it run no more is not
+        // live: from earlier rules, or a plain yes to one on a schedule now.
+        // It goes before a yes that a live action runs by, however old.
+        for stale in ["from earlier rules", "a plain yes to a schedule"] {
+            page.approved.clear();
+            page.actions = vec![nth(0)];
+            given(&mut page, 1);
+            given(&mut page, 0);
+            page.actions = vec![nth(1), nth(0)];
+            if stale == "from earlier rules" {
+                page.approved[0].policy_version = 0;
+            } else {
+                page.actions[0].schedule_ms = Some(600_000);
+            }
+            for n in 2..=SIDEBAR_PAGE_APPROVALS_KEPT {
+                given(&mut page, n);
+            }
+            assert_eq!(page.approved.len(), SIDEBAR_PAGE_APPROVALS_KEPT, "{stale}");
+            assert!(page.approved.iter().all(|kept| kept.closure_sha256 != nth(1).closure_sha256), "{stale}: it held on as if live");
+            assert!((0..=SIDEBAR_PAGE_APPROVALS_KEPT).filter(|n| *n != 1).all(|n| page.approves(&nth(n))), "{stale}: it crowded out one that counts");
+        }
+    }
+
+    /// The closure leaves the schedule out, so the approval keeps it: a yes
+    /// to a script run by hand lets no schedule of it run, a yes to one
+    /// schedule lets no shorter one, and each closure on a node keeps one
+    /// entry, the widest yes given. One from before the rules were kept
+    /// (`policy_version` left out) lets nothing run, whatever it says.
+    #[test]
+    fn a_yes_to_a_script_run_by_hand_is_none_to_a_schedule() {
+        let member: MemberId = "mem_01JD0000000000000000000001".parse().unwrap();
+        let mut by_hand = SidebarPageAction { target_node: Some(node()), ..py_action() };
+        by_hand.closure_sha256 = sidebar_page_closure(&by_hand, SCRIPT, &node());
+        let every = |ms: u64| {
+            let on = SidebarPageAction { schedule_ms: Some(ms), ..by_hand.clone() };
+            assert_eq!(on.closure_sha256, sidebar_page_closure(&on, SCRIPT, &node()), "the premise: the same closure");
+            on
+        };
+        let mut page: SidebarPage = serde_json::from_value(serde_json::json!({
+            "id": "spg_01JD0000000000000000000001", "slug": "a", "title": "A", "icon": "table", "rank": crate::rank::Rank::first(), "version": 1,
+            "created_at": 0, "updated_at": 0, "rev": 1, "created_rev": 1,
+        }))
+        .unwrap();
+        assert!(page.approve(&by_hand, member.clone(), 1));
+        assert!(page.approves(&by_hand) && !page.approves(&every(600_000)));
+        // The yes to a schedule takes the entry's place, and is one to
+        // running it by hand too.
+        assert!(page.approve(&every(600_000), member.clone(), 2), "not known already: it says more");
+        assert!(page.approves(&every(600_000)) && page.approves(&every(3_600_000)) && page.approves(&by_hand));
+        assert!(!page.approves(&every(599_999)), "a shorter one is asked again");
+        assert!(!page.approve(&by_hand, member.clone(), 3) && !page.approve(&every(3_600_000), member.clone(), 3), "a narrower yes takes nothing back");
+        assert!(page.approve(&every(60_000), member.clone(), 4));
+        assert_eq!((page.approved.len(), page.approved[0].approved_schedule_ms, page.approved[0].at), (1, Some(60_000), 4));
+        assert!(page.approves(&every(600_000)));
+        // On another node, nothing.
+        let elsewhere = SidebarPageAction { target_node: Some("nod_01JD0000000000000000000002".parse().unwrap()), ..by_hand.clone() };
+        assert!(!page.approves(&elsewhere));
+
+        // Kept before the rules were, as such a build wrote it.
+        let legacy = serde_json::json!({ "closure_sha256": by_hand.closure_sha256, "node": node(), "by": member, "at": 1 });
+        page.approved = vec![serde_json::from_value(legacy).unwrap()];
+        assert_eq!(page.approved[0].policy_version, 0);
+        assert!(!page.approves(&by_hand) && page.approval_outdated(&by_hand) && !page.approval_outdated(&elsewhere));
+        // Nor does it lend a new yes a schedule it claims.
+        page.approved[0].approved_schedule_ms = Some(60_000);
+        assert!(!page.approves(&every(60_000)));
+        assert!(page.approve(&by_hand, member, 5));
+        assert_eq!((page.approved.len(), page.approved[0].policy_version, page.approved[0].approved_schedule_ms), (1, SIDEBAR_PAGE_APPROVAL_POLICY, None));
+        assert!(page.approves(&by_hand) && !page.approves(&every(60_000)) && !page.approval_outdated(&by_hand));
+        // The version it was given under is always written, 0 too: a reader
+        // tells it from one that says nothing.
+        assert_eq!(serde_json::to_value(&page.approved[0]).unwrap()["policy_version"], 1);
     }
 
     #[test]
@@ -3170,6 +3442,7 @@ mod tests {
             updated_at: 2,
             versions: Vec::new(),
             approved: Vec::new(),
+            read_grants: Vec::new(),
             origin: None,
             contracts: Vec::new(),
             rev: Revision::ZERO,

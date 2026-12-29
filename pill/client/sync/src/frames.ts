@@ -162,7 +162,14 @@ export const LIVE_SCREENS_RECEIVED_MOST = 32;
  * not say so knows neither, so no link is shown or sent there.
  */
 export const DEVICE_NODE_LINK = "device_node_link";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK];
+/**
+ * The feature a hub says when an approval of a View's script says the rules and the schedule it was given for
+ * (`policy_version`, `approved_schedule_ms`), and one that says neither lets nothing run. A hub from before it says
+ * neither of any, and runs what they approve: the app counts one there by its script and machine alone. It says too that
+ * the hub refuses a yes to an action published again since it was shown (`sidebar_page.action_approve`'s `expected_*`).
+ */
+export const PAGE_APPROVAL_POLICY = "sidebar_page_approval_policy";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK, PAGE_APPROVAL_POLICY];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,

@@ -797,6 +797,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::DeliverablePinRefs(a) => deliverable::pin(ctx, a),
         C::DeliverableAnswerReview(a) => deliverable::answer_review(ctx, a),
         C::SidebarPageActionApprove(a) => sidebar_page::action_approve(ctx, a),
+        C::SidebarPageAllowPaths(a) => sidebar_page::allow_paths(ctx, a),
         C::SidebarPageAuthDisconnect(a) => sidebar_page::auth_disconnect(ctx, a),
         C::HubSidebarPageRefresh(a) => sidebar_page::refresh(ctx, a),
         C::DecisionRecord(a) => decision::record(ctx, a),

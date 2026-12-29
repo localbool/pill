@@ -8775,7 +8775,8 @@ commands! {
     "sidebar_page.store_set" => SidebarPageStoreSet(crate::sidebar_page::SidebarPageStoreSet), Anyone, None, "Set one key of a View's store (`null` removes it); with `expected_rev`, only if the key is still at that revision.";
     "sidebar_page.dataset_put" => SidebarPageDatasetPut(crate::sidebar_page::SidebarPageDatasetPut), Anyone, None, "Fill a View's named dataset with JSON (`data`, 1 MiB at most), or say an attempt to fill it failed (`error`); the View shows it with its freshness.";
     "sidebar_page.badge_set" => SidebarPageSetBadge(crate::sidebar_page::SidebarPageSetBadge), Anyone, None, "Set a View's status badge on the sidebar: a `count` waiting on the owner (`attention`, or an `icon`), or a quiet `neutral` total. Left out or `count: 0` clears it.";
-    "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action's closure, as it is now, to run on its target node: the node's owner alone. Kept with the View, so bringing an earlier version back never asks again.";
+    "sidebar_page.action_approve" => SidebarPageActionApprove(crate::sidebar_page::SidebarPageActionApprove), Member, None, "Approve a View action, as it was shown (`expected_closure_sha256`, `expected_schedule_ms`), to run on its target node: the node's owner alone. Refused once the live one is another. Kept with the View, so bringing an earlier version back never asks again.";
+    "sidebar_page.allow_paths" => SidebarPageAllowPaths(crate::sidebar_page::SidebarPageAllowPaths), Member, None, "Let a View read more folders on a machine (`node`, `paths`) beside its project's own, or take them back (`remove`). Always asked of that machine's owner. Keys, logins and Pill's own data are never opened by it.";
     "sidebar_page.auth_disconnect" => SidebarPageAuthDisconnect(SidebarPageAuthDisconnect), Member, None, "Let go of one of your own sign-ins for Views: a View's own (`page`), or every View's (`scope: workspace`). A thread sends it through `sidebar_page_auth`, which reads how they stand too.";
     "hub.sidebar_page_refresh" => HubSidebarPageRefresh(crate::sidebar_page::SidebarPageRefreshMark), Hub, None, "The hub marks a View dataset's refresh under way, waiting for its node, or called off.";
     "hub.sidebar_page_called" => HubSidebarPageCalled(crate::sidebar_page::SidebarPageCallNoted), Hub, None, "The hub notes a command a View sent through its bridge, as the member viewing it.";
@@ -10610,7 +10611,7 @@ mod tests {
             ("composer_draft", vec!["put", "clear", "transfer"]),
             (
                 "sidebar_page",
-                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "auth_disconnect"],
+                vec!["upsert", "update_meta", "archive", "unarchive", "delete", "revert", "ready_ack", "report_error", "store_set", "dataset_put", "badge_set", "action_approve", "allow_paths", "auth_disconnect"],
             ),
             ("deliverable", vec!["register", "commit_revision", "resolve_proposal", "note_add", "note_update", "note_send_batch", "note_discard", "archive", "promote", "pin", "answer_review"]),
             (
@@ -10846,7 +10847,8 @@ mod tests {
         // Mac's Spotlight exclusions).
         // `thread.queued_clear` (+1, several queued messages cancelled at once).
         // `device.set_node` (+1, a device linked to the machine it runs on).
-        assert_eq!(wanted.len(), 485);
+        // `sidebar_page.allow_paths` (+1, folders a View may read).
+        assert_eq!(wanted.len(), 486);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))

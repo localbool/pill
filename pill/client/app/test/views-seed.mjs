@@ -44,6 +44,12 @@ function projectOf(hub, name) {
 /** The row of a View on a sidebar, by its slug. */
 const viewRow = (hub, project, slug) => rows(hub, "sidebar_page").find((v) => (v.project ?? null) === (project ?? null) && v.slug === slug) ?? null;
 
+/** What the app sends to approve `name`, an action of a View's `row`: the action as the row shows it. */
+const yesTo = (row, name) => {
+  const shown = row.actions.find((a) => a.name === name);
+  return { page: row.id, action: name, expected_closure_sha256: shown.closure_sha256, expected_schedule_ms: shown.schedule_ms ?? null };
+};
+
 /**
  * Seeds every kind of row the S4 surfaces draw. `project` names the project the project's rows go to (the first when
  * left out); `empty` a project left with none (for All views' empty state). Returns what it made, by slug, and `said`:
@@ -229,7 +235,7 @@ export function seedAboutViews(hub, project, { short = false, data = false } = {
       cmd(hub, "sidebar_page.upsert", { ...(thread ? {} : { project }), slug, title, icon, html: viewHtml(title, [["Signups", "1,284"], ["Activated", "61%"], ["Paid", "312"]]), actions: sent }, thread);
     }
     const row = viewRow(hub, project, slug);
-    for (const a of actions.filter((x) => x.approved)) cmd(hub, "sidebar_page.action_approve", { page: row.id, action: a.name });
+    for (const a of actions.filter((x) => x.approved)) cmd(hub, "sidebar_page.action_approve", yesTo(row, a.name));
     return slug;
   };
   try {
@@ -282,4 +288,75 @@ export async function awaitQuotas(run, hub, project) {
   const page = viewRow(hub, project, "pipeline").id;
   const got = await run(`__pill.the().read("sidebar_page.action_run", ${J({ page, action: "sync-quotas" })}).then((x) => x, (e) => ({ error: String(e?.message ?? e) }))`);
   if (got?.state !== "waiting") throw new Error(`sync-quotas does not wait: ${J(got).slice(0, 400)}`);
+}
+
+/** `seedApprovals`' actions waiting, as the hub keeps them, and as the app says them. */
+export const APPROVAL_VIEWS = {
+  one: { slug: "signups", title: "Signups", icon: "activity" },
+  two: { slug: "growth", title: "Growth", icon: "bar-chart" },
+  theirs: { slug: "field-visits", title: "Field visits", icon: "calendar" },
+};
+
+/**
+ * Three Views whose actions wait for approval (`ApprovalBar`): one with a single action, on the hub's machine every hour
+ * and given a secret; one with two, the first approved and then changed, the second in a cloud sandbox; and one whose
+ * machine is another member's. No demo has a sandbox linked, nor a second person's machine, so those two facts are
+ * written in the record's own file (a node id no machine has; another `paired_by`), and each row then put again by the hub
+ * so every device reads it. Published while the workspace asks before commands, so nothing is approved by its publish.
+ */
+export function seedApprovals(hub, project) {
+  const said = [];
+  const node = (name) => rows(hub, "node").find((n) => n.name === name && !n.revoked)?.id;
+  const publish = (v, actions) => {
+    cmd(hub, "sidebar_page.upsert", { project, slug: v.slug, title: v.title, icon: v.icon, html: viewHtml(v.title, [["Signups", "1,284"], ["Activated", "61%"], ["Paid", "312"]]), actions });
+    return viewRow(hub, project, v.slug).id;
+  };
+  const sh = (words) => `echo '${J({ words })}'\n`;
+  const DAY = 24 * HOUR;
+  try {
+    cmd(hub, "workspace.set_asks_first", { asks_first: "commands" });
+    const studio = node("Studio server") ?? rows(hub, "node").find((n) => !n.revoked).id;
+    // The hub publishes no action given a secret it does not keep. Made up.
+    cmd(hub, "secret.save", { name: "analytics", kind: "api_key", label: "Analytics", value: "made-up-analytics", replace: true });
+    if (!node("Field laptop")) cmd(hub, "node.pair", { name: "Field laptop", public_key: `sha256:${"7a".repeat(32)}` });
+    const sync = (script, schedule_ms = HOUR) => publish(APPROVAL_VIEWS.one, [{ name: "sync-signups", interpreter: "sh", script: sh(script), target_node: studio, dataset: "signups-by-channel", schedule_ms, secret_refs: { ANALYTICS: "analytics" } }]);
+    const one = sync("signups");
+    /** The one published again, its script changed alone unless `schedule_ms` says another, and still not approved. */
+    const again = (script = "signups, again", schedule_ms) => {
+      cmd(hub, "workspace.set_asks_first", { asks_first: "commands" });
+      sync(script, schedule_ms);
+      cmd(hub, "workspace.set_asks_first", { asks_first: "nothing" });
+    };
+    const refresh = { name: "refresh-growth-metrics", interpreter: "sh", target_node: studio, dataset: "growth-metrics", schedule_ms: DAY };
+    const weekly = { name: "publish-weekly-summary", interpreter: "sh", script: sh("weekly"), target_node: studio };
+    const two = publish(APPROVAL_VIEWS.two, [{ ...refresh, script: sh("growth") }, weekly]);
+    cmd(hub, "sidebar_page.action_approve", yesTo(viewRow(hub, project, APPROVAL_VIEWS.two.slug), refresh.name));
+    publish(APPROVAL_VIEWS.two, [{ ...refresh, script: sh("growth, by channel") }, weekly]);
+    const laptop = node("Field laptop");
+    publish(APPROVAL_VIEWS.theirs, [{ name: "sync-visits", interpreter: "sh", script: sh("visits"), target_node: laptop, dataset: "visits" }]);
+    const db = new DatabaseSync(join(hub, "record.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 10000");
+      const set = (table, path, value, id) => {
+        if (Number(db.prepare(`UPDATE ${table} SET body = json_set(body, '${path}', ?) WHERE id = ?`).run(value, id).changes) !== 1) throw new Error(`${table} ${path} was not written`);
+      };
+      set("r_sidebar_page", "$.actions[1].target_node", "nod_01JD0000000000000000000009", two);
+      set("r_node", "$.paired_by", "mem_01JD0000000000000000000009", laptop);
+    } finally {
+      db.close();
+    }
+    // Named again, so both rows move on and reach every device.
+    for (const title of ["Growth board", APPROVAL_VIEWS.two.title]) cmd(hub, "sidebar_page.update_meta", { page: two, title });
+    for (const name of ["Field laptop 2", "Field laptop"]) cmd(hub, "node.rename", { node: laptop, name });
+    return { one: APPROVAL_VIEWS.one.slug, two: APPROVAL_VIEWS.two.slug, theirs: APPROVAL_VIEWS.theirs.slug, page: { one, two }, again, said };
+  } catch (e) {
+    said.push(String(e?.message ?? e).slice(0, 600));
+    return { said };
+  } finally {
+    try {
+      cmd(hub, "workspace.set_asks_first", { asks_first: "nothing" });
+    } catch (e) {
+      said.push(String(e?.message ?? e).slice(0, 300));
+    }
+  }
 }

@@ -719,6 +719,7 @@ export const actions: Translated<typeof en> = {
   "tool.channelPairCancel": "停止配對管道",
   "tool.sandboxWake": "喚醒沙箱",
   "tool.sidebarPageDelete": "刪除檢視",
+  "tool.sidebarPageAllowPaths": "新增檢視可讀取的資料夾",
   "tool.memberSetUiPrefs": "變更成員的介面偏好",
   "tool.memberSetNotificationPrefs": "變更成員的通知",
   "tool.projectSetNotifications": "設定專案是否通知成員",

@@ -8,7 +8,7 @@
 
 use pill_proto::command::{JobStart, NodeSetFolderAccess, ProjectSetFolderAccess, SetFolderAccess};
 use pill_proto::targets::{ExecTarget, TargetKind};
-use pill_proto::{effective_folder_access, path_within, Command, EventKind, FolderAccessMode, Node, NodeId, Output, Project, ProjectId, ProjectMachineFolderAccess, ProjectSettings, Place, Rejected, RowKind, RowRef, Thread, ThreadAllowPaths, ThreadId, ThreadOrigin, Workspace, WORKSPACE_KEY};
+use pill_proto::{effective_folder_access, path_within, Command, EventKind, FolderAccessMode, Node, NodeId, Output, Project, ProjectId, ProjectMachineFolderAccess, ProjectSettings, Place, Rejected, RowKind, RowRef, SidebarPageAllowPaths, Thread, ThreadAllowPaths, ThreadId, ThreadOrigin, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 
 use crate::ctx::{self, invalid, no, not_allowed, Ctx, Stop, R};
@@ -110,7 +110,7 @@ fn machine_ok(ctx: &Ctx, had: &[ProjectMachineFolderAccess], node: &NodeId, aske
 /// reaches (checked before anything is asked, in the words of one not there).
 /// Any other command: nothing to check.
 pub(crate) fn seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
-    let grant = matches!(command, Command::ThreadAllowPaths(_));
+    let grant = matches!(command, Command::ThreadAllowPaths(_) | Command::SidebarPageAllowPaths(_));
     if !grant && !matches!(command, Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_)) {
         return Ok(());
     }
@@ -129,6 +129,9 @@ pub(crate) fn seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
         // Any machine its work reaches, its project's own Agent-Managed
         // server among them.
         Command::ThreadAllowPaths(ThreadAllowPaths { node: Some(node), .. }) => {
+            not_there(node, super::targets::check_for_thread(ctx, &ExecTarget::Node { node: node.clone() }, row))
+        }
+        Command::SidebarPageAllowPaths(SidebarPageAllowPaths { node, .. }) => {
             not_there(node, super::targets::check_for_thread(ctx, &ExecTarget::Node { node: node.clone() }, row))
         }
         Command::ProjectSetFolderAccess(ProjectSetFolderAccess { node: Some(node), .. }) => machine_ok(ctx, &[], node, Some(row)),

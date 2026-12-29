@@ -12,7 +12,7 @@
 import { ULID_BODY } from "../ids";
 import { send } from "../sync";
 import { plainWords } from "../shell/refusals";
-import type { ViewOwnIcon } from "./model";
+import type { ViewAction, ViewOwnIcon } from "./model";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
 
@@ -57,7 +57,13 @@ export const pinView = (page: string) => act("sidebar_page.unarchive", { page })
 export const hideView = (page: string) => act("sidebar_page.archive", { page });
 export const deleteView = (page: string) => act("sidebar_page.delete", { page });
 export const revertView = (page: string, version?: number) => act("sidebar_page.revert", { page, ...(version ? { version } : {}) });
-export const approveAction = (page: string, action: string) => act("sidebar_page.action_approve", { page, action });
+/**
+ * The owner's yes to an action as it was `shown`: its script, machine and secrets (`closure_sha256`) and its schedule,
+ * which the closure leaves out. The record refuses it once the View has another of that name, so a yes that arrives late
+ * approves nothing the owner did not see. Pass the action drawn, never one read anew at the press.
+ */
+export const approveAction = (page: string, shown: Pick<ViewAction, "name" | "closure_sha256" | "schedule_ms">) =>
+  act("sidebar_page.action_approve", { page, action: shown.name, expected_closure_sha256: shown.closure_sha256, expected_schedule_ms: shown.schedule_ms });
 export const renameView = (page: string, patch: { title?: string; icon?: string; custom_icon?: ViewOwnIcon | { kind: "none" } }) => act("sidebar_page.update_meta", { page, ...patch });
 export const moveView = (page: string, project: string | null) => act("sidebar_page.update_meta", { page, ...scopeArgs(project) });
 export const reorderView = (step: { page: string; before?: string; after?: string }) => act("sidebar_page.update_meta", step);

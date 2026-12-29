@@ -17,6 +17,7 @@ import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCo
 import { lowBandwidthMode, status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
 import { kit3OfferedBy } from "./views/kit3Offered";
+import { APPROVAL_POLICY_FEATURE, approvalRulesSaidBy } from "./views/model";
 
 /** What a part is said with in the welcome's `features`, before its id. */
 export const FEATURE_PREFIX = "feat:";
@@ -156,3 +157,6 @@ viewRefOfferedBy(() => status()?.features?.includes(VIEW_REF_FEATURE) === true &
 // the app (`@pill/sync` `DEVICE_NODE_LINK`), on a hub that shows when devices were last active, which is all the link is for.
 export const DEVICE_NODE_LINK_FEATURE = "device_node_link";
 export const deviceNodeOffered = (): boolean => hasFeature("device_last_active") && status()?.features?.includes(DEVICE_NODE_LINK_FEATURE) === true;
+
+// And whether the hub's approvals of Views' scripts say the rules they were given under (`@pill/sync` `PAGE_APPROVAL_POLICY`).
+approvalRulesSaidBy(() => status()?.features?.includes(APPROVAL_POLICY_FEATURE) === true);

@@ -64,7 +64,11 @@ pub enum Scope {
     Page,
     /// Read under the scope's own sight (`record.rows`).
     Seen,
-    /// Files on the member's nodes: no project's, read as the member.
+    /// Files on a machine, or the hub's kept ones: read as the Page itself
+    /// ([`Actor::Page`]), never as the member viewing it, under every wall
+    /// an agent's read is held to, and only in its project's folders and
+    /// those a machine's owner let it read ([`crate::files`],
+    /// `sidebar_page.allow_paths`).
     Nodes,
     /// An ask the Page raises as itself (`ask.raise`): for the member
     /// viewing it alone, naming no thread, about an `item` the scope sees
@@ -97,6 +101,8 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("outcome.resume", Scope::Outcome),
     ("ask.raise", Scope::Ask),
     ("sidebar_page.badge_set", Scope::OwnPage),
+    // More folders for itself: the record asks the machine's owner.
+    ("sidebar_page.allow_paths", Scope::OwnPage),
     // Sent as the member viewing the page.
     ("wiki.write", Scope::Project),
     ("wiki.flag_stale", Scope::Project),
@@ -772,10 +778,12 @@ fn sights() -> &'static Sights {
     SIGHTS.get_or_init(|| Sights { held: std::sync::Mutex::default() })
 }
 
-/// [`page_sight`], worked out now.
-async fn page_sight_now(record: &Record, page: &SidebarPage, member: MemberId) -> Result<Sight, String> {
+/// A thread of work in a Page's scope, as the reach rules read one: in its
+/// project, or outside every project for a Home Page. No row of the
+/// record's: under an id no thread has.
+pub(crate) fn scope_thread(page: &SidebarPage) -> Result<Thread, String> {
     let scope: ThreadId = format!("thr_{}", &page.id.as_str()["spg_".len()..]).parse().map_err(|err| format!("{err:?}"))?;
-    let row: Thread = serde_json::from_value(json!({
+    serde_json::from_value(json!({
         "id": scope,
         "project": page.project,
         "state": "asleep",
@@ -783,7 +791,12 @@ async fn page_sight_now(record: &Record, page: &SidebarPage, member: MemberId) -
         "rev": 0,
         "created_rev": 0,
     }))
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| err.to_string())
+}
+
+/// [`page_sight`], worked out now.
+async fn page_sight_now(record: &Record, page: &SidebarPage, member: MemberId) -> Result<Sight, String> {
+    let row = scope_thread(page)?;
     record
         .read(move |store| {
             let rows = Rows::read(store)?;
@@ -1458,6 +1471,9 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
         let rows_of = if name == "record.rows" { Some(record_rows_held(&inner)?) } else { None };
         let answer = match scope {
             Scope::Seen => crate::reads::read_seen(record, with, sight, actor, name, inner).await?,
+            // Files as the Page itself: what the member may read on his
+            // machines is not what a script an agent wrote may.
+            Scope::Nodes => crate::board::read(record, with, &Actor::Page { page: page.id.clone(), member: member.clone() }, name, inner).await?,
             _ => crate::board::read(record, with, actor, name, inner).await?,
         };
         let answer = match rows_of {
@@ -1467,10 +1483,25 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
         };
         return Ok(json!({ "tool": name, "read": true, "answer": answer }));
     }
-    // The workspace asks the member before commands: a Page sends none.
+    // The workspace asks the member before commands: a Page sends none, an
+    // ask of its own (`ask.raise`, `sidebar_page.allow_paths`) no more than
+    // a write: where every command is asked about first, a script raises
+    // nothing at him by itself. The record holds it so too
+    // (`reduce::sidebar_page::page_may`); a thread may still ask for a
+    // View's folders there.
     let asks = record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| err.to_string())?.map(|w| w.asks_first).unwrap_or_default();
     if matches!(asks, AsksFirst::Commands | AsksFirst::Everything) {
         return Err("this workspace asks the member before commands, and a page cannot ask: its writes are refused".into());
+    }
+    // A View names a machine by its name or its place, never its id, which
+    // it is not told: found among those its work reaches alone.
+    if name == "sidebar_page.allow_paths" {
+        let files = way.files.get().ok_or("this hub reads no files yet")?;
+        let machine = files.view_machine(record, &page.id, member, &with.machines(record, actor).await?, inner.get("node").and_then(Value::as_str), id_of(&inner, "place").as_ref()).await?;
+        inner["node"] = json!(machine);
+        if let Some(sent) = inner.as_object_mut() {
+            sent.remove("place");
+        }
     }
     // Its id names the page and the version: every event the command causes
     // carries it, in the command's own transaction.
@@ -1490,8 +1521,12 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
         eprintln!("pill-hub: a call page {} made through its bridge ({name}) was not noted: {why}", page.id);
     }
-    // Read by the member viewing the page: an ask it raised, whole.
-    let mut answer = crate::tools::whole_command_answer(&applied);
+    let mut answer = match &applied.output {
+        // The View is told which ask to wait on, not the machine it names.
+        pill_proto::Output::Raised { ask } if name == "sidebar_page.allow_paths" => json!({ "ask": ask.id, "state": "asked" }),
+        // Read by the member viewing the page: any other ask it raised, whole.
+        _ => crate::tools::whole_command_answer(&applied),
+    };
     answer["tool"] = json!(name);
     answer["command"] = json!(id);
     answer["via"] = json!(format!("via page \"{}\" v{version}", page.title));
@@ -1619,6 +1654,13 @@ mod tests {
             assert_eq!(command_scope(name), None, "{name}");
         }
         for name in pill_proto::COMMAND_NAMES {
+            // The one setting a View sends, which the record only ever turns
+            // into an ask to the machine's owner, never applies
+            // (`reduce::sidebar_page::allow_paths`): sent as the page.
+            if *name == "sidebar_page.allow_paths" {
+                assert!(command_scope(name) == Some(Scope::OwnPage) && pill_proto::SIDEBAR_PAGE_SENDS.contains(name), "{name}: as the page, for itself");
+                continue;
+            }
             if pill_proto::settings::human_only(name) || pill_proto::settings::is_setting(name) || name.starts_with("assistant.") {
                 assert_eq!(command_scope(name), None, "{name} is the member's own say");
             }

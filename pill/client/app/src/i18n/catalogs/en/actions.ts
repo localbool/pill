@@ -724,6 +724,7 @@ export const actions = english("actions", {
   "tool.channelPairCancel": "Stop pairing a channel",
   "tool.sandboxWake": "Wake a sandbox",
   "tool.sidebarPageDelete": "Delete a View",
+  "tool.sidebarPageAllowPaths": "Add folders a View may read",
   "tool.memberSetUiPrefs": "Change the member's screen preferences",
   "tool.memberSetNotificationPrefs": "Change the member's notifications",
   "tool.projectSetNotifications": "Set whether a project notifies the member",

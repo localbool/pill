@@ -6,15 +6,17 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
 const M = await load("views/model");
+const A = await load("views/approvals");
 
 const row = (id, extra = {}) => ({ id, slug: id.replace(/^spg_/, "").toLowerCase(), title: id, icon: "table", rank: "000010", status: "pinned", version: 1, created_at: 1, updated_at: 1, ...extra });
 const ids = (rows) => rows.map((v) => v.id);
 
 test("a synced row read as a View; anything else dropped", () => {
-  const v = M.viewOf({ id: "spg_a", project: "prj_1", slug: "habits", title: "Habits", icon: "check-square", layout: "reading", rank: "00000A", status: "archived", version: 3, ever_pinned: false, last_good_version: 2, actions: [{ name: "pull", target_node: "nod_1", dataset: "rows", closure_sha256: "sha256:x", schedule_ms: 60000 }], versions: [{ version: 1, at: 5, note: "first" }], approved: [{ closure_sha256: "sha256:x", node: "nod_1" }], rev: 9 });
+  const v = M.viewOf({ id: "spg_a", project: "prj_1", slug: "habits", title: "Habits", icon: "check-square", layout: "reading", rank: "00000A", status: "archived", version: 3, ever_pinned: false, last_good_version: 2, actions: [{ name: "pull", target_node: "nod_1", dataset: "rows", closure_sha256: "sha256:x", schedule_ms: 60000 }], versions: [{ version: 1, at: 5, note: "first" }], approved: [{ closure_sha256: "sha256:x", node: "nod_1", policy_version: 1, approved_schedule_ms: 60000 }], rev: 9 });
   assert.equal(v.id, "spg_a");
   assert.equal(v.project, "prj_1");
   assert.equal(v.deliverable, null);
@@ -172,6 +174,16 @@ test("a reorder is one command: before its new next row, else after its new prev
   assert.equal(M.reorderOf(["a"], "a", 0), null);
 });
 
+/** What is read on a hub whose approvals say their rules (`true`: it said `sidebar_page_approval_policy`), or one from before. */
+const onHub = (rules, read) => {
+  M.approvalRulesSaidBy(() => rules);
+  try {
+    return read();
+  } finally {
+    M.approvalRulesSaidBy(() => false);
+  }
+};
+
 test("actions waiting for their machine's owner, and the ones Refresh runs", () => {
   const v = M.viewOf({
     id: "spg_a",
@@ -181,10 +193,219 @@ test("actions waiting for their machine's owner, and the ones Refresh runs", () 
       { name: "moved", target_node: "nod_2", closure_sha256: "sha256:1" },
       { name: "local", closure_sha256: "sha256:3" },
     ],
-    approved: [{ closure_sha256: "sha256:1", node: "nod_1" }],
+    approved: [{ closure_sha256: "sha256:1", node: "nod_1", policy_version: 1 }],
   });
-  assert.deepEqual(M.pendingActions(v).map((a) => a.name), ["push", "moved"], "approved per closure and per node");
+  for (const rules of [true, false]) assert.deepEqual(onHub(rules, () => M.pendingActions(v)).map((a) => a.name), ["push", "moved"], "approved per closure and per node");
   assert.deepEqual(M.refreshable(v).map((a) => a.name), ["pull"]);
+});
+
+test("a yes to a script run by hand is none to its schedule, and one from before the rules were kept is none at all", () => {
+  const waiting = (schedule_ms, ...approved) =>
+    onHub(true, () => M.pendingActions(M.viewOf({ id: "spg_a", actions: [{ name: "pull", target_node: "nod_1", closure_sha256: "sha256:1", ...(schedule_ms ? { schedule_ms } : {}) }], approved: approved.map((a) => ({ closure_sha256: "sha256:1", node: "nod_1", ...a })) }))).length === 1;
+  const plain = { policy_version: 1 };
+  const hourly = { policy_version: 1, approved_schedule_ms: 3_600_000 };
+  assert.equal(waiting(null, plain), false);
+  assert.equal(waiting(3_600_000, plain), true, "a plain yes covers no schedule");
+  assert.equal(waiting(3_600_000, hourly), false);
+  assert.equal(waiting(7_200_000, hourly), false, "less often than approved");
+  assert.equal(waiting(60_000, hourly), true, "more often than approved is asked again");
+  assert.equal(waiting(null, hourly), false, "a yes to a schedule is one to running it by hand");
+  // As a hub before the rules wrote it (nothing said), and as this one writes it (0).
+  assert.equal(waiting(null, {}), true);
+  assert.equal(waiting(null, { policy_version: 0 }), true);
+  assert.equal(waiting(60_000, { policy_version: 0, approved_schedule_ms: 60_000 }), true);
+  assert.equal(waiting(null, { policy_version: 0 }, plain), false, "approved again");
+  // Published with no closure: approved by nothing.
+  const bare = M.viewOf({ id: "spg_a", actions: [{ name: "pull", target_node: "nod_1" }], approved: [{ node: "nod_1", policy_version: 1 }] });
+  assert.equal(onHub(true, () => M.pendingActions(bare)).length, 1);
+});
+
+test("an app newer than its hub: an approval that says no rules is one there, and none on a hub that says them", () => {
+  const action = (more) => ({ name: "prs", target_node: "nod_1", closure_sha256: "sha256:1", ...more });
+  // As a hub from before the rules sends an approved action, by hand and on a schedule.
+  const older = (more) => M.viewOf({ id: "spg_a", actions: [action(more)], approved: [{ closure_sha256: "sha256:1", node: "nod_1", by: "mem_ana", at: 1 }] });
+  for (const more of [{}, { schedule_ms: 60_000 }]) {
+    assert.equal(M.pendingActions(older(more)).length, 0, "nothing said yet: as an older hub");
+    assert.equal(onHub(false, () => M.pendingActions(older(more))).length, 0, "it runs there: nothing waits");
+    assert.equal(onHub(true, () => M.pendingActions(older(more))).length, 1, "it runs nothing here until approved again");
+  }
+  // Its own rule is kept there: the same script, on the same machine.
+  const moved = M.viewOf({ id: "spg_a", actions: [action({ target_node: "nod_2" }), action({ closure_sha256: "sha256:2" })], approved: [{ closure_sha256: "sha256:1", node: "nod_1" }] });
+  assert.equal(onHub(false, () => M.pendingActions(moved)).length, 2);
+  // One word on both sides, said in the hello and the welcome, and asked of the hub this screen is on.
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  assert.ok(read("../../sync/src/frames.ts").includes(`PAGE_APPROVAL_POLICY = "${M.APPROVAL_POLICY_FEATURE}"`));
+  assert.match(read("../../sync/src/frames.ts"), /export const FEATURES[^\n]*\bPAGE_APPROVAL_POLICY\b/, "said in the hello: a hub welcomes with what both sides say");
+  assert.ok(read("../../../crates/proto/src/client.rs").includes(`PAGE_APPROVAL_POLICY_FEATURE: &str = "${M.APPROVAL_POLICY_FEATURE}"`));
+  assert.match(read("../src/features.ts"), /approvalRulesSaidBy\(\(\) => status\(\)\?\.features\?\.includes\(APPROVAL_POLICY_FEATURE\) === true\);/);
+});
+
+test("who may approve: a machine's owner on it, a workspace owner in a cloud sandbox, nobody on one revoked", () => {
+  const nodes = [{ id: "nod_ana", paired_by: "mem_ana" }, { id: "nod_bea", paired_by: "mem_bea" }, { id: "nod_old" }, { id: "nod_gone", paired_by: "mem_ana", revoked: true }];
+  const members = [{ id: "mem_ana", role: "owner" }, { id: "mem_bea", role: "member" }];
+  const may = (node, me) => onHub(true, () => M.approvesOn(node, me, nodes, members));
+  assert.deepEqual(["nod_ana", "nod_bea", "nod_old", "nod_gone", "nod_sandbox"].map((node) => may(node, "mem_ana")), [true, false, true, false, true]);
+  assert.deepEqual(["nod_ana", "nod_bea", "nod_old", "nod_gone", "nod_sandbox"].map((node) => may(node, "mem_bea")), [false, true, false, false, false]);
+  assert.equal(may(null, "mem_ana"), false, "an action that names no machine");
+  assert.equal(may("nod_sandbox", undefined), false, "nobody signed in");
+  assert.deepEqual(["nod_ana", "nod_sandbox"].map((node) => onHub(false, () => M.approvesOn(node, "mem_ana", nodes, members))), [true, false], "an older hub takes nobody's yes for a sandbox");
+  // The machines not all in yet: an id with none may still be another member's, so nobody is offered it.
+  assert.deepEqual([true, false].map((loaded) => onHub(true, () => M.approverOf("nod_ben", "mem_ana", [], members, loaded))), ["you", "unread"]);
+  assert.equal(onHub(true, () => M.approvesOn("nod_ben", "mem_ana", [], members, false)), false);
+});
+
+test("who an approval waits for, and where nobody can give it, that nobody is named", () => {
+  const people = [{ id: "mem_ana", role: "owner" }, { id: "mem_ben", role: "member" }, { id: "mem_cat", role: "member", revoked: true }];
+  const machines = [{ id: "nod_ben", paired_by: "mem_ben" }, { id: "nod_old" }, { id: "nod_gone", paired_by: "mem_ana", revoked: true }, { id: "nod_cat", paired_by: "mem_cat" }, { id: "nod_linked", sandbox: "sbx_1" }];
+  const who = (node, me = "mem_ben") => onHub(true, () => M.approverOf(node, me, machines, people));
+  assert.deepEqual(["nod_ben", "nod_old", "nod_none", "nod_linked", "nod_gone", "nod_cat", null].map((n) => who(n)), ["you", "owners", "owners", "owners", "removed", "left", "unread"]);
+  assert.deepEqual(["nod_ben", "nod_old", "nod_none", "nod_linked", "nod_gone", "nod_cat"].map((n) => who(n, "mem_ana")), ["member", "you", "you", "you", "removed", "left"]);
+  assert.equal(onHub(false, () => M.approverOf("nod_none", "mem_ana", machines, people)), "old", "an owner cannot approve a sandbox's there either");
+  assert.deepEqual(["you", "member", "owners", "unread", "removed", "left", "old"].map(A.blockedBy), [null, null, null, null, "Machine removed", "Machine's owner left", "Hub needs an update"]);
+});
+
+/** A View as the hub syncs it: its live actions, each version's, and what was approved. */
+const asking = (actions, { versions = [], approved = [] } = {}) =>
+  M.viewOf({ id: "spg_a", title: "Growth", actions, versions: [...versions, actions].map((a, i) => ({ version: i + 1, at: i, actions: a })), approved: approved.map((x) => ({ node: "nod_1", policy_version: 1, ...x })) });
+const act = (name, more) => ({ name, interpreter: "sh", target_node: "nod_1", closure_sha256: `sha256:${name}`, ...more });
+const [H, D] = [3_600_000, 86_400_000];
+const MACHINES = [{ id: "nod_1", name: "Studio server" }, { id: "nod_2" }, { id: "nod_box", name: "sbx-7f3a", sandbox: "sbx_1" }, { id: "nod_rtl", name: "Studio\u202e server" }];
+
+test("an approval names its action as a person reads it, never by its address", () => {
+  assert.deepEqual(["refresh-growth-metrics", "publish_weekly-summary", "sync-prs", "github-api", "pull", ""].map(A.plainName), ["Refresh growth metrics", "Publish weekly summary", "Sync PRs", "GitHub API", "Pull", ""]);
+  assert.deepEqual(["constructor", "to-string", "__proto__"].map(A.plainName), ["Constructor", "To string", "Proto"], "a word every object has is a word");
+});
+
+test("two actions that read alike are told apart by their own names", () => {
+  const say = A.namesOf(["sync-prs", "sync_prs", "pull", "pull", "__"]);
+  assert.deepEqual(["sync-prs", "sync_prs", "pull", "__"].map(say), ["Sync PRs (sync-prs)", "Sync PRs (sync_prs)", "Pull", "__"]);
+  const v = asking([act("sync-prs"), act("sync_prs", { target_node: "nod_gone" })]);
+  assert.deepEqual(A.approvalLine(v, [v.actions[1]], () => "Cloud sandbox", () => "you").title, "Sync PRs (sync_prs)", "though the other one is approved, and not in the bar");
+});
+
+test("where an action runs: its machine by name, a cloud sandbox for an id no machine has, and nothing it cannot know yet", () => {
+  assert.equal(A.whereRuns("nod_1", MACHINES, true), "Studio server");
+  assert.equal(A.whereRuns("nod_2", MACHINES, true), "A machine", "one with no name");
+  assert.equal(A.whereRuns("nod_gone", MACHINES, true), "Cloud sandbox");
+  assert.equal(A.whereRuns("nod_box", MACHINES, true), "Cloud sandbox", "a provider's sandbox linked as a machine is: never its own name");
+  assert.equal(A.whereRuns("nod_rtl", MACHINES, true), "Studio server", "nothing hidden in a machine's name");
+  assert.equal(A.whereRuns("nod_gone", [], false), "", "the machines are still being read: none is called a sandbox");
+  assert.equal(A.whereRuns(null, MACHINES, true), "", "it names no machine, so it runs nowhere: no sandbox either");
+});
+
+test("how often an action runs", () => {
+  assert.deepEqual([null, 60_000, 15 * 60_000, H, 6 * H, D, 7 * D, H + 30 * 60_000].map(A.whenRuns), ["Only when asked", "Every minute", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day", "Every 7 days", "Every 1 hour and 30 minutes"]);
+});
+
+test("why one approved before waits again: it changed, it runs more often, or the approval is from older rules", () => {
+  const why = (action, over) => A.lapsedOf(asking([action], over), M.viewOf({ id: "spg_b", actions: [action] }).actions[0]);
+  assert.equal(why(act("pull")), null, "never approved");
+  const changed = why(act("pull", { closure_sha256: "sha256:2" }), { versions: [[act("pull")]], approved: [{ closure_sha256: "sha256:pull" }] });
+  assert.deepEqual(changed, { kind: "changed", words: "Changed since approved" });
+  assert.equal(why(act("push"), { versions: [[act("pull")]], approved: [{ closure_sha256: "sha256:pull" }] }), null, "another action's approval is none of its own");
+  assert.equal(why(act("pull", { closure_sha256: "sha256:2" }), { approved: [{ closure_sha256: "sha256:pull" }] }), null, "of a version no longer kept: nothing is made up");
+  assert.equal(why(act("pull", { schedule_ms: H }), { approved: [{ closure_sha256: "sha256:pull" }] }).words, "Now on a schedule");
+  assert.equal(why(act("pull", { schedule_ms: H }), { approved: [{ closure_sha256: "sha256:pull", approved_schedule_ms: D }] }).words, "More often than approved");
+  assert.equal(why(act("pull"), { approved: [{ closure_sha256: "sha256:pull", policy_version: 0 }] }).kind, "rules");
+});
+
+test("the approval bar: one action by its name, more by their number, what was just tried first", () => {
+  const where = (a) => A.whereRuns(a.target_node, MACHINES, true);
+  const line = (v, who = "you", asked = null) => A.approvalLine(v, A.askedFirst(v.actions, asked), where, () => who);
+  assert.deepEqual(line(asking([act("sync-signups", { schedule_ms: H })])), { title: "Sync signups", detail: ["Needs approval", "Studio server", "Every hour"], short: ["Needs approval", "Studio server"] });
+  const first = (who) => line(asking([act("sync-signups")]), who).short[0];
+  assert.deepEqual(["you", "unread", "member", "owners"].map(first), ["Needs approval", "Needs approval", "Owner approves", "Owner approves"]);
+  assert.deepEqual(["removed", "left", "old"].map(first), ["Machine removed", "Machine's owner left", "Hub needs an update"], "where nobody can, no owner is said to");
+  assert.equal(line(asking([act("pull", { closure_sha256: "sha256:2" })], { versions: [[act("pull")]], approved: [{ closure_sha256: "sha256:pull" }] })).detail[0], "Needs approval again");
+  const two = asking([act("refresh-metrics"), act("publish-summary", { target_node: "nod_gone" })]);
+  assert.deepEqual(line(two), { title: "2 actions need approval", detail: ["Refresh metrics, Publish summary"], short: ["Refresh metrics +1 more"] });
+  assert.deepEqual(line(two, "you", "publish-summary").short, ["Publish summary +1 more"]);
+  assert.deepEqual(line(asking(["a", "b", "c", "d"].map((n) => act(n)))).detail, ["A, B +2 more"]);
+  assert.equal(line(asking([])).title, "", "nothing waits");
+});
+
+/** A View's facts as they are read, a secret or a sign-in a line. */
+const factsOf = (v, a, ...rest) => A.approvalFacts(v, a, ...rest).map((f) => [f.k, typeof f.v === "string" ? f.v : f.v.map((g) => `${g.name} · ${g.from}`)]);
+
+test("an action's facts: what it changes, where and when it runs, and a fact it does not have is left out", () => {
+  const v = asking([act("sync-signups", { interpreter: "py", schedule_ms: H, dataset: "signups-by-channel" }), act("pull")]);
+  assert.deepEqual(factsOf(v, v.actions[0], "Studio server"), [["Updates", "Signups by channel"], ["Runs on", "Studio server · Python script"], ["Schedule", "Every hour"]]);
+  assert.deepEqual(factsOf(v, v.actions[1], ""), [["Schedule", "Only when asked"]], "nowhere it cannot know yet");
+  const again = asking([act("pull", { closure_sha256: "sha256:2" })], { versions: [[act("pull")]], approved: [{ closure_sha256: "sha256:pull" }] });
+  assert.deepEqual(A.approvalFacts(again, again.actions[0], "")[0], { k: "Reason", v: "Changed since approved" }, "why it waits again is read first");
+});
+
+test("an action's secrets and sign-ins: each by its name and who keeps it, two of one name in two places both said", () => {
+  const given = (secret_refs, auth_refs) => Object.fromEntries(factsOf(...((v) => [v, v.actions[0]])(asking([act("pull", { secret_refs, auth_refs })])), "Studio server"));
+  const both = given({ A: "github", B: "hub:github", C: "node:github", D: "hub:node:x", E: "aws:prod" }, { A: "google", B: "page:google", C: "workspace:google", D: "workspace:github" });
+  assert.deepEqual(both.Secrets, ["github · Hub", "github · Machine keychain", "node:x · Hub", "aws:prod · Hub"], "a bare name is the hub's, and a colon of no keeper's is the name's own");
+  assert.deepEqual(both["Sign-ins"], ["Google · This view", "Google · All your views", "GitHub · All your views"]);
+  assert.deepEqual(given({ A: "node:git\u202ehub", B: "\u200b" }).Secrets, ["github · Machine keychain", "Unnamed · Hub"], "nothing hidden in a name");
+  assert.equal("Secrets" in given({}, {}), false);
+  assert.equal(JSON.stringify(given({ A: "hub:github" })) === JSON.stringify(given({ A: "node:github" })), false, "one moved from the hub to a keychain never reads the same");
+});
+
+test("an open sheet holds still: what is tried, published or approved meanwhile moves nothing in it", () => {
+  const names = (sheet) => sheet.all.map((x) => x.a.name);
+  const was = asking([act("pull"), act("push"), act("sync-prs")]);
+  const opened = A.sheetOf(null, was, A.askedFirst(was.actions, "push"), []);
+  assert.deepEqual(names(opened), ["push", "pull", "sync-prs"], "what was tried is first as it opens");
+  // The View tries another, an agent publishes a fourth over a changed one, and one is approved.
+  const now = asking([act("pull"), act("sync_prs"), act("push", { closure_sha256: "sha256:2", dataset: "pushes" }), act("sync-prs")]);
+  const waiting = A.askedFirst(now.actions.filter((a) => a.name !== "pull"), "sync_prs");
+  const later = A.sheetOf(opened, now, waiting, []);
+  assert.deepEqual(names(later), names(opened));
+  assert.equal(later.all[0].a.closure_sha256, "sha256:push", "the facts are those a yes would be to");
+  assert.equal(later.say("sync-prs"), "Sync PRs", "nor does a name change under the reader");
+  assert.deepEqual(later.all.map((x) => A.standsOf(now, waiting, x.a)), ["changed", "approved", "waits"]);
+  assert.equal(A.standsOf(asking([]), [], opened.all[0].a), "gone");
+  const again = A.sheetOf(later, now, waiting, ["push"]);
+  assert.deepEqual([names(again), again.all[0].a.dataset, A.standsOf(now, waiting, again.all[0].a)], [names(opened), "pushes", "waits"], "a press on the changed one shows it as it is, in its place");
+  assert.equal(again.all[1], opened.all[1], "and leaves the rest as they were");
+});
+
+test("an action published anew is not the one shown, whatever of it changed", () => {
+  const shown = asking([act("pull", { secret_refs: { A: "github" } })]).actions[0];
+  for (const more of [{ closure_sha256: "sha256:2" }, { schedule_ms: H }, { dataset: "x" }, { target_node: "nod_2" }, { secret_refs: { A: "node:github" } }]) {
+    const now = asking([act("pull", { secret_refs: { A: "github" }, ...more })]);
+    assert.equal(A.standsOf(now, now.actions, shown), "changed", JSON.stringify(more));
+  }
+});
+
+test("a press approves what is shown as it is shown, and says Approved of nothing else", async () => {
+  const shown = (...names) => names.map((name) => ({ a: act(name), of: null }));
+  const press = async (these, stands, refused = {}) => {
+    const sent = [];
+    const got = await A.approveShown(these, { stands: (x) => stands[x.a.name] ?? "waits", say: A.plainName, approve: async (a) => (sent.push(a.closure_sha256), refused[a.name] ? { ok: false, why: refused[a.name] } : { ok: true }) });
+    return { ...got, sent };
+  };
+  assert.deepEqual(await press(shown("pull", "push"), {}), { yes: ["pull", "push"], anew: [], why: "", sent: ["sha256:pull", "sha256:push"] });
+  assert.deepEqual(await press(shown("pull"), { pull: "gone" }), { yes: [], anew: [], why: "Pull is no longer in this view.", sent: [] }, "one gone from the View was not approved");
+  assert.deepEqual(await press(shown("pull"), { pull: "changed" }), { yes: [], anew: ["pull"], why: "Pull was just published. Review it again.", sent: [] });
+  assert.deepEqual(await press(shown("pull"), { pull: "approved" }), { yes: ["pull"], anew: [], why: "", sent: [] }, "approved on another device meanwhile: once is enough");
+  assert.deepEqual(await press(shown("pull", "push", "sync"), { push: "gone" }, { pull: "Not yours" }), { yes: ["sync"], anew: [], why: "Not yours", sent: ["sha256:pull", "sha256:sync"] }, "the first that was not is what is said, and the rest go on");
+});
+
+test("what the View's screen does with a press: Refresh opens the sheet before it runs anything, and an approval lets go of its own name alone", () => {
+  const src = readFileSync(new URL("../src/views/ViewScreen.tsx", import.meta.url), "utf8");
+  const refresh = src.slice(src.indexOf("const refresh = async"), src.indexOf("const copyLink"));
+  const [opens, runs] = ['setSheet("approve")', "await runRefresh("].map((s) => refresh.indexOf(s));
+  assert.ok(opens > 0 && opens < runs, "never in the middle of another press, minutes later");
+  assert.equal(refresh.indexOf("setSheet(", runs), -1);
+  assert.match(src, /onApproved=\{\(names\) => setAsked\(\(was\) => \(was !== null && names\.includes\(was\) \? null : was\)\)\}/);
+});
+
+test("an action's facts for whoever may not approve it: who does, first, or what is in the way", () => {
+  const v = asking([act("pull")]);
+  const first = (who, name) => factsOf(v, v.actions[0], "Field laptop", who, name)[0];
+  assert.deepEqual(first("member"), ["Approver", "Field laptop's owner"]);
+  assert.deepEqual(first("member", "Dana\u202e"), ["Approver", "Dana"]);
+  assert.deepEqual(first("owners"), ["Approver", "A workspace owner"]);
+  for (const [who, why] of [["removed", "Machine removed"], ["left", "Machine's owner left"], ["old", "Hub needs an update"]]) {
+    const facts = factsOf(v, v.actions[0], "Field laptop", who, "Dana");
+    assert.deepEqual([facts[0], facts.some(([k]) => k === "Approver")], [["Blocked", why], false], "and nobody is named");
+  }
+  for (const who of ["you", "unread"]) assert.equal(first(who)[0], "Runs on");
 });
 
 test("the words: freshness, a row's state and kind, a rename, a View's route, an ask a View raised", () => {

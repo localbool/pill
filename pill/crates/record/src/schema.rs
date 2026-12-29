@@ -836,6 +836,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     create_composer(conn)?;
     create_job_columns(conn)?;
     ensure_rollback_tables(conn)?;
+    mark_view_consent(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -890,7 +891,23 @@ pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> 
     )
 }
 
-/// The upgrade tests' step (schema version 21, the `next-schema` feature):
+/// The twenty-first step (schema version 21): no table changes. From it an
+/// open ask may keep a View's request for more folders
+/// (`sidebar_page.allow_paths`), a command a build before does not know, so
+/// it would fail on every read of the open asks; and a View's approvals
+/// keep the rules and the schedule they were given for
+/// (`SidebarPageApproval::policy_version`, `approved_schedule_ms`), which
+/// such a build would drop unread and run a schedule nobody approved. The
+/// version is what makes it refuse the record, untouched.
+///
+/// Approvals kept before it are left as they are: they read as given under
+/// no rules (`policy_version` 0) and let nothing run until their machine's
+/// owner approves again, in the live version and any brought back.
+pub(crate) fn mark_view_consent(_conn: &Connection) -> rusqlite::Result<()> {
+    Ok(())
+}
+
+/// The upgrade tests' step (schema version 22, the `next-schema` feature):
 /// a table backfilled from every event there is, and indexed. Real work
 /// over the rows a record holds, so a migration that takes a while is what
 /// the swap is shown with.

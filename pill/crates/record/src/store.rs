@@ -4409,6 +4409,11 @@ impl SqliteStore {
     /// [`SqliteStore::reading`], as `actor` reads it: what the record's
     /// guard lets it name is what it reads (`deliverables.*`).
     fn reading_as<T>(&self, actor: &Actor, read: impl FnOnce(&Ctx) -> R<T>) -> Result<T, StoreError> {
+        self.reading_shown(actor, &Shown::Unsaid, read)
+    }
+
+    /// [`SqliteStore::reading_as`], for one whose envelope showed `shown`.
+    fn reading_shown<T>(&self, actor: &Actor, shown: &Shown, read: impl FnOnce(&Ctx) -> R<T>) -> Result<T, StoreError> {
         let mut ids = IdGen::new();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as Millis).unwrap_or(0);
         let ctx = Ctx {
@@ -4431,7 +4436,7 @@ impl SqliteStore {
             removed_ask_sight: Vec::new(),
             acting_for: None,
             directed: None,
-            shown: Shown::Unsaid,
+            shown: shown.clone(),
             local_key: false,
             in_turn: None,
         };
@@ -4961,10 +4966,13 @@ impl SqliteStore {
         refusable(crate::sidebar_page::node_owners(&self.conn, node))
     }
 
-    /// Whether a publish by `actor` approves its own action on `node` as it
-    /// is published: what a preflight at publish may reach.
-    pub fn sidebar_page_publisher_owns(&self, actor: &Actor, node: &NodeId) -> Result<bool, StoreError> {
-        self.reading(wall_clock(), |ctx| crate::sidebar_page::publisher_owns(ctx, actor, node))
+    /// Whether a publish by `actor` approves `action` as it is published,
+    /// by the record's own rule (`reduce::sidebar_page::publish_approver`):
+    /// what a preflight at publish may reach. `from_sandbox`: as the publish
+    /// says it ([`pill_proto::SidebarPageUpsert::from_sandbox`]). `shown`: as
+    /// its envelope does ([`Shown::KeptOff`]).
+    pub fn sidebar_page_publish_approves(&self, actor: &Actor, action: &pill_proto::SidebarPageAction, from_sandbox: bool, shown: &Shown) -> Result<bool, StoreError> {
+        self.reading_shown(actor, shown, |ctx| reduce::sidebar_page::publish_approves(ctx, action, from_sandbox))
     }
 
     /// How a View `thread` publishes now is held whatever becomes of the
@@ -5321,8 +5329,11 @@ impl SqliteStore {
             (Actor::Hub, Command::JobStart(job)) => Some(job.clone()),
             _ => None,
         };
+        // A View asks for more folders to read: let through to its reducer,
+        // which raises the ask and does nothing else for it.
+        let view_asks = matches!((&env.actor, &env.command), (Actor::Page { .. }, Command::SidebarPageAllowPaths(_)));
         match env.command.caller() {
-            Caller::Member if env.actor.member().is_none() && !setting_by_thread && hive_job.is_none() && owner_admin.is_none() => {
+            Caller::Member if env.actor.member().is_none() && !setting_by_thread && hive_job.is_none() && owner_admin.is_none() && !view_asks => {
                 return ctx::no(Rejected::MembersOnly {
                     command: name.to_owned(),
                 })

@@ -74,10 +74,13 @@ pub(crate) fn allowed_on(store: &SqliteStore, thread: &ThreadId, node: &NodeId, 
     Ok(Some(roots))
 }
 
-/// A thread's call on a machine where it is held to folders.
+/// A thread's call on a machine where it is held to folders, or a View's,
+/// which always is.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
-    pub(crate) thread: ThreadId,
+    /// The thread; none for a View, which has no folder of its own in
+    /// Pill's state.
+    pub(crate) thread: Option<ThreadId>,
     /// The folders it may use there, as the record names them.
     pub(crate) roots: Vec<String>,
     /// The machine's home folder, where a folder or a path needs it told.
@@ -103,7 +106,8 @@ impl Held {
         if !rooted && path.trim().starts_with("file://") {
             return false;
         }
-        if !rooted || crate::files::thread_dir_ids(&bare).iter().any(|id| id == self.thread.as_str()) {
+        let Some(thread) = &self.thread else { return rooted && self.in_folders(&bare) };
+        if !rooted || crate::files::thread_dir_ids(&bare).iter().any(|id| id == thread.as_str()) {
             return !bare.split('/').any(|part| part == "..");
         }
         self.in_folders(&bare)
@@ -113,12 +117,15 @@ impl Held {
     /// folders, or in the thread's own there, which is the one the machine
     /// says it lies in (`thread`), never one that only looks it.
     pub(crate) fn found(&self, path: &str, thread: Option<&str>) -> bool {
-        thread == Some(self.thread.as_str()) || self.in_folders(path)
+        (thread.is_some() && thread == self.thread.as_ref().map(ThreadId::as_str)) || self.in_folders(path)
     }
 
     /// Why nothing outside the folders is asked of a machine from before it
     /// could hold a call to them.
     pub(crate) fn needs_update(&self) -> String {
+        if self.thread.is_none() {
+            return VIEW_NEEDS_UPDATE.into();
+        }
         crate::files::needs_update(&self.machine, "fine-grained folder access")
     }
 
@@ -140,6 +147,9 @@ impl Held {
 
     /// Why a call names `path` in vain, and what to do about it.
     pub(crate) fn refusal(&self, path: &str) -> String {
+        if self.thread.is_none() {
+            return view_refusal(path);
+        }
         let allowed = match self.roots.as_slice() {
             [] => "none yet".to_owned(),
             some => {
@@ -156,6 +166,15 @@ impl Held {
         if is_outside(&why) { self.refusal(path) } else { why }
     }
 }
+
+/// Why a View's read outside its folders is refused, and how it asks for
+/// more: naming no machine, and none of the folders it may read.
+fn view_refusal(path: &str) -> String {
+    format!("{path} is not in this View's project folders, nor one it was let read there. Ask for it with `sidebar_page.allow_paths` (`node`, `paths`, `why`): that machine's owner answers")
+}
+
+/// Why a machine from before folder access is asked nothing for a View.
+const VIEW_NEEDS_UPDATE: &str = "that machine's Pill is too old to hold a View's reads to its folders: update it";
 
 /// Whether a machine's words say a path is outside the folders a call is
 /// held to: a write's ([`OUTSIDE_ALLOWED`]), a read's or a search's
@@ -187,8 +206,36 @@ impl Files {
     /// only a thread's, on one of the owner's machines, under
     /// [`FolderAccessMode::FineGrained`] ([`allowed_on`]).
     pub(crate) async fn held_on(&self, record: &Record, actor: &Actor, node: &NodeId) -> Result<Option<Held>, String> {
+        if let Actor::Page { page, .. } = actor {
+            return self.view_held(record, page, node).await.map(Some);
+        }
         let Actor::Thread { thread } = actor else { return Ok(None) };
         self.held_as(record, thread, node, false).await
+    }
+
+    /// What holds a View's reads on `node`, whatever folder access is set to
+    /// there: the folders its project sends with its work on that machine,
+    /// and those the machine's owner let it read there. None at all for a
+    /// Home View let read nothing, and for a View that is gone. Read from
+    /// the record on each call, so one taken back holds the next read.
+    async fn view_held(&self, record: &Record, page: &pill_proto::SidebarPageId, node: &NodeId) -> Result<Held, String> {
+        let (id, on) = (page.clone(), node.clone());
+        let roots = record
+            .read(move |store| {
+                let Some(page) = store.find::<pill_proto::SidebarPage>(id.as_str())?.filter(|page| !page.is_pin()) else { return Ok(Vec::new()) };
+                let mut roots = match &page.project {
+                    Some(project) => store.find::<Project>(project.as_str())?.map(|project| pill_proto::sent_folder_paths_on_node(&project.settings.sent.folders, Some(&on))).unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                // Put right again here, so one an older record kept that
+                // may not be named now is never read.
+                roots.extend(pill_proto::task_paths_kept(&page.granted_on(&on)));
+                Ok(roots)
+            })
+            .await
+            .map_err(|err| err.to_string())?;
+        let home = self.home_of(node).await;
+        Ok(Held { thread: None, roots, home, machine: String::new(), for_project: false })
     }
 
     /// [`Files::held_on`], for `thread`: with `given`, by the folders it was
@@ -210,7 +257,7 @@ impl Files {
             .map_err(|err| err.to_string())?;
         let Some(roots) = roots else { return Ok(None) };
         let home = self.home_of(node).await;
-        Ok(Some(Held { thread: thread.clone(), roots, home, machine: self.name_of(node), for_project }))
+        Ok(Some(Held { thread: Some(thread.clone()), roots, home, machine: self.name_of(node), for_project }))
     }
 
     /// [`Files::held_on`], for a read or a change of `paths` there: refused
@@ -233,6 +280,15 @@ impl Files {
     /// page goes on from, so it is asked for nothing outside them.
     pub(crate) async fn held_to_list(&self, record: &Record, actor: &Actor, node: &NodeId, path: &str) -> Result<Option<Held>, String> {
         let held = self.held_on(record, actor, node).await?;
+        // A View lists nothing outside its folders, not even folders' names.
+        if let Some(held) = held.as_ref().filter(|held| held.thread.is_none()) {
+            if !held.holds(path) {
+                return Err(held.refusal(path));
+            }
+            if !self.takes_folder_policy(node) {
+                return Err(held.needs_update());
+            }
+        }
         match &held {
             Some(held) if !self.takes_folder_policy(node) && !held.in_folders(crate::files::bare_path(path)) => Err(held.needs_update()),
             _ => Ok(held),
@@ -274,7 +330,7 @@ impl Files {
         let mut named = Vec::new();
         for thread in &whose {
             if let Some(held) = self.held_as(record, thread, node, true).await? {
-                if held.in_folders(&folder) || pill_proto::own_thread_workspace_path(&folder, held.thread.as_str()) {
+                if held.in_folders(&folder) || held.thread.as_ref().is_some_and(|thread| pill_proto::own_thread_workspace_path(&folder, thread.as_str())) {
                     named.push(held);
                 }
             }
@@ -292,7 +348,7 @@ impl Files {
         }
         for held in &named {
             let id = self.order_id("files");
-            let order = ListFolder { id: id.clone(), path: folder.clone(), within: held.roots.clone(), limit: Some(1), unrestricted: true, folders_only: true, thread: Some(held.thread.clone()), ..ListFolder::default() };
+            let order = ListFolder { id: id.clone(), path: folder.clone(), within: held.roots.clone(), limit: Some(1), unrestricted: true, folders_only: true, thread: held.thread.clone(), ..ListFolder::default() };
             let NodeFrame::FolderPage(page) = self.ask(node, id, HubFrame::ListFolder(order)).await? else { return Err("the machine answered something else".into()) };
             match (page.error, page.folders_only) {
                 (Some(why), _) => return Err(why),

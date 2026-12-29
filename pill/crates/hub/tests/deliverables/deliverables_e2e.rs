@@ -289,6 +289,19 @@ async fn world(name: &str) -> World {
     World { _scratch: scratch, hub, member, node, machine, docs, agent: ThreadId::parse(&agent).unwrap(), elsewhere: ThreadId::parse(&elsewhere).unwrap(), calls: 0 }
 }
 
+const VIEW: &str = "<!doctype html><html><body><main class=\"u-page\"><h2>Board</h2></main><script>pill.ready();</script></body></html>";
+
+/// Publishes a View of one action as `thread`: where the action runs, and
+/// whether the publish approved it.
+async fn published(w: &mut World, thread: &ThreadId, args: Value) -> (NodeId, bool) {
+    let made = w.call(thread, "sidebar_page_upsert", args).await.unwrap_or_else(|why| panic!("not published: {why}"));
+    let text = made.to_string();
+    let id = text.split("spg_").nth(1).map(|rest| format!("spg_{}", &rest[..26])).unwrap_or_else(|| panic!("{text}"));
+    let page = w.hub.record.read(move |store| store.find::<pill_proto::SidebarPage>(&id)).await.unwrap().expect("the View");
+    let action = page.action("prs").expect("its action");
+    (action.target_node.clone().expect("its machine"), page.approves(action))
+}
+
 impl World {
     /// A tool called as `thread`: its answer, or its refusal, as JSON.
     async fn call(&mut self, thread: &ThreadId, tool: &str, args: Value) -> Result<Value, Value> {
@@ -1927,6 +1940,15 @@ async fn a_helper_reads_in_the_sandbox_it_helps_in_and_an_isolated_vm_reads_nowh
     w.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Link(Some(link.clone())));
     w.member.done("thread.set_target", json!({ "thread": helper, "target": format!("node:{}", w.node) }));
     assert!(w.hub.sandbox_links.helps_in_sandbox(&helper), "run over the link, whatever its row's target");
+    // SEC-1: nor has it a machine of its own to a View's action: one that
+    // names none is the sandbox's, and one on the owner's machine waits for
+    // his yes. (This stand-in sandbox is a machine paired with the hub, with
+    // a row a real one's link never has, so what runs unasked in a sandbox
+    // is told in the record's own tests, `walls::view_walls`.)
+    let helper_view = |slug: &str, target: Option<&NodeId>| json!({ "slug": slug, "title": "Board", "html": VIEW, "actions": [{ "name": "prs", "script": "#!/bin/sh\ncat\n", "dataset": "prs", "target_node": target }] });
+    assert_eq!(published(&mut w, &helper, helper_view("board", None)).await.0, link, "in the sandbox it helps in");
+    let suite = w.node.clone();
+    assert_eq!(published(&mut w, &helper, helper_view("board", Some(&suite))).await, (suite.clone(), false), "approved on the owner's machine from a sandbox");
     let in_box = b"# The box's own notes\n".to_vec();
     sandbox.lock().unwrap().file = in_box.clone();
     let made = w.call(&helper, "deliverable_commit", json!({ "name": "box.md", "media_type": "text/markdown", "file_path": format!("{WORKSPACE}/notes.md"), "summary": "From the box" })).await.unwrap();
@@ -1944,6 +1966,12 @@ async fn a_helper_reads_in_the_sandbox_it_helps_in_and_an_isolated_vm_reads_nowh
     // sandbox's.
     w.hub.transcripts.set(&helper, pill_hub::transcripts::Meta::Node(w.node.clone()));
     assert!(!w.hub.sandbox_links.helps_in_sandbox(&helper) && w.hub.sandbox_links.helper_link(&helper) == Some(link.clone()), "the link's helper row left, the machine's now");
+    // And a View it publishes never falls back to the sandbox it left: with
+    // no turn of its row's on a machine yet, it names one itself. (Once one
+    // runs there, that machine:
+    // `sidebar_page_actions::tests::a_thread_moved_onto_a_machine_publishes_there`.)
+    let why = w.call(&helper, "sidebar_page_upsert", helper_view("suite", None)).await.unwrap_err().to_string();
+    assert!(why.contains("name its `target_node`"), "published to the sandbox it left: {why}");
     let on_machine = b"# The suite's own notes\n".to_vec();
     w.machine.lock().unwrap().file = on_machine.clone();
     let made = w.call(&helper, "deliverable_commit", json!({ "name": "suite.md", "media_type": "text/markdown", "file_path": "/srv/finance/notes.md", "summary": "From the suite" })).await.unwrap();

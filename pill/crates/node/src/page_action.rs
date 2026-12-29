@@ -77,12 +77,25 @@ const PREFLIGHT_DEPS_WAIT: Duration = Duration::from_secs(60);
 /// alone through.
 pub const PREFLIGHT_UV_SYNC: [&str; 6] = ["sync", "--quiet", "--no-build", "--no-sources", "--no-config", "--script"];
 
+/// The id an order must name to run here: this node's own. A sandbox
+/// server is never told the id its hub reaches it by (its link's, not its
+/// own node's): the hub dialled it for its one thread, over a line of its
+/// own, so what comes down it is for it, by whatever id. The closure is
+/// still hashed whole, that id in it.
+fn runs_as(shared: &crate::node::Shared, order: &PageActionRun) -> NodeId {
+    if shared.is_sandbox_server() {
+        order.target_node.clone()
+    } else {
+        shared.node.clone()
+    }
+}
+
 /// Run a page's action off the line of orders, and send how it went.
 pub fn take(node: &Arc<Node>, order: PageActionRun) {
     let node = node.clone();
     tokio::spawn(async move {
         let runner = Runner::of(&node);
-        let frame = runner.run(&order, &node.shared.node, &OsKeychain).await;
+        let frame = runner.run(&order, &runs_as(&node.shared, &order), &OsKeychain).await;
         tracing::info!(page = %order.page, action = %order.action, ok = frame.ok, preflight = order.preflight, ms = frame.ms, "a page's action ran");
         node.link.send(NodeFrame::PageActionResult(frame));
     });
@@ -930,6 +943,53 @@ mod tests {
 
     fn none() -> Fake {
         Fake(BTreeMap::new())
+    }
+
+    /// A machine runs only what names it; a sandbox server, never told its
+    /// link's id, runs what its line brings, and still nothing whose closure
+    /// is not the one approved, its id among it.
+    #[tokio::test]
+    async fn a_machine_runs_only_its_own_orders_and_a_sandbox_server_any_whose_closure_holds() {
+        let (runner, base) = runner();
+        let config = crate::node::Config {
+            data: base.clone(),
+            hub: "ws://127.0.0.1:9".into(),
+            key: "a-key".into(),
+            node: None,
+            engine_port: Some(0),
+            engine_feed: "http://127.0.0.1:9".into(),
+            heartbeat_ms: 15_000,
+            key_file: None,
+            stop_grace: Duration::from_secs(1),
+            run_taken: Duration::from_secs(5),
+            join: None,
+        };
+        let store = crate::store::Store::open(&base.join("node.sqlite3")).unwrap();
+        let shared = crate::node::Shared::open(config, store, pill_proto::wire::Settings::default()).unwrap();
+        let elsewhere = order("cat\n", r#"{"n":1}"#);
+        assert_ne!(elsewhere.target_node, shared.node, "the premise");
+        let mut mine = elsewhere.clone();
+        mine.target_node = shared.node.clone();
+        seal(&mut mine);
+
+        // A machine: its own alone.
+        assert_eq!(runs_as(&shared, &elsewhere), shared.node);
+        let ran = runner.run(&mine, &runs_as(&shared, &mine), &none()).await;
+        assert!(ran.ok && ran.stdout.contains(r#"{"n":1}"#), "{ran:?}");
+        let ran = runner.run(&elsewhere, &runs_as(&shared, &elsewhere), &none()).await;
+        assert!(!ran.ok && ran.exit_code.is_none() && ran.stdout.is_empty(), "another node's order ran: {ran:?}");
+
+        // A sandbox server: by its link's id.
+        shared.mark_sandbox_server();
+        assert_eq!(runs_as(&shared, &elsewhere), elsewhere.target_node);
+        let ran = runner.run(&elsewhere, &runs_as(&shared, &elsewhere), &none()).await;
+        assert!(ran.ok && ran.stdout.contains(r#"{"n":1}"#), "{ran:?}");
+        // Sent under another id than it was approved for, or changed.
+        for forged in [PageActionRun { target_node: "nod_01JD0000000000000000000009".parse().unwrap(), ..elsewhere.clone() }, PageActionRun { script: "echo 2\n".into(), ..elsewhere }] {
+            let ran = runner.run(&forged, &runs_as(&shared, &forged), &none()).await;
+            assert!(!ran.ok && ran.exit_code.is_none() && ran.stdout.is_empty(), "{ran:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

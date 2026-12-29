@@ -101,10 +101,10 @@ fn with_ticks<T>(conn: &Connection, step: u32, total: u32, run: impl FnOnce() ->
 
 /// The shape of the tables this build writes.
 #[cfg(not(feature = "next-schema"))]
-pub const CURRENT_SCHEMA_VERSION: u32 = 20;
+pub const CURRENT_SCHEMA_VERSION: u32 = 21;
 /// A build one step ahead, for the upgrade tests (the `next-schema` feature).
 #[cfg(feature = "next-schema")]
-pub const CURRENT_SCHEMA_VERSION: u32 = 21;
+pub const CURRENT_SCHEMA_VERSION: u32 = 22;
 
 /// Makes a record's tables whole at one version, on an empty file.
 pub type Create = fn(&Connection) -> rusqlite::Result<()>;
@@ -178,6 +178,11 @@ impl std::fmt::Debug for Migration {
 /// Version 20 keeps a job's thread and state beside its JSON (`thread` and
 /// `state` on `r_job`, backfilled from every job's body, a removed one's
 /// too), and an index over them that lists the jobs without their bodies.
+/// Version 21 changes no table: from it an open ask may carry a View's
+/// request for more folders (`sidebar_page.allow_paths`), which a build
+/// before cannot read, and a View's approvals say which rules and which
+/// schedule they were given for, which one would drop unread, running a
+/// script on a schedule nobody approved.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         to: 1,
@@ -279,9 +284,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "a job's thread and state beside its JSON, backfilled and indexed",
         up: schema::create_job_columns,
     },
-    #[cfg(feature = "next-schema")]
     Migration {
         to: 21,
+        name: "Views' requests for folders, and what their approvals were given for",
+        up: schema::mark_view_consent,
+    },
+    #[cfg(feature = "next-schema")]
+    Migration {
+        to: 22,
         name: "every event's kind, backfilled and indexed (the upgrade tests' step)",
         up: schema::create_next,
     },

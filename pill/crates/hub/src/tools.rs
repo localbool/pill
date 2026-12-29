@@ -1314,6 +1314,7 @@ const CURATED: &[(&str, &str)] = &[
     ("channel_pair_cancel", "Stop pairing a channel"),
     ("sandbox_wake", "Wake a sandbox"),
     ("sidebar_page_delete", "Delete a View"),
+    ("sidebar_page_allow_paths", "Add folders a View may read"),
     ("member_set_ui_prefs", "Change the member's screen preferences"),
     ("member_set_notification_prefs", "Change the member's notifications"),
     ("project_set_notifications", "Set whether a project notifies the member"),
@@ -2785,6 +2786,8 @@ pub const WORKER_TOOLS: &[&str] = &[
     // (`folder_access.rs`), where folders are listed anywhere so a thread
     // finds the one to ask for. Deferred, not core.
     "thread_allow_paths",
+    // The same for a View it publishes: always asked of the machine's owner.
+    "sidebar_page_allow_paths",
     // A ping to the member's devices, held to his choices
     // (`notifications.rs`).
     crate::notifications::TOOL,
@@ -3344,6 +3347,7 @@ pub const VM_HELD: &[&str] = &[
     // More folders on a machine, which one in a VM never asks for
     // (`record::reduce::folder_access::seen`).
     "thread_allow_paths",
+    "sidebar_page_allow_paths",
     // The machine's own git, run in the thread's folder.
     crate::git_handoff::PUBLISH,
     crate::git_handoff::FETCH,
@@ -17126,7 +17130,7 @@ pub(crate) mod tests {
         assert_eq!(named("thread_create", "read"), 0, "`read` is no part of `thread`");
     }
 
-    /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the thirteen
+    /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the seventeen
     /// `sidebar_page_*` tools every tier is offered, and those of Home, the
     /// owner and a project's Hive beside them (a View's bridge call and
     /// dataset, lazy reads since TP-2, `sidebar_page_auth` and the delete;
@@ -17158,6 +17162,7 @@ pub(crate) mod tests {
                 "sidebar_page_store_set",
                 "sidebar_page_dataset_put",
                 "sidebar_page_badge_set",
+                "sidebar_page_allow_paths",
                 "sidebar_page_action_preflight",
                 "sidebar_page_contract_store_list",
                 "sidebar_page_contract_store_upsert",

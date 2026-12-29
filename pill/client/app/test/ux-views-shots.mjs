@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { cmd, rows } from "./deliverables-seed.mjs";
+import { seedApprovals } from "./views-seed.mjs";
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -133,6 +134,10 @@ function seed(hub) {
   const doc = rows(hub, "wiki_page").find((w) => w.project === project && !w.archived);
   if (doc) step("pin a wiki doc", () => cmd(hub, "sidebar_page.upsert", { project, wiki_page: doc.id }));
 
+  // Actions waiting for approval: one alone, two (one changed since it was approved, one in a cloud sandbox), and one on
+  // another member's machine.
+  said.push(...seedApprovals(hub, project).said.map((x) => `approvals: ${x}`));
+
   // The sidebar's order: what a person would keep on top.
   const top = ["release-readiness", "build-times", "incident-room", "open-bugs", "launch-plan"].map((s) => at(s)?.id).filter(Boolean);
   const first = () => rows(hub, "sidebar_page").filter((v) => v.project === project && v.status === "pinned").sort((a, b) => (a.rank < b.rank ? -1 : 1))[0]?.id;
@@ -197,6 +202,16 @@ try {
     const ok = await shown(sel, 8000);
     await sleep(500);
     return ok ? null : `${item} opened nothing`;
+  };
+
+  const bar = async (slug) => (await view(slug)) ?? ((await shown(".vw-approve", 5000)) ? null : "no approval bar");
+  const review = async (slug, name) => {
+    const miss = await bar(slug);
+    if (miss) return miss;
+    if (!(await press(name, ".vw-approve"))) return `no ${name}`;
+    const ok = await shown(".vw-approval .u-facts", 5000);
+    await sleep(500);
+    return ok ? null : `${name} opened nothing`;
   };
 
   const SURFACES = [
@@ -270,6 +285,13 @@ try {
         return null;
       },
     },
+    { name: "approve-one", open: () => bar("signups") },
+    { name: "approve-one-review", open: () => review("signups", "Review") },
+    { name: "approve-two", open: () => bar("growth") },
+    { name: "approve-two-review", open: () => review("growth", "Review") },
+    { name: "approve-theirs", open: () => bar("field-visits") },
+    { name: "approve-theirs-details", open: () => review("field-visits", "Details") },
+    { name: "approve-about", open: () => sheet("growth", "About this view", ".vw-about") },
     { name: "view-about", open: () => sheet("build-times", "About this view", ".vw-about") },
     { name: "view-rename", open: () => sheet("open-bugs", "Rename", ".vw-rename") },
     { name: "view-move", open: () => sheet("open-bugs", "Move to…", ".vw-move") },

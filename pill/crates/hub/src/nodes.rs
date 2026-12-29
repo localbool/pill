@@ -4370,6 +4370,13 @@ impl Inner {
             }
             up
         };
+        // A View's refreshes that waited for this sandbox to wake go now, as
+        // a node's do.
+        if said_up {
+            if let Some(actions) = self.page_actions.get().and_then(std::sync::Weak::upgrade) {
+                actions.node_up(link.clone());
+            }
+        }
         let _ = welcomed.send(if said_up { Ok(hello.version.clone()) } else { Err(SANDBOX_LINK_BROKE_BEFORE_WELCOME.into()) });
         // The gateway's answers: out on the link in order, waiting for room
         // rather than cutting the link.

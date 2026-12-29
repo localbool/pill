@@ -492,6 +492,7 @@ fn vm_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
             | C::ProjectSetPlaces(_)
             | C::ProjectSetSent(_)
             | C::ThreadAllowPaths(_)
+            | C::SidebarPageAllowPaths(_)
             | C::ReachSet(_)
             // An agreed decision made or unmade (`direct::of_caller`).
             | C::WikiPin(_)
@@ -780,6 +781,7 @@ fn touched(ctx: &Ctx, row: &Thread, command: &Command) -> R<Vec<Machines>> {
             (None, Some(thread)) => vec![Machines::Serving(Box::new(super::reach::reaching(ctx, &thread)?))],
             (None, None) => vec![Machines::Unknown],
         },
+        C::SidebarPageAllowPaths(a) => vec![Machines::One(a.node.clone())],
         // ---- Where a role's threads run.
         C::RoleCreate(a) => {
             let mut on: Vec<Machines> = a.target.iter().filter_map(on_target).collect();

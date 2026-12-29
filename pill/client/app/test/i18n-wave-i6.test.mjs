@@ -166,6 +166,29 @@ test("a deploy's build time reads as each language writes a length", async () =>
   }
 });
 
+test("what a View asks to approve is said in the app's language, what an agent named as it is", async () => {
+  const [A] = await said(["views/approvals"], { "../runs/words": 'const every = () => globalThis.__i6.t("views.approve.nowScheduled");' });
+  const act = (name, more = {}) => ({ name, interpreter: "sh", target_node: "nod_1", dataset: "Signups", closure_sha256: "sha256:1", schedule_ms: null, secrets: [{ name: "analytics", from: "hub" }, { name: "deploy", from: "node" }], sign_ins: [{ name: "google", from: "page" }, { name: "github", from: "workspace" }], ...more });
+  const v = { actions: ["sync-signups", "pull-prs", "ship"].map((n) => act(n)), approved: [], versions: [] };
+  for (const locale of ["zh-CN", "zh-TW"]) {
+    speak(locale);
+    for (const who of ["you", "member", "owners", "removed", "left", "old"]) {
+      const [one, more] = [[v.actions[0]], v.actions].map((waiting) => A.approvalLine(v, waiting, () => "Studio", () => who));
+      assert.equal(one.title, "Sync signups");
+      assert.ok(one.detail.filter((said) => said !== "Studio").every((said) => HAN.test(said)), `${locale} ${who}: ${one.detail}`);
+      assert.match(more.title, /^3 [個个]/);
+      assert.match(more.detail[0], /^Sync signups、Pull PRs，另有 1 [個个]$/);
+      for (const f of A.approvalFacts(v, act("ship", { schedule_ms: 1 }), "Studio", who)) {
+        assert.match(f.k, HAN, `${locale} ${who}`);
+        if (typeof f.v !== "string") for (const g of f.v) assert.match(g.from, HAN, `${locale} ${g.name}`);
+      }
+    }
+    const late = await A.approveShown([{ a: v.actions[0], of: v }], { stands: () => "changed", say: () => "Sync signups", approve: async () => ({ ok: true }) });
+    assert.match(late.why, /^Sync signups [剛刚]/);
+  }
+  assert.doesNotMatch(source("views/ApprovalBar.tsx"), /aria-label="[A-Z]/, "nothing is found by its English label");
+});
+
 test("what goes to the hub or an agent stays in English", () => {
   for (const [file, kept] of [
     ["deliverables/notes/notesModel.ts", 'UPLOADED_REVISION_SUMMARY = "Uploaded revised file"'],
@@ -232,7 +255,7 @@ test("an agent is sent English whatever the app speaks: every brief whole, its f
 
 test("an action of a View is approved by what the hub says of it, never by the word shown", () => {
   const about = source("views/AboutSheet.tsx");
-  assert.match(about, /const approved = \(a: ViewAction\) => !!a\.target_node && !waiting\(\)\.has\(a\.name\);/);
+  assert.match(about, /const approved = \(a: ViewAction\) => !!a\.target_node && who\(a\) !== "removed" && !waiting\(\)\.has\(a\.name\);/);
   assert.match(about, /data-needs=\{approved\(a\) \? undefined : ""\}/);
   assert.doesNotMatch(about, /state\(a\) [!=]==/);
 });

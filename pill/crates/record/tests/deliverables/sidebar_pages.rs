@@ -717,12 +717,79 @@ fn pair(w: &mut World, by: Actor, name: &str, key: u64) -> NodeId {
     made(&w.ok(by, Command::NodePair(NodePair { id: None, name: name.into(), public_key: format!("sha256:{key:064x}") })))
 }
 
+/// A turn of `thread` runs on `node`: where a plain action of a View it
+/// publishes needs nobody's yes.
+fn runs_on(w: &mut World, thread: &ThreadId, node: &NodeId) {
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    let turn = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().turn.expect("a turn");
+    w.hub(Command::HubTurnStarted(TurnStart { thread: thread.clone(), turn, node: Some(node.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: false, node_begun: false })).unwrap();
+}
+
 fn action(name: &str, node: &NodeId, closure: u64) -> SidebarPageAction {
     SidebarPageAction { name: name.into(), script_sha256: blob(900 + closure), closure_sha256: blob(closure), target_node: Some(node.clone()), dataset: Some(name.into()), ..Default::default() }
 }
 
 fn with_actions(project: &ProjectId, bundle: u64, actions: Vec<SidebarPageAction>) -> Command {
     Command::SidebarPageUpsert(SidebarPageUpsert { actions: Some(actions), ..publish(Some(project), "prs", bundle) })
+}
+
+/// A yes to the View's live action `name`, as it is shown now.
+fn yes_to(w: &World, id: &SidebarPageId, name: &str) -> Command {
+    Command::SidebarPageActionApprove(SidebarPageActionApprove::of(id.clone(), page(w, id).action(name).expect("a live action")))
+}
+
+/// A yes is to the action its owner was shown. One pressed before the View
+/// was published again (kept while the device was offline, or crossing the
+/// publish) is refused, whether its script or only its schedule changed, and
+/// approves nothing; a fresh look and a fresh yes do.
+#[test]
+fn a_yes_to_an_action_published_again_since_is_refused() {
+    let mut w = World::new();
+    let owner = w.member();
+    let node = pair(&mut w, owner.clone(), "Studio", 1);
+    w.ok(owner.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let launch = w.project("Spring launch");
+    let every = |closure: u64, schedule_ms: Option<u64>| SidebarPageAction { schedule_ms, ..action("prs", &node, closure) };
+    let changed = "this action changed since you were shown it";
+    let stale = |w: &mut World, yes: Command| {
+        let refused = w.refused(w.member(), yes);
+        assert!(matches!(&refused, Rejected::Conflict { reason } if reason.contains(changed)), "{refused:?}");
+    };
+
+    // Its script (its closure) is another by the time the yes arrives.
+    let (id, ..) = page_of(&w.ok(owner.clone(), with_actions(&launch, 1, vec![every(1, None)])));
+    assert!(!page(&w, &id).approves(&every(1, None)), "the premise: it waits");
+    let pressed = yes_to(&w, &id, "prs");
+    w.ok(owner.clone(), with_actions(&launch, 2, vec![every(2, None)]));
+    stale(&mut w, pressed);
+    assert!(page(&w, &id).approved.is_empty(), "nothing approved");
+
+    // The same closure, put on a schedule, then on a shorter one, then off it.
+    for (n, (shown, live)) in [(None, Some(3_600_000)), (Some(3_600_000), Some(60_000)), (Some(60_000), None)].into_iter().enumerate() {
+        let n = n as u64 * 2 + 3;
+        w.ok(owner.clone(), with_actions(&launch, n, vec![every(2, shown)]));
+        let pressed = yes_to(&w, &id, "prs");
+        w.ok(owner.clone(), with_actions(&launch, n + 1, vec![every(2, live)]));
+        stale(&mut w, pressed);
+        assert!(page(&w, &id).approved.is_empty(), "{shown:?} -> {live:?}: nothing approved");
+    }
+
+    // One that says no version, as an app from before sends it.
+    let unsaid = Command::SidebarPageActionApprove(serde_json::from_value(json!({ "page": id, "action": "prs" })).unwrap());
+    let refused = w.refused(owner.clone(), unsaid);
+    assert!(says(&refused, "does not say which version"), "{refused:?}");
+    assert!(page(&w, &id).approved.is_empty());
+
+    // Shown as it is, its script and its schedule: approved.
+    w.ok(owner.clone(), with_actions(&launch, 9, vec![every(2, Some(3_600_000))]));
+    let yes = yes_to(&w, &id, "prs");
+    assert_eq!(events_of(&w.ok(owner.clone(), yes.clone()).events, EventKind::SidebarPageActionApproved).len(), 1);
+    assert!(page(&w, &id).approves(&every(2, Some(3_600_000))));
+
+    // Nor does one approved already let a stale yes through.
+    w.ok(owner, with_actions(&launch, 10, vec![every(3, Some(3_600_000))]));
+    stale(&mut w, yes);
+    assert!(!page(&w, &id).approves(&every(3, Some(3_600_000))));
 }
 
 #[test]
@@ -738,39 +805,40 @@ fn only_a_nodes_owner_approves_what_runs_there_and_a_revert_asks_nothing_again()
     assert_eq!(w.store.node_owners(&beas).unwrap(), vec![bea.clone()]);
     let launch = w.project("Spring launch");
     let worker = w.thread(Some(&launch), "Builds the board");
+    runs_on(&mut w, &worker, &mine);
 
-    // The owner's thread publishes for the owner's node: approved as it is
-    // published, with nothing asked. For Bea's node: not approved.
+    // The owner's thread publishes for the owner's node it runs on: approved
+    // as it is published, with nothing asked. For Bea's node: not approved.
     let first = w.ok(World::agent(&worker), with_actions(&launch, 1, vec![action("prs", &mine, 1), action("hers", &beas, 2)]));
     let (id, ..) = page_of(&first);
     let row = page(&w, &id);
-    assert!(row.approves(&blob(1), &mine));
-    assert!(!row.approves(&blob(2), &beas), "another member's node is never approved by the publish");
+    assert!(row.approves(&action("prs", &mine, 1)));
+    assert!(!row.approves(&action("prs", &beas, 2)), "another member's node is never approved by the publish");
 
     // Only Bea approves what runs on her node; the owner cannot, nor can a thread.
-    let refused = w.refused(owner.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "hers".into() }));
+    let refused = w.refused(owner.clone(), yes_to(&w, &id, "hers"));
     assert!(matches!(&refused, Rejected::NotAllowed { .. }), "{refused:?}");
-    let agent = w.refused(World::agent(&worker), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "hers".into() }));
+    let agent = w.refused(World::agent(&worker), yes_to(&w, &id, "hers"));
     assert!(matches!(agent, Rejected::MembersOnly { .. }), "{agent:?}");
-    let approved = w.ok(theirs.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "hers".into() }));
+    let approved = w.ok(theirs.clone(), yes_to(&w, &id, "hers"));
     assert_eq!(events_of(&approved.events, EventKind::SidebarPageActionApproved).len(), 1);
-    assert!(page(&w, &id).approves(&blob(2), &beas));
+    assert!(page(&w, &id).approves(&action("prs", &beas, 2)));
     // Once is enough: again changes nothing.
-    assert!(w.ok(theirs.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "hers".into() })).events.is_empty());
+    assert!(w.ok(theirs.clone(), yes_to(&w, &id, "hers")).events.is_empty());
 
     // A new closure for her node is not approved; bringing the old version
     // back runs the closure she approved, unasked.
     w.ok(World::agent(&worker), with_actions(&launch, 2, vec![action("prs", &mine, 1), action("hers", &beas, 3)]));
-    assert!(!page(&w, &id).approves(&blob(3), &beas));
+    assert!(!page(&w, &id).approves(&action("prs", &beas, 3)));
     w.ok(owner.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
     let back = page(&w, &id);
     assert_eq!(back.action("hers").unwrap().closure_sha256, blob(2));
-    assert!(back.approves(&blob(2), &beas), "kept with the page");
+    assert!(back.approves(&action("prs", &beas, 2)), "kept with the page");
 
     // With the workspace asking before commands, a publish approves nothing.
     w.ok(owner.clone(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
     w.ok(World::agent(&worker), with_actions(&launch, 3, vec![action("prs", &mine, 4)]));
-    assert!(!page(&w, &id).approves(&blob(4), &mine));
+    assert!(!page(&w, &id).approves(&action("prs", &mine, 4)));
 }
 
 /// A View's action is a program on a machine: a thread inside an Isolated
@@ -788,19 +856,20 @@ fn a_thread_in_an_isolated_vm_approves_no_action_by_publishing_it() {
     let own = w.thread(Some(&launch), "In a VM of its own");
     w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: own.clone(), target: vm(), continue_with: None }));
     let (id, ..) = page_of(&w.ok(World::agent(&own), with_actions(&launch, 1, vec![action("prs", &node, 1)])));
-    assert!(!page(&w, &id).approves(&blob(1), &node));
+    assert!(!page(&w, &id).approves(&action("prs", &node, 1)));
 
     let inherits = w.thread(Some(&launch), "In its project's VM");
     w.ok(owner.clone(), Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: vm() }));
     w.ok(World::agent(&inherits), with_actions(&launch, 2, vec![action("prs", &node, 2)]));
-    assert!(!page(&w, &id).approves(&blob(2), &node));
+    assert!(!page(&w, &id).approves(&action("prs", &node, 2)));
 
     // Its owner approves it by hand; and out of the VM a publish does again.
-    w.ok(owner.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "prs".into() }));
-    assert!(page(&w, &id).approves(&blob(2), &node));
+    w.ok(owner.clone(), yes_to(&w, &id, "prs"));
+    assert!(page(&w, &id).approves(&action("prs", &node, 2)));
     w.ok(owner, Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: None }));
+    runs_on(&mut w, &inherits, &node);
     w.ok(World::agent(&inherits), with_actions(&launch, 3, vec![action("prs", &node, 3)]));
-    assert!(page(&w, &id).approves(&blob(3), &node));
+    assert!(page(&w, &id).approves(&action("prs", &node, 3)));
 }
 
 fn cloud(w: &mut World) -> SandboxProviderId {
@@ -829,10 +898,12 @@ fn a_thread_in_a_cloud_sandbox_approves_no_action_by_publishing_it() {
     let mut publishes = |w: &mut World, thread: &ThreadId| {
         closure += 1;
         let (id, ..) = page_of(&w.ok(World::agent(thread), with_actions(&launch, closure, vec![action("prs", &node, closure)])));
-        let approved = page(w, &id).approves(&blob(closure), &node);
-        assert_eq!(w.store.sidebar_page_publisher_owns(&World::agent(thread), &node).unwrap(), approved, "the hub's preflight reads it alike");
-        (id, blob(closure), approved)
+        let approved = page(w, &id).approves(&action("prs", &node, closure));
+        assert_eq!(would_approve(w, thread, &node), approved, "the hub's preflight reads it alike");
+        (id, action("prs", &node, closure), approved)
     };
+    runs_on(&mut w, &own, &node);
+    turn_ends(&mut w, &own);
     assert!(publishes(&mut w, &own).2, "the premise: on the machine itself it does");
     for enabled in [false, true] {
         w.ok(owner.clone(), Command::NodeRemoteCommandsConfigure(NodeRemoteCommandsConfigure { node: node.clone(), enabled }));
@@ -851,9 +922,10 @@ fn a_thread_in_a_cloud_sandbox_approves_no_action_by_publishing_it() {
     w.ok(owner.clone(), Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: Some(ExecTarget::SandboxAuto) }));
     let (id, last, approved) = publishes(&mut w, &inherits);
     assert!(!approved);
-    w.ok(owner.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "prs".into() }));
-    assert!(page(&w, &id).approves(&last, &node));
+    w.ok(owner.clone(), yes_to(&w, &id, "prs"));
+    assert!(page(&w, &id).approves(&last));
     w.ok(owner, Command::ProjectSetTarget(ProjectSetTarget { project: launch.clone(), target: None }));
+    runs_on(&mut w, &inherits, &node);
     assert!(publishes(&mut w, &inherits).2);
 }
 
@@ -872,8 +944,8 @@ fn a_thread_on_a_sandboxs_node_approves_only_what_runs_in_it() {
     turn_on(&mut w, &thread, Some(&boxed), None);
     let (id, ..) = page_of(&w.ok(World::agent(&thread), with_actions(&launch, 1, vec![action("prs", &node, 1), action("inside", &boxed, 2)])));
     let row = page(&w, &id);
-    assert!(!row.approves(&blob(1), &node));
-    assert!(row.approves(&blob(2), &boxed));
+    assert!(!row.approves(&action("prs", &node, 1)));
+    assert!(row.approves(&action("prs", &boxed, 2)));
 }
 
 /// A node a sandbox of `provider` runs, joined as the hub reports it.
@@ -891,6 +963,13 @@ fn lives_on(w: &World, thread: &ThreadId) -> Option<NodeId> {
     w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().node
 }
 
+/// Whether a publish by `thread` of a plain action on `node` would approve
+/// it, as the hub's preflight asks, the hub saying nothing of a sandbox: the
+/// record's own word alone.
+fn would_approve(w: &World, thread: &ThreadId, node: &NodeId) -> bool {
+    w.store.sidebar_page_publish_approves(&World::agent(thread), &action("prs", node, 999), false, &Shown::Unsaid).unwrap()
+}
+
 /// Which of `nodes` a publish by `thread` approves its action on, the hub's
 /// preflight reading each alike.
 fn approved_on(w: &mut World, project: &ProjectId, thread: &ThreadId, nodes: &[&NodeId], closure: &mut u64) -> Vec<bool> {
@@ -899,8 +978,8 @@ fn approved_on(w: &mut World, project: &ProjectId, thread: &ThreadId, nodes: &[&
     let actions = nodes.iter().zip(first..).map(|(node, n)| action(&format!("on-{n}"), node, n)).collect();
     let (id, ..) = page_of(&w.ok(World::agent(thread), with_actions(project, first, actions)));
     let row = page(w, &id);
-    let approved: Vec<bool> = nodes.iter().zip(first..).map(|(node, n)| row.approves(&blob(n), node)).collect();
-    let preflight: Vec<bool> = nodes.iter().map(|node| w.store.sidebar_page_publisher_owns(&World::agent(thread), node).unwrap()).collect();
+    let approved: Vec<bool> = nodes.iter().zip(first..).map(|(node, n)| row.approves(&action("prs", node, n))).collect();
+    let preflight: Vec<bool> = nodes.iter().map(|node| would_approve(w, thread, node)).collect();
     assert_eq!(preflight, approved, "the hub's preflight reads it alike");
     approved
 }
@@ -1600,7 +1679,8 @@ fn a_helper_given_a_task_by_a_parent_off_the_machine_stays_held_as_that_parent_m
 /// A View the hub took from a thread kept off the machine is held so, though
 /// the thread is placed on the machine before the record is told of it: its
 /// action waits for that machine's owner. One taken from a thread on a pool
-/// sandbox's node approves what runs there still, and nothing else.
+/// sandbox's node approves what runs there while it is there, and nothing
+/// else: that sandbox is no other thread's, nor its own once it left.
 #[test]
 fn a_publish_taken_off_the_machine_approves_nothing_on_it_once_its_thread_is_there() {
     let mut w = World::new();
@@ -1619,7 +1699,7 @@ fn a_publish_taken_off_the_machine_approves_nothing_on_it_once_its_thread_is_the
         envelope.shown = shown.unwrap_or_default();
         let (id, ..) = page_of(&w.store.apply(&envelope, w.now).unwrap());
         let row = page(w, &id);
-        (row.approves(&blob(n), &machine), row.approves(&blob(n + 1), &pool))
+        (row.approves(&action("prs", &machine, n)), row.approves(&action("inside", &pool, n + 1)))
     };
 
     w.ok(owner.clone(), to(&thread, Some(ExecTarget::SandboxAuto)));
@@ -1631,7 +1711,7 @@ fn a_publish_taken_off_the_machine_approves_nothing_on_it_once_its_thread_is_the
     turn_on(&mut w, &thread, Some(&machine), None);
     assert_eq!(kept_off(&w), None, "on the machine now");
     assert_eq!(publish(&mut w, in_cloud.clone()), (false, false), "taken in its sandbox");
-    assert_eq!(publish(&mut w, None), (true, true), "the premise: taken on the machine, it approves on any of its owner's");
+    assert_eq!(publish(&mut w, None), (true, false), "the premise: taken on the machine, it approves there");
     turn_ends(&mut w, &thread);
 
     w.ok(owner, to(&thread, None));
@@ -1642,12 +1722,14 @@ fn a_publish_taken_off_the_machine_approves_nothing_on_it_once_its_thread_is_the
     assert_eq!(publish(&mut w, in_cloud), (false, false), "taken in another sandbox");
     turn_ends(&mut w, &thread);
     turn_on(&mut w, &thread, Some(&machine), None);
-    assert_eq!(publish(&mut w, on_pool), (false, true), "taken on the pool sandbox, on the machine now: no more than it might have there");
+    assert_eq!(publish(&mut w, on_pool), (false, false), "taken on the pool sandbox, on the machine now: on neither");
 }
 
-/// More threads helped than are looked at: nothing is approved, and it is held
-/// as the strictest, though the last looked at is one the hub placed on its
-/// node, as whether that one runs in a VM of the next is not known.
+/// More threads helped than are looked at: nothing is approved, as such a
+/// thread reads as one that only reads (`reads_only_through_helpers`), however
+/// it is kept; and it is held as the strictest, though the last looked at is
+/// one the hub placed on its node, as whether that one runs in a VM of the
+/// next is not known.
 #[test]
 fn a_helper_deeper_than_is_looked_at_approves_nothing_though_the_last_was_placed() {
     let most = pill_proto::rows::HELPER_WALK_LIMIT;
@@ -1671,7 +1753,7 @@ fn a_helper_deeper_than_is_looked_at_approves_nothing_though_the_last_was_placed
             }
             let row = thread_row(&w, &chain[0]);
             assert!(row.parent.is_some() && row.node.as_ref() == Some(node) && row.turn_node.is_none(), "the premise: read anew: {row:?}");
-            assert_eq!(w.store.sidebar_page_publisher_owns(&World::agent(&chain[0]), node).unwrap(), looked_at, "placed at {placed_at}, on {node}");
+            assert!(!would_approve(&w, &chain[0], node), "placed at {placed_at}, on {node}");
             assert_eq!(w.store.thread_kept_with_helped(&row).unwrap(), if looked_at { kept } else { Some(pill_record::Kept::Vm) }, "placed at {placed_at}, on {node}");
         }
     }
@@ -1688,7 +1770,7 @@ fn a_helper_whose_parent_cannot_be_told_approves_nothing() {
         let parent = w.thread(Some(&launch), "Parent");
         turn_on(&mut w, &parent, Some(&machine), None);
         let helper = helper_runs(&mut w, &parent, None, None);
-        let owns = |w: &World| w.store.sidebar_page_publisher_owns(&World::agent(&helper), &machine).unwrap();
+        let owns = |w: &World| would_approve(w, &helper, &machine);
         assert!(owns(&w), "the premise");
         let conn = rusqlite::Connection::open(&path).unwrap();
         let changed = conn.execute("UPDATE r_thread SET body = json_set(body, '$.parent.thread', ?2) WHERE id = ?1", rusqlite::params![helper.as_str(), up.unwrap_or(helper.as_str())]).unwrap();
@@ -1712,26 +1794,27 @@ fn publishing_a_page_again_approves_no_script_that_was_waiting_on_it() {
     let boxed = w.thread(Some(&launch), "In a sandbox");
     w.ok(owner.clone(), Command::ThreadSetTarget(ThreadSetTarget { thread: boxed.clone(), target: Some(ExecTarget::Sandbox { provider }), continue_with: None }));
     let bare = w.thread(Some(&launch), "On the machine");
+    runs_on(&mut w, &bare, &machine);
     let (id, ..) = page_of(&w.ok(World::agent(&boxed), with_actions(&launch, 1, vec![action("waits", &machine, 1), action("other", &machine, 2)])));
-    assert!(!page(&w, &id).approves(&blob(1), &machine) && !page(&w, &id).approves(&blob(2), &machine));
+    assert!(!page(&w, &id).approves(&action("prs", &machine, 1)) && !page(&w, &id).approves(&action("prs", &machine, 2)));
 
     for (by, other) in [(World::agent(&bare), 3), (owner.clone(), 4)] {
         w.ok(by.clone(), with_actions(&launch, other, vec![action("waits", &machine, 1), action("other", &machine, other)]));
-        assert!(page(&w, &id).approves(&blob(other), &machine), "{by:?}: what it changed");
-        assert!(!page(&w, &id).approves(&blob(1), &machine), "{by:?}: what was waiting");
+        assert!(page(&w, &id).approves(&action("prs", &machine, other)), "{by:?}: what it changed");
+        assert!(!page(&w, &id).approves(&action("prs", &machine, 1)), "{by:?}: what was waiting");
         // Under another name it is the same script.
         w.ok(by.clone(), with_actions(&launch, other, vec![action("renamed", &machine, 1), action("other", &machine, other)]));
-        assert!(!page(&w, &id).approves(&blob(1), &machine), "{by:?}: renamed");
+        assert!(!page(&w, &id).approves(&action("prs", &machine, 1)), "{by:?}: renamed");
     }
 
     w.ok(World::agent(&bare), with_actions(&launch, 5, vec![action("waits", &machine, 5), action("other", &machine, 4)]));
-    assert!(page(&w, &id).approves(&blob(5), &machine), "its own in its place");
-    assert!(page(&w, &id).approves(&blob(4), &machine), "approved before, still");
+    assert!(page(&w, &id).approves(&action("prs", &machine, 5)), "its own in its place");
+    assert!(page(&w, &id).approves(&action("prs", &machine, 4)), "approved before, still");
 
     // The owner approves what waited by name.
     w.ok(World::agent(&boxed), with_actions(&launch, 6, vec![action("waits", &machine, 6)]));
-    w.ok(owner, Command::SidebarPageActionApprove(SidebarPageActionApprove { page: id.clone(), action: "waits".into() }));
-    assert!(page(&w, &id).approves(&blob(6), &machine));
+    w.ok(owner, yes_to(&w, &id, "waits"));
+    assert!(page(&w, &id).approves(&action("prs", &machine, 6)));
 }
 
 #[test]
@@ -1741,7 +1824,7 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     let owner = w.member();
     let node = pair(&mut w, owner, "Studio", 1);
     let (id, ..) = page_of(&w.ok(w.member(), with_actions(&launch, 1, vec![action("prs", &node, 1)])));
-    let mark = |waiting: Option<&str>| Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: id.clone(), name: "prs".into(), waiting: waiting.map(String::from), over: false, failed: None, ran: None });
+    let mark = |waiting: Option<&str>| Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: id.clone(), name: "prs".into(), waiting: waiting.map(String::from), waiting_for: None, over: false, failed: None, ran: None });
     // The hub's alone.
     assert!(matches!(w.refused(w.member(), mark(None)), Rejected::HubOnly { .. }));
     w.hub(mark(None)).unwrap();
@@ -1757,16 +1840,31 @@ fn a_refresh_is_marked_by_the_hub_and_ended_by_its_answer_with_failures_in_diagn
     let waiting = dataset(&w);
     assert_eq!(waiting.waiting.as_deref(), Some("Will refresh when Studio is back"));
     assert_eq!(waiting.last_good.as_ref().unwrap().sha256, blob(7));
+    // With what it waits to run and for whom, kept while it waits: another
+    // who asks is kept too, and all of it goes with the mark.
+    let of = |asked: Vec<SidebarPageAsked>| SidebarPageWaitingFor { node: node.clone(), closure_sha256: blob(1), asked };
+    let bound = |of: Option<SidebarPageWaitingFor>, over: bool| {
+        Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: id.clone(), name: "prs".into(), waiting: of.is_some().then(|| "Will refresh when Studio is back".into()), waiting_for: of, over, failed: None, ran: None })
+    };
+    let by_key = SidebarPageAsked { local_key: true, ..Default::default() };
+    for asked in [vec![SidebarPageAsked::default()], vec![SidebarPageAsked::default(), by_key]] {
+        w.hub(bound(Some(of(asked.clone())), false)).unwrap();
+        assert_eq!(dataset(&w).waiting_for, Some(of(asked)));
+    }
+    w.hub(bound(None, true)).unwrap();
+    assert_eq!((dataset(&w).waiting, dataset(&w).waiting_for), (None, None), "called off");
+    w.hub(bound(Some(of(Vec::new())), false)).unwrap();
     // A failure never replaces the last good content, and its stderr's
     // tail is kept in the page's diagnostics.
     let failed = SidebarPageDatasetPut { page: id.clone(), name: "prs".into(), data: None, data_sha256: String::new(), data_bytes: 0, error: Some("it exited 3".into()), stale_after_ms: None };
     w.hub(Command::SidebarPageDatasetPut(failed)).unwrap();
     let after = dataset(&w);
     assert_eq!(after.state, SidebarPageDatasetState::Failed);
+    assert_eq!((after.waiting.clone(), after.waiting_for.clone()), (None, None), "answered");
     assert_eq!(after.last_good.as_ref().unwrap().sha256, blob(7), "last good kept");
     assert!(!after.last_attempt.as_ref().unwrap().ok);
     let crash = SidebarPageActionFailed { action: "prs".into(), version: 1, message: "it exited 3".into(), stderr: vec!["Traceback".into(), "KeyError: 'repo'".into()] };
-    w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: id.clone(), name: String::new(), waiting: None, over: false, failed: Some(crash), ran: None })).unwrap();
+    w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: id.clone(), name: String::new(), waiting: None, waiting_for: None, over: false, failed: Some(crash), ran: None })).unwrap();
     let diagnostics = w.store.sidebar_page_diagnostics(&w.member(), &id, w.now).unwrap();
     let kept = &diagnostics["errors"][0];
     assert_eq!((kept["source"].as_str(), kept["action"].as_str()), (Some("action"), Some("prs")), "{diagnostics}");
@@ -1889,15 +1987,15 @@ fn a_node_from_before_its_owner_was_kept_is_approved_explicitly_alone_with_two_m
     let launch = w.project("Spring launch");
     // With the owner alone, the owner's publish approves it.
     let (one, ..) = page_of(&w.ok(owner.clone(), with_actions(&launch, 1, vec![action("prs", &studio, 1)])));
-    assert!(page(&w, &one).approves(&blob(1), &studio));
+    assert!(page(&w, &one).approves(&action("prs", &studio, 1)));
     // With a second member, it is approved explicitly alone.
     let bea: MemberId = "mem_01JD00000000000000000000BE".parse().unwrap();
     another_member(&path, &bea);
     let up = SidebarPageUpsert { actions: Some(vec![action("prs", &studio, 2)]), ..publish(Some(&launch), "prs-two", 2) };
     let (two, ..) = page_of(&w.ok(owner.clone(), Command::SidebarPageUpsert(up)));
-    assert!(!page(&w, &two).approves(&blob(2), &studio), "not approved by the publish");
-    w.ok(owner, Command::SidebarPageActionApprove(SidebarPageActionApprove { page: two.clone(), action: "prs".into() }));
-    assert!(page(&w, &two).approves(&blob(2), &studio), "the owner approves it explicitly");
+    assert!(!page(&w, &two).approves(&action("prs", &studio, 2)), "not approved by the publish");
+    w.ok(owner, yes_to(&w, &two, "prs"));
+    assert!(page(&w, &two).approves(&action("prs", &studio, 2)), "the owner approves it explicitly");
 }
 
 /// Rewrites a thread's row as `change` says, straight on disk: a session's
@@ -3157,8 +3255,8 @@ fn a_pin_refuses_every_verb_of_an_html_view_and_runs_nothing() {
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Member })),
         w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
-        w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: on(), action: "prs".into() })),
-        w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: on(), name: "prs".into(), waiting: None, over: false, failed: None, ran: None })).unwrap_err(),
+        w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
+        w.hub(Command::HubSidebarPageRefresh(SidebarPageRefreshMark { page: on(), name: "prs".into(), waiting: None, waiting_for: None, over: false, failed: None, ran: None })).unwrap_err(),
     ] {
         assert!(says(&refused, "a pinned deliverable does not support"), "{refused:?}");
     }
@@ -3785,7 +3883,7 @@ fn a_wiki_doc_pin_is_walled_as_its_project_and_an_archived_doc_is_never_pinned_b
         w.refused(member.clone(), Command::SidebarPageReadyAck(SidebarPageReadyAck { page: on(), version: 1 })),
         w.refused(member.clone(), Command::SidebarPageStoreSet(SidebarPageStoreSet { page: on(), key: "k".into(), value: json!(1), expected_rev: None, scope: SidebarPageStoreScope::Page })),
         w.hub(Command::SidebarPageDatasetPut(SidebarPageDatasetPut { page: on(), name: "prs".into(), data: None, data_sha256: blob(7), data_bytes: 2, error: None, stale_after_ms: None })).unwrap_err(),
-        w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove { page: on(), action: "prs".into() })),
+        w.refused(member.clone(), Command::SidebarPageActionApprove(SidebarPageActionApprove::of(on(), &SidebarPageAction { name: "prs".into(), ..Default::default() }))),
     ] {
         assert!(says(&refused, "a pinned wiki doc does not support"), "{refused:?}");
     }

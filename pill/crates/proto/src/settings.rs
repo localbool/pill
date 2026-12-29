@@ -913,7 +913,7 @@ pub fn settings() -> Vec<Setting> {
         // (no project) the Assistant's: asked of the member, his alone to
         // answer (`members_own_change`).
         project("Public pill.link shares", None, &["card.set_public_links"]),
-        project("Views", None, &["sidebar_page.delete"]),
+        project("Views", None, &["sidebar_page.delete", "sidebar_page.allow_paths"]),
     ]
 }
 
@@ -1671,11 +1671,12 @@ pub fn member_answers_alone(command: &crate::Command) -> bool {
 }
 
 /// Whether a command gives a thread or a project folders to use on the
-/// owner's machines: `thread.allow_paths`, and a `project.set_sent` that
-/// names any (whether each is new, the record alone knows).
+/// owner's machines, or a View some to read: `thread.allow_paths`,
+/// `sidebar_page.allow_paths`, and a `project.set_sent` that names any
+/// (whether each is new, the record alone knows).
 pub fn gives_folders(command: &crate::Command) -> bool {
     use crate::Command as C;
-    matches!(command, C::ThreadAllowPaths(_)) || matches!(command, C::ProjectSetSent(set) if !set.sent.folders.is_empty())
+    matches!(command, C::ThreadAllowPaths(_) | C::SidebarPageAllowPaths(_)) || matches!(command, C::ProjectSetSent(set) if !set.sent.folders.is_empty())
 }
 
 /// The owner's integration setup steps that are his alone to answer, never

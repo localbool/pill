@@ -1,6 +1,6 @@
 // About this view (Sidebar Pages S4, Surface 3): where it sits, its address, its version and when it last changed, the
-// thread that made it (opened by its name), its datasets with how each stands, and its actions with whether each may run
-// on its machine.
+// thread that made it (opened by its name), its datasets with how each stands, and its actions with where each runs and
+// whether it may.
 // Flat groups a tone over the sheet, the View's facts on one rail, its datasets and its actions: labelled rows, never
 // prose; what a machine reads (an address, a dataset, an action) is in the code face; no id is shown but through Copy ID.
 
@@ -13,10 +13,11 @@ import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { useModel } from "../model";
 import { openThread } from "../route";
-import { useRow, useRows } from "../sync";
+import { useRow, useRowsLoaded } from "../sync";
 import { fullTime } from "../times";
 import { Ic, now, str } from "../ui";
-import { dataWord, freshnessOf, pendingActions, titleOf, whenWords, type ViewAction, type ViewDataset, type ViewRow } from "./model";
+import { blockedBy, whereRuns } from "./approvals";
+import { approverOf, dataWord, freshnessOf, pendingActions, titleOf, whenWords, type ViewAction, type ViewDataset, type ViewRow } from "./model";
 import "../i18n/catalogs/en/views";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
@@ -33,14 +34,16 @@ const Code = (props: { children: JSX.Element }): JSX.Element => (
 /** `sets`: the View's datasets and how each stands; with none (not read yet, never filled, or a hub that offers none of it) they are only named. */
 export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly ViewDataset[] | null; onClose: () => void }): JSX.Element {
   const m = useModel();
-  const nodes = useRows("node", () => ({ kind: "node" }));
+  const nodes = useRowsLoaded("node", () => ({ kind: "node" }));
   const thread = useRow("thread", () => props.view.created_by_thread);
-  const machine = (id: string) => str(nodes().find((n) => n.id === id)?.name) || t("views.about.aMachine");
   const sidebar = () => (props.view.project ? str(m.projects().find((p) => p.id === props.view.project)?.name) || t("views.about.aProject") : t("viewRows.home"));
   const waiting = createMemo(() => new Set(pendingActions(props.view).map((a) => a.name)));
   const datasets = createMemo(() => [...new Set(props.view.actions.map((a) => a.dataset).filter((d): d is string => !!d))]);
-  const approved = (a: ViewAction) => !!a.target_node && !waiting().has(a.name);
-  const state = (a: ViewAction) => (!a.target_node ? t("views.about.noMachine") : waiting().has(a.name) ? t("views.about.waitsForApproval") : t("views.about.approved"));
+  // An action that names no machine runs nowhere until it is published again, nor does one whose machine was removed,
+  // approved or not; one on no machine of anyone's runs in a sandbox. One nobody can approve says what is in the way.
+  const who = (a: ViewAction) => approverOf(a.target_node, null, nodes.rows(), [], nodes.loaded());
+  const approved = (a: ViewAction) => !!a.target_node && who(a) !== "removed" && !waiting().has(a.name);
+  const state = (a: ViewAction) => (!a.target_node ? t("views.about.noMachine") : approved(a) ? t("views.about.approved") : (blockedBy(who(a)) ?? t("views.about.waitsForApproval")));
   const stands = (d: ViewDataset) => (d.waiting ? t("views.about.waitsForItsMachine") : dataWord(d.state));
   /** When its data last came, never when a refresh failed; else that it has none, unless that is how it stands. */
   const filled = (d: ViewDataset) => (d.at ? freshnessOf(d.at, now()) : stands(d) === noData() ? "" : noData());
@@ -134,7 +137,7 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
                   <span class="vw-ln">
                     <Code>{a.name}</Code>
                   </span>
-                  <Show when={a.target_node}>{(id) => <span class="vw-ls">{machine(id())}</span>}</Show>
+                  <Show when={whereRuns(a.target_node, nodes.rows(), nodes.loaded())}>{(at) => <span class="vw-ls">{at()}</span>}</Show>
                 </span>
                 <span class="vw-le">
                   <span class="u-chip" data-needs={approved(a) ? undefined : ""}>

@@ -22,7 +22,7 @@ use pill_proto::node_files::HostRead;
 use pill_proto::wire::{Carries, HarnessSignInAction, HarnessSignInOrder, HarnessUpdatesAction, HarnessUpdatesOrder, HARNESS_SIGN_IN_ERROR, HARNESS_UPDATE_ERROR};
 use pill_proto::wire::{ChangesFrame, ChangesScope, ConnectionCheckFrame, ConnectionCheckOrder, FindFiles, ForgeFrame, ForgeOrder, HubFrame, ListFolder, ListVolumes, NodeFrame, ReadChanges, ReadFile, ReadRewind, RecentFiles, RevealFile, RewindFrame, RewindOrder};
 use pill_proto::{Actor, IntegrationProfileId, Item, NodeFindArgs, NodeId, NodeListArgs, NodeReadArgs, NodeRecentArgs, NodeRevealArgs, NodeVolumesArgs, Place, Project, ProjectId, Thread, ThreadId, ThreadState};
-use pill_record::SqliteStore;
+use pill_record::{plainly, SqliteStore};
 use serde_json::{json, Value};
 use pill_sync::Read;
 use tokio::sync::oneshot;
@@ -826,6 +826,7 @@ impl Files {
         let thread = match actor {
             Actor::Member { .. } | Actor::Hub => return Ok(None),
             Actor::Thread { thread } => thread.clone(),
+            Actor::Page { page, .. } => return self.view_reaches(record, page).await.map(Some),
             _ => return Ok(Some(HashSet::new())),
         };
         let id = thread.clone();
@@ -843,9 +844,42 @@ impl Files {
         Ok(Some(reached))
     }
 
+    /// The machine a View means by a name, a place or (none named) the one
+    /// connected, among those its work reaches: any other, there or not, in
+    /// the same words, naming none. Of those, only one of `machines`: weighed
+    /// once it is found to be reached, so the words tell of no other.
+    pub(crate) async fn view_machine(&self, record: &Record, page: &pill_proto::SidebarPageId, member: &pill_proto::MemberId, machines: &Machines, named: Option<&str>, place: Option<&pill_proto::PlaceId>) -> Result<NodeId, String> {
+        let actor = Actor::Page { page: page.clone(), member: member.clone() };
+        let place = find_place(record, &actor, place).await?;
+        machines.allow_some()?;
+        match self.node_resolved(record, &actor, named, place.as_ref()).await {
+            Err(why) if why == MANY_CONNECTED || why == NO_MACHINE_CONNECTED => Err(why),
+            Err(_) => Err(VIEW_NO_MACHINE.into()),
+            Ok(node) => {
+                machines.allow(&node)?;
+                self.managed_read_ok(record, &actor, &node).await.map(|()| node).map_err(|_| VIEW_NO_MACHINE.into())
+            }
+        }
+    }
+
+    /// The machines a View's reads may go to: those a thread of work in its
+    /// scope reaches (`crate::targets::machines_covered`: sealed
+    /// compartments, each place's reach and its project's own Agent-Managed
+    /// servers), no cloud sandbox ever. None for a View that is gone, and
+    /// for a pin, which runs nothing.
+    async fn view_reaches(&self, record: &Record, page: &pill_proto::SidebarPageId) -> Result<HashSet<NodeId>, String> {
+        let Some(row) = view_row(record, page).await? else { return Ok(HashSet::new()) };
+        let scope = crate::sidebar_page_bridge::scope_thread(&row)?;
+        record.read(move |store| crate::targets::machines_covered(store, &scope)).await.map_err(|err| err.to_string())
+    }
+
     /// Whether `actor` is a thread, never a contact's conversation, whose
-    /// every side of its work is in `project` (none: no thread's is).
+    /// every side of its work is in `project` (none: no thread's is), or a
+    /// View on that project's sidebar.
     async fn works_only_in(&self, record: &Record, actor: &Actor, project: Option<ProjectId>) -> Result<bool, String> {
+        if let (Actor::Page { page, .. }, Some(project)) = (actor, &project) {
+            return Ok(view_row(record, page).await?.is_some_and(|row| row.project.as_ref() == Some(project)));
+        }
         let (Actor::Thread { thread }, Some(project)) = (actor, project) else { return Ok(false) };
         let thread = thread.clone();
         let reaching = record
@@ -928,6 +962,9 @@ impl Files {
     /// (what is written, hashed): a yes to it stands for no other. Whether
     /// the member was asked.
     pub(crate) async fn confirm_host_file(&self, record: &Record, actor: &Actor, op: HostOp, node: &NodeId, paths: &[&str], change: &str) -> Result<bool, String> {
+        if let Actor::Page { page, member } = actor {
+            return self.confirm_view_file(record, page, member, op, node, paths).await;
+        }
         let Actor::Thread { thread } = actor else { return Ok(false) };
         if self.sandbox_of(thread).is_some_and(|sandbox| &sandbox.link == node) {
             return Ok(false);
@@ -959,23 +996,82 @@ impl Files {
         let what = op.words(paths, &machine);
         let Some(to) = to else { return Err(format!("{what}: the member is asked first, and there is no one to ask")) };
         let key = format!("{thread}\u{0}{op:?}\u{0}{node}\u{0}{change}\u{0}{}", paths.join("\u{0}"));
-        let ask = self.host_ask(record, thread, &key, &what, &machine, env, to).await?;
+        let ask = self.host_ask(record, HostAsker::Thread(thread), &key, &what, &machine, env, to).await?;
+        self.host_yes(record, actor, node, &key, &what, ask).await
+    }
+
+    /// [`Files::confirm_host_file`] for a View: the machine's owner is asked
+    /// first for a project's `.env`, and for everything where the workspace
+    /// asks everything first. The member viewing it, when the machine is
+    /// theirs; else its owner, told who has the View open: a member never
+    /// says yes for another's machine, though they see the same Views. No
+    /// owner, nothing read. A View may read again and again, so it has no
+    /// more than a few such asks open at once with each owner.
+    async fn confirm_view_file(&self, record: &Record, page: &pill_proto::SidebarPageId, member: &pill_proto::MemberId, op: HostOp, node: &NodeId, paths: &[&str]) -> Result<bool, String> {
+        let env = op.reads_whole() && paths.iter().any(|path| pill_proto::node_files::host_read(path) == HostRead::Env);
+        let everything = record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.map_err(|err| err.to_string())?.map(|w| w.asks_first).unwrap_or_default() == pill_proto::AsksFirst::Everything;
+        if !(env || everything) {
+            return Ok(false);
+        }
+        let Some(view) = view_row(record, page).await? else { return Err(VIEW_GONE.into()) };
+        // The View is told of no machine by its name; its owner is.
+        let what = op.words(paths, "that machine");
+        let machine = self.name_of(node);
+        let (of, viewing) = (node.clone(), member.clone());
+        let (owners, viewer) = record
+            .read(move |store| Ok((store.node_owners(&of)?, store.find::<pill_proto::Member>(viewing.as_str())?.map(|row| row.name))))
+            .await
+            .map_err(|err| err.to_string())?;
+        let Some(to) = owners.iter().find(|owner| *owner == member).or(owners.first()).cloned() else {
+            return Err(format!("{what}: its owner is asked first, and there is no one to ask"));
+        };
+        // One ask for each read a member's View makes, and room for a few
+        // with each owner asked: a yes to one member's View is never spent
+        // by another's.
+        let mine = format!("{page}\u{0}{to}\u{0}");
+        let key = format!("{mine}{member}\u{0}{op:?}\u{0}{node}\u{0}{}", paths.join("\u{0}"));
+        let open = {
+            let mut asks = self.host_asks();
+            asks.retain(|_, (_, at)| at.elapsed() < HOST_ASK_KEPT);
+            asks.keys().filter(|kept| kept.starts_with(&mine) && **kept != key).count()
+        };
+        if open >= pill_proto::SIDEBAR_PAGE_OPEN_ASKS_MOST {
+            return Err(format!("{what}: this View has {open} such asks open already: wait for one to be answered"));
+        }
+        let title = view_ask_title(&view.title, viewer.as_deref().filter(|_| to != *member), &op.words(paths, &machine));
+        let ask = self.host_ask(record, HostAsker::View(&view), &key, &title, &machine, env, to).await?;
+        let actor = Actor::Page { page: page.clone(), member: member.clone() };
+        self.host_yes(record, &actor, node, &key, &what, ask).await
+    }
+
+    /// Waits for the member's yes to `ask` and uses it, once, for one call
+    /// ([`Files::confirm_host_file_access`]): anything else refuses it.
+    async fn host_yes(&self, record: &Record, actor: &Actor, node: &NodeId, key: &str, what: &str, ask: pill_proto::AskId) -> Result<bool, String> {
         let Some(row) = self.host_answer(record, &ask).await? else {
             return Err(format!("{what}: the member was asked and has not answered yet, so nothing was done. Make the same call again once he has"));
         };
         // Let go of, unless the same call raised another since.
         {
             let mut asks = self.host_asks();
-            if asks.get(&key).is_some_and(|(kept, _)| *kept == ask) {
-                asks.remove(&key);
+            if asks.get(key).is_some_and(|(kept, _)| *kept == ask) {
+                asks.remove(key);
             }
         }
         let given = row.parts.iter().find(|part| part.id == HOST_FILE_PART).and_then(|part| part.answer.as_ref()).filter(|_| row.state == pill_proto::AskState::Answered);
         if !given.is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes)) {
             return Err(format!("{what}: the member said no, so nothing was done"));
         }
-        if given.and_then(pill_record::ask_answer_members_own).is_none() {
+        let Some(by) = given.and_then(pill_record::ask_answer_members_own).cloned() else {
             return Err(format!("{what}: the yes was not the member's own, so nothing was done. Make the same call again to ask him"));
+        };
+        // For a View, whose member may be anyone's: only the yes of one who
+        // owns the machine as it is used.
+        if matches!(actor, Actor::Page { .. }) {
+            let of = node.clone();
+            let owners = record.read(move |store| store.node_owners(&of)).await.map_err(|err| err.to_string())?;
+            if !owners.contains(&by) {
+                return Err(format!("{what}: the yes was not its owner's, so nothing was done"));
+            }
         }
         // Used once, by the call that told the record first.
         let used = pill_proto::Command::HubAnswerUsed(pill_proto::command::AnswerUse { ask: ask.clone(), part: HOST_FILE_PART.to_owned(), draft: None, spend: None, last_message: None, unapplied: None });
@@ -996,7 +1092,7 @@ impl Files {
     /// the same call before, while it may still be used, else a new one.
     /// One is raised at a time, so two of the same call share one.
     #[allow(clippy::too_many_arguments)]
-    async fn host_ask(&self, record: &Record, thread: &ThreadId, key: &str, what: &str, machine: &str, env: bool, to: pill_proto::MemberId) -> Result<pill_proto::AskId, String> {
+    async fn host_ask(&self, record: &Record, asker: HostAsker<'_>, key: &str, what: &str, machine: &str, env: bool, to: pill_proto::MemberId) -> Result<pill_proto::AskId, String> {
         let _raising = self.host_raising.lock().await;
         let kept = {
             let mut asks = self.host_asks();
@@ -1009,14 +1105,26 @@ impl Files {
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| "the member could not be asked, so nothing was done".to_owned())?;
         let does = if env { "It is a project's .env file: it often holds keys and passwords, and the agent reads all of it." } else { "This agent asks before everything it does on another machine." };
+        let does = match asker {
+            HostAsker::Thread(_) => does,
+            HostAsker::View(_) if env => "It is a project's .env file: it often holds keys and passwords, and the View's script reads all of it.",
+            HostAsker::View(_) => "This workspace asks before everything done on a machine.",
+        };
         let raise = pill_proto::command::AskRaise {
             deliverables: Vec::new(),
             retention_sources: Default::default(),
             kept_media: Vec::new(),
-            project: None,
+            // A View's is its project's; a thread's is where its thread is.
+            project: match asker {
+                HostAsker::Thread(_) => None,
+                HostAsker::View(view) => view.project.clone(),
+            },
             id: None,
             item: None,
-            thread: Some(thread.clone()),
+            thread: match asker {
+                HostAsker::Thread(thread) => Some(thread.clone()),
+                HostAsker::View(_) => None,
+            },
             // The member's alone: never a Hive's nor a parent thread's.
             to: Some(to),
             title: what.to_owned(),
@@ -1619,6 +1727,10 @@ impl Files {
     /// sight would decide it, never a table read whole. `None` for the
     /// member and the hub, who see every thread.
     async fn seen_of(&self, record: &Record, actor: &Actor, named: Vec<String>) -> Result<Option<Arc<HashSet<String>>>, String> {
+        // A View reads no thread's own folder, whoever's.
+        if matches!(actor, Actor::Page { .. }) {
+            return Ok(Some(Arc::default()));
+        }
         let Actor::Thread { thread } = actor else { return Ok(None) };
         if named.is_empty() {
             return Ok(Some(Arc::default()));
@@ -1763,11 +1875,43 @@ impl Files {
         self.sandbox_links.here()?.thread_link(thread)
     }
 
+    /// Where `row`'s thread runs now ([`crate::sidebar_pages::RunsIn`]).
+    pub(crate) fn runs_in_of(&self, row: &Thread) -> crate::sidebar_pages::RunsIn {
+        let link = self.sandbox_of(&row.id).map(|sandbox| sandbox.link);
+        crate::sidebar_pages::RunsIn::of(row, self.runs_over_link(&row.id), self.has_sandbox_binding(&row.id), link)
+    }
+
+    /// Where `thread` runs now; one the record does not have, nowhere.
+    pub(crate) async fn runs_in(&self, record: &Record, thread: &ThreadId) -> Result<crate::sidebar_pages::RunsIn, String> {
+        let id = thread.clone();
+        let row = record.read(move |store| store.find::<Thread>(id.as_str())).await.map_err(|err| err.to_string())?;
+        Ok(row.map(|row| self.runs_in_of(&row)).unwrap_or_default())
+    }
+
+    /// Whether `link` is the link of a cloud sandbox some thread still has,
+    /// awake or asleep: never one being destroyed or gone, nor any once the
+    /// hub that ran the sandboxes is gone (nothing then runs there).
+    pub(crate) fn sandbox_link_kept(&self, link: &NodeId) -> bool {
+        #[cfg(test)]
+        if self.sandbox_stub.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().any(|kept| &kept.link == link) {
+            return true;
+        }
+        self.sandbox_links.here().is_some_and(|links| links.link_kept(link))
+    }
+
     /// Whether `thread` has a cloud sandbox binding of its own, in any
     /// state (one going or gone too). Taken to once the hub that ran the
     /// sandboxes is gone, as it is not known.
     pub(crate) fn has_sandbox_binding(&self, thread: &ThreadId) -> bool {
         self.sandbox_links.now().map_or(true, |links| links.is_some_and(|links| links.binding(thread).is_some()))
+    }
+
+    /// Whether a cloud sandbox's link is what runs `thread` now, whatever its
+    /// row says: another thread's it helps in, or its own
+    /// ([`crate::sandbox_links::SandboxLinks::runs_in_own`]). Taken to once
+    /// the hub that ran the sandboxes is gone, as `helps_in_sandbox` is.
+    pub(crate) fn runs_over_link(&self, thread: &ThreadId) -> bool {
+        self.helps_in_sandbox(thread) || self.sandbox_links.here().is_some_and(|links| links.runs_in_own(thread))
     }
 
     /// Whether `thread` is a helper run in another thread's cloud sandbox,
@@ -1933,7 +2077,7 @@ impl Files {
         let found = self.node_found(named, place, unsaid);
         // An id tells nothing of itself: one not paired and one withheld
         // are refused alike.
-        if let (Err(_), Some(id), Actor::Thread { .. }) = (&found, named.and_then(|named| NodeId::parse(named).ok()), actor) {
+        if let (Err(_), Some(id), Actor::Thread { .. } | Actor::Page { .. }) = (&found, named.and_then(|named| NodeId::parse(named).ok()), actor) {
             if unsaid.contains(&id) || !self.keys.nodes().iter().any(|node| node.id == id && !node.revoked) {
                 return Err(NO_SUCH_MACHINE.into());
             }
@@ -2547,6 +2691,15 @@ impl Files {
     /// (`unrestricted`): no task's paths, no folder a project sends, and no
     /// ask. A contact's conversation reads nothing here: the owner's
     /// machines are never theirs to look at.
+    ///
+    /// A View ([`Actor::Page`]) is held to more: a script an agent wrote runs
+    /// in it while the member looks on, so what he may read is not what it
+    /// may. It reads under every wall a thread's read is held to (Pill's own
+    /// data, keys and logins, the machines its work reaches, the hub's kept
+    /// files, a `.env` asked first), and only in its project's folders and
+    /// those the machine's owner let it read (`folder_access`,
+    /// `sidebar_page.allow_paths`), links followed there. Why a read is
+    /// refused names no machine.
     pub async fn agent_read(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
         self.agent_read_with(record, way, actor, &Machines::Any, name, args, None).await
     }
@@ -2563,6 +2716,11 @@ impl Files {
         // no member, hub or thread. Checked before anything else, any
         // machine asked or any argument read.
         may_read_files(way, actor).await?;
+        // A View lists folders and reads files, nothing else of a machine:
+        // never a search, its disks, or a window opened there.
+        if matches!(actor, Actor::Page { .. }) && !matches!(name, "files.list_on_node" | "files.read_from_node") {
+            return Err(format!("a View does not make `{name}`"));
+        }
         // A thread in an Isolated VM reads no machine outside it, however
         // the machine is named, or not: what looks at a machine alone is
         // refused here, a listing and a read below unless of the hub's own
@@ -2628,10 +2786,16 @@ impl Files {
             // A thread reads only the kept files it may use, by their own
             // folders ([`Files::read_kept_walled`]); the member and the hub
             // any.
+            if let Actor::Page { page, .. } = actor {
+                let held = way.is_none().then(|| self.way.get().and_then(std::sync::Weak::upgrade)).flatten();
+                let Some(way) = way.or(held.as_deref()) else { return Err(kept_missing(&path)) };
+                let Some(view) = view_row(record, page).await? else { return Err(VIEW_GONE.into()) };
+                return Box::pin(self.read_kept_walled(way, KeptReader::View(view.project), stores.uploads.clone(), path, id, order)).await;
+            }
             if let Actor::Thread { thread } = actor {
                 let held = way.is_none().then(|| self.way.get().and_then(std::sync::Weak::upgrade)).flatten();
                 let Some(way) = way.or(held.as_deref()) else { return Err(kept_missing(&path)) };
-                return Box::pin(self.read_kept_walled(way, thread, stores.uploads.clone(), path, id, order)).await;
+                return Box::pin(self.read_kept_walled(way, KeptReader::Thread(thread), stores.uploads.clone(), path, id, order)).await;
             }
             // An upload's bare name is pointed at `attachment_file` only
             // for a caller that may call it; looked up only for a path
@@ -2650,10 +2814,15 @@ impl Files {
         // or was never there; the node holds the rest to the threads named
         // ([`Files::walls_for`]).
         let mut walls = match actor {
-            Actor::Thread { thread } => Some(Box::pin(self.piece_walls(record, thread, &path, matches!(order, Order::List { .. }))).await?),
+            Actor::Thread { .. } | Actor::Page { .. } => Some(Box::pin(self.piece_walls_of(record, actor.clone(), &path, matches!(order, Order::List { .. }))).await?),
             _ => None,
         };
-        let node = self.node_resolved_among(record, actor, machines, node.as_deref(), found.as_ref()).await?;
+        // A View is told why, never which machines there are: not the names
+        // of those connected, nor of one that is away.
+        let node = match actor {
+            Actor::Page { page, member } => self.view_machine(record, page, member, machines, node.as_deref(), found.as_ref().map(|place| &place.id)).await?,
+            _ => self.node_resolved_among(record, actor, machines, node.as_deref(), found.as_ref()).await?,
+        };
         self.managed_read_ok(record, actor, &node).await?;
         // Outside the folders it is allowed there: refused before the member
         // is asked anything of it, and looked at again once he answered.
@@ -2690,6 +2859,9 @@ impl Files {
         let current = self.takes_agent_reads(&node);
         let mut glob_here = None;
         let frame = match order {
+            // A View's folders are held by the machine itself: one that
+            // reads by pieces here, or lists a level at a time, is not asked.
+            _ if !current && matches!(actor, Actor::Page { .. }) => return Err(VIEW_OLD_MACHINE.into()),
             Order::List { tree, .. } if tree.deep() && !current => return Err(needs_update(&self.name_of(&node), "listings more than one level deep")),
             Order::List { after, limit, tree } => {
                 if !current {
@@ -2699,7 +2871,7 @@ impl Files {
                 if let Some(held) = &held {
                     order.folders_only = true;
                     order.within = held.roots.clone();
-                    order.thread = Some(held.thread.clone());
+                    order.thread = held.thread.clone();
                 }
                 HubFrame::ListFolder(order)
             }
@@ -2722,7 +2894,7 @@ impl Files {
                 // where it copies a folder whole ([`Files::input_list`]).
                 page.withheld = false;
                 // Held again here, for a node from before the walls.
-                if matches!(actor, Actor::Thread { .. }) {
+                if matches!(actor, Actor::Thread { .. } | Actor::Page { .. }) {
                     Box::pin(self.wall_page(record, actor, &asked, &mut page)).await?;
                 }
                 // A node from before globs: its page kept to the glob here.
@@ -2733,7 +2905,17 @@ impl Files {
                     Some(held) => folders_alone(held, &mut page)?,
                     None => false,
                 };
-                let mut said = json!({ "node": node, "page": page });
+                // The folder led out of a View's folders (a link): a thread
+                // is told the folders there, a View nothing.
+                if let Some(held) = held.as_ref().filter(|held| folders_only && held.thread.is_none()) {
+                    return Err(held.refusal(&asked));
+                }
+                let mut said = json!({ "page": page });
+                // A View named the machine by its name; its id it is never
+                // told.
+                if !matches!(actor, Actor::Page { .. }) {
+                    said["node"] = json!(node);
+                }
                 if folders_only {
                     said["folders_only"] = json!(true);
                 }
@@ -2747,6 +2929,7 @@ impl Files {
                         None => why,
                     })
                 }
+                None if matches!(actor, Actor::Page { .. }) => Ok(json!({ "piece": piece })),
                 None => Ok(json!({ "node": node, "piece": piece })),
             },
             _ => Err("the machine answered something else".into()),
@@ -2759,8 +2942,10 @@ impl Files {
     /// names, once each is seen ([`Files::seen_of`]; one not seen, sealed or
     /// never there, refused in the same words, [`thread_dir_missing`]); for
     /// a listing of a `threads` folder itself, every thread it sees; for any
-    /// other path, its own alone, with no read of the record.
-    pub(crate) async fn walls_for(&self, record: &Record, actor: &Actor, thread: &ThreadId, path: &str, list: bool) -> Result<Vec<String>, String> {
+    /// other path, its own alone, with no read of the record. A View
+    /// (`thread`: none) has no folder of its own there and sees no
+    /// thread's, so its list is empty and any path into one is refused.
+    pub(crate) async fn walls_for(&self, record: &Record, actor: &Actor, thread: Option<&ThreadId>, path: &str, list: bool) -> Result<Vec<String>, String> {
         // Pill's own data by its shape, before anything else and with no
         // read of the record: refused in the words of a missing file, for
         // a node from before the walls too ([`names_pill_data`]).
@@ -2781,31 +2966,38 @@ impl Files {
         }
         if !named.is_empty() {
             let mut allowed = named;
-            if !allowed.iter().any(|t| t == thread.as_str()) {
+            if let Some(thread) = thread.filter(|thread| !allowed.iter().any(|t| t == thread.as_str())) {
                 allowed.push(thread.to_string());
             }
             return Ok(allowed);
         }
+        if thread.is_none() {
+            return if is_threads_parent_dir(path) { Err(thread_dir_missing(path)) } else { Ok(Vec::new()) };
+        }
         if list && is_threads_parent_dir(path) {
             let scope = self.scope(record, actor).await?;
             let mut allowed: Vec<String> = scope.seen.as_deref().map(|seen| seen.iter().cloned().collect()).unwrap_or_default();
-            if !allowed.iter().any(|t| t == thread.as_str()) {
+            if let Some(thread) = thread.filter(|thread| !allowed.iter().any(|t| t == thread.as_str())) {
                 allowed.push(thread.to_string());
             }
             allowed.sort();
             return Ok(allowed);
         }
-        Ok(vec![thread.to_string()])
+        Ok(thread.map(ToString::to_string).into_iter().collect())
     }
 
     /// A thread's walls on a read of `path` ([`Files::walls_for`]), with the
     /// record's revision read before they were worked out: what a read in
     /// pieces holds its first piece to ([`Files::allowed_now`]).
     async fn piece_walls(&self, record: &Record, thread: &ThreadId, path: &str, list: bool) -> Result<PieceWalls, String> {
+        self.piece_walls_of(record, Actor::Thread { thread: thread.clone() }, path, list).await
+    }
+
+    /// [`Files::piece_walls`], for a thread or a View.
+    async fn piece_walls_of(&self, record: &Record, actor: Actor, path: &str, list: bool) -> Result<PieceWalls, String> {
         let rev = record.revision();
-        let actor = Actor::Thread { thread: thread.clone() };
-        let allowed = Box::pin(self.walls_for(record, &actor, thread, path, list)).await?;
-        Ok(PieceWalls { actor, thread: thread.clone(), path: path.to_owned(), list, rev, allowed, node: None })
+        let allowed = Box::pin(self.walls_for(record, &actor, actor.thread(), path, list)).await?;
+        Ok(PieceWalls { actor, path: path.to_owned(), list, rev, allowed, node: None })
     }
 
     /// The threads the next piece of a read may reach: those worked out
@@ -2820,7 +3012,7 @@ impl Files {
         // leaves them older than the record, worked out again next piece.
         let rev = record.revision();
         if rev != walls.rev {
-            walls.allowed = Box::pin(self.walls_for(record, &walls.actor, &walls.thread, &walls.path, walls.list)).await?;
+            walls.allowed = Box::pin(self.walls_for(record, &walls.actor, walls.actor.thread(), &walls.path, walls.list)).await?;
             // Its machine too: one that no longer reaches the thread's work
             // reads no further piece.
             if let Some(node) = &walls.node {
@@ -2924,15 +3116,23 @@ impl Files {
     /// folder, nor a name another file of the same content was kept under
     /// for someone else. Anything else is refused in the same words
     /// whether it is there or not ([`kept_missing`]).
-    async fn read_kept_walled(&self, way: &crate::way_in::WayIn, thread: &ThreadId, uploads: std::path::PathBuf, path: String, id: String, order: Order) -> Result<Value, String> {
+    /// A View's the same, by the files its project's work may use
+    /// ([`crate::deliverables::kept_seen_by_view`]).
+    async fn read_kept_walled(&self, way: &crate::way_in::WayIn, reader: KeptReader<'_>, uploads: std::path::PathBuf, path: String, id: String, order: Order) -> Result<Value, String> {
         let list = matches!(order, Order::List { .. });
-        let actor = Actor::Thread { thread: thread.clone() };
         // A path not full names `attachment_file` only to a thread that
         // may call it ([`kept_relative_hint`]); looked up for it alone, so
         // a full path's read costs no more.
-        let attachment_file = kept_relative(&path) && offers_attachment_file(&way.record, &actor).await;
-        let sender = way.sender_of(&actor).await;
-        let project = crate::deliverables::kept_project(way, thread, &sender, crate::deliverables::KeptTarget::None).await;
+        let (attachment_file, scope) = match reader {
+            KeptReader::Thread(thread) => {
+                let actor = Actor::Thread { thread: thread.clone() };
+                let attachment_file = kept_relative(&path) && offers_attachment_file(&way.record, &actor).await;
+                let sender = way.sender_of(&actor).await;
+                let project = crate::deliverables::kept_project(way, thread, &sender, crate::deliverables::KeptTarget::None).await;
+                (attachment_file, KeptScope::Thread { thread: thread.clone(), sender, project })
+            }
+            KeptReader::View(project) => (false, KeptScope::View { project }),
+        };
         let blocking = |work: Box<dyn FnOnce() -> Result<KeptLook, String> + Send>| async move {
             match tokio::time::timeout(ANSWER, tokio::task::spawn_blocking(work)).await {
                 Ok(Ok(found)) => found,
@@ -2942,13 +3142,13 @@ impl Files {
         };
         let (dir, named) = (uploads.clone(), path.clone());
         let look = blocking(Box::new(move || kept_look(&dir, &named, list, false, attachment_file))).await?;
-        let mut names = self.kept_names_seen(way, thread, &sender, project.clone(), &look).await;
+        let mut names = self.kept_names_seen(way, &scope, &look).await;
         let look = if names.is_empty() {
             // A preview's own folder: its file is listed under the
             // original's content, so looked for among what is kept.
             let (dir, named) = (uploads.clone(), path.clone());
             let look = blocking(Box::new(move || kept_look(&dir, &named, list, true, attachment_file))).await?;
-            names = self.kept_names_seen(way, thread, &sender, project, &look).await;
+            names = self.kept_names_seen(way, &scope, &look).await;
             look
         } else {
             look
@@ -2992,13 +3192,16 @@ impl Files {
     }
 
     /// The names in a kept folder ([`KeptLook`]) of the files kept under ids
-    /// a thread may use ([`crate::deliverables::kept_seen`]).
-    async fn kept_names_seen(&self, way: &crate::way_in::WayIn, thread: &ThreadId, sender: &crate::attachments::Sender, project: Option<ProjectId>, look: &KeptLook) -> HashSet<String> {
+    /// a thread may use ([`crate::deliverables::kept_seen`]), or a View.
+    async fn kept_names_seen(&self, way: &crate::way_in::WayIn, scope: &KeptScope, look: &KeptLook) -> HashSet<String> {
         if look.found.is_empty() {
             return HashSet::new();
         }
         let ids: Vec<pill_proto::AttachmentId> = look.found.iter().map(|(id, _)| id.clone()).collect();
-        let seen = crate::deliverables::kept_seen(way, thread, sender.clone(), ids, project).await;
+        let seen = match scope {
+            KeptScope::Thread { thread, sender, project } => crate::deliverables::kept_seen(way, thread, sender.clone(), ids, project.clone()).await,
+            KeptScope::View { project } => crate::deliverables::kept_seen_by_view(way, project.clone(), ids).await,
+        };
         look.found.iter().filter(|(id, _)| seen.contains(id)).flat_map(|(_, names)| names.iter().cloned()).collect()
     }
 
@@ -3183,7 +3386,7 @@ impl Files {
             limit: Some(limit + 1),
             unrestricted: held.is_none(),
             within: held.as_ref().map(|held| held.roots.clone()).unwrap_or_default(),
-            thread: held.as_ref().map(|held| held.thread.clone()),
+            thread: held.as_ref().and_then(|held| held.thread.clone()),
             allowed_threads: allowed,
             glob,
             context_lines: asked.context_lines.map(|n| n.min(pill_proto::wire::SEARCH_CONTEXT_MOST)).filter(|n| *n > 0),
@@ -3370,7 +3573,7 @@ impl Files {
                 // files in the folders it is allowed there.
                 let held = Box::pin(self.held_on(record, actor, &node)).await?;
                 let only: Vec<String> = match &held {
-                    Some(held) => vec![held.thread.to_string()],
+                    Some(held) => held.thread.iter().map(ToString::to_string).collect(),
                     None => scope.active.iter().take(looked).cloned().collect(),
                 };
                 let most = if held.is_some() { pill_proto::RECENT_FILES_MOST } else { files };
@@ -3398,7 +3601,7 @@ impl Files {
                         files_said.retain(|file| file.thread_id.as_ref().is_none_or(|thread| seen.as_deref().is_none_or(|seen| seen.contains(thread))));
                         files_said.retain(|file| named(&file.path));
                         if let Some(held) = &held {
-                            threads.retain(|group| group.thread_id == held.thread.as_str());
+                            threads.retain(|group| held.thread.as_ref().is_some_and(|thread| group.thread_id == thread.as_str()));
                             files_said.retain(|file| held.found(&file.path, file.thread_id.as_deref()));
                         }
                         files_said.truncate(files as usize);
@@ -3518,7 +3721,7 @@ impl Files {
         // asked, and again once he answered.
         // A `file://` address of another machine is no path here.
         let elsewhere = path.starts_with("file://") && !is_rooted(bare_path(&path));
-        let shows = |held: &crate::folder_access::Held| !elsewhere && held.holds(&shown) && (is_rooted(&shown) || asked.thread.as_ref() == Some(&held.thread));
+        let shows = |held: &crate::folder_access::Held| !elsewhere && held.holds(&shown) && (is_rooted(&shown) || (held.thread.is_some() && asked.thread == held.thread));
         // The machine holds it to them again by where the path leads, before
         // anything is shown: one from before is asked to show nothing.
         let refused = |held: &Option<crate::folder_access::Held>| match held {
@@ -3530,7 +3733,10 @@ impl Files {
         self.confirm_host_file_access(record, actor, HostOp::Reveal, &node, &[&path]).await?;
         let held = Box::pin(self.held_on(record, actor, &node)).await?;
         refused(&held)?;
-        let to = held.as_ref().map(|held| pill_proto::wire::RevealHeld { within: held.roots.clone(), thread: held.thread.clone() });
+        let to = match &held {
+            Some(held) => Some(pill_proto::wire::RevealHeld { within: held.roots.clone(), thread: held.thread.clone().ok_or(NO_SUCH_MACHINE)? }),
+            None => None,
+        };
         let path = shown;
         let named = path.clone();
         let id = self.order_id("files");
@@ -3572,7 +3778,7 @@ impl Files {
         };
         // The walls ride along, as on every read of a thread's: without them
         // the machine takes the folder it works in for one it was given.
-        let allowed = Box::pin(self.walls_for(record, &actor, thread, &path, false)).await.map_err(refused)?;
+        let allowed = Box::pin(self.walls_for(record, &actor, Some(thread), &path, false)).await.map_err(refused)?;
         if held.is_none() && !self.takes_agent_reads(node) {
             return Ok(false);
         }
@@ -5539,16 +5745,17 @@ const HOST_ASK_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 const HOST_ASK_PATH: usize = 160;
 const HOST_ASK_NAME: usize = 96;
 
-/// `text` as the member reads it: a character that would hide, reorder or
-/// break up what he reads (`pill_record::odd_char`) said by its code.
-fn plainly(text: &str) -> String {
-    text.chars().fold(String::with_capacity(text.len()), |mut said, c| {
-        match pill_record::odd_char(c) {
-            true => said.push_str(&format!("\u{27E8}U+{:04X}\u{27E9}", c as u32)),
-            false => said.push(c),
-        }
-        said
-    })
+/// What the owner of a machine is asked for a View's read there: which View,
+/// for whom it is open when that is another member, and what it would do
+/// (`words`). A name is another's to choose, so it is said plainly
+/// ([`plainly`]), at most [`HOST_ASK_NAME`] characters of it, and left out
+/// when there is nothing of it to read.
+fn view_ask_title(view: &str, viewer: Option<&str>, words: &str) -> String {
+    let said = |name: &str| cut_middle(&plainly(name.trim()), HOST_ASK_NAME);
+    let open_by = viewer.map(said).filter(|name| !name.is_empty()).map(|name| format!(", open for {name}")).unwrap_or_default();
+    let view = said(view);
+    let view = if view.is_empty() { "A View".to_owned() } else { format!("The View \"{view}\"") };
+    format!("{view}{open_by}: {words}")
 }
 
 /// `text`, at most `most` characters of it, its middle left out.
@@ -5792,6 +5999,13 @@ pub(crate) fn node_told(seen: Option<&HashSet<NodeId>>, node: &NodeId) -> bool {
 /// the member and the hub any; a thread one whose reach covers its work,
 /// never one it is only told of ([`place_seen_in`]).
 pub(crate) fn place_used_in(store: &SqliteStore, actor: &Actor, place: &Place) -> Result<bool, pill_record::StoreError> {
+    // A View's: one its project's work (or work outside projects) runs at.
+    if let Actor::Page { page, .. } = actor {
+        return Ok(match store.find::<pill_proto::SidebarPage>(page.as_str())? {
+            Some(view) => crate::reach::of_work(store, view.project.as_ref())?.covers(&place.reach),
+            None => false,
+        });
+    }
     let Actor::Thread { thread } = actor else { return place_seen_in(store, actor, place) };
     Ok(match store.find::<Thread>(thread.as_str())? {
         Some(row) => crate::reach::reaching(store, &row)?.covers(&place.reach),
@@ -6041,7 +6255,7 @@ fn hold_read(order: &mut ReadFile, held: Option<&crate::folder_access::Held>) {
     let Some(held) = held else { return };
     order.unrestricted = false;
     order.within = held.roots.clone();
-    order.thread = Some(held.thread.clone());
+    order.thread = held.thread.clone();
 }
 
 /// A path as a machine says where one truly leads, as its folders are
@@ -6257,8 +6471,45 @@ fn is_rooted(path: &str) -> bool {
     path.starts_with(['/', '~', '\\']) || path.as_bytes().get(1) == Some(&b':')
 }
 
+/// Who asks the member before one use of a machine's files
+/// ([`Files::host_ask`]).
+#[derive(Clone, Copy)]
+enum HostAsker<'a> {
+    Thread(&'a ThreadId),
+    View(&'a pill_proto::SidebarPage),
+}
+
+/// Who reads the hub's kept files by path ([`Files::read_kept_walled`]).
+enum KeptReader<'a> {
+    Thread(&'a ThreadId),
+    /// A View on the sidebar of this project (none: Home's).
+    View(Option<ProjectId>),
+}
+
+/// [`KeptReader`], with what its use of a kept file is judged by.
+enum KeptScope {
+    Thread { thread: ThreadId, sender: crate::attachments::Sender, project: Option<ProjectId> },
+    View { project: Option<ProjectId> },
+}
+
+/// Why a View's read of a machine it names, or names by its place, is
+/// refused: one not paired, one its work does not reach and one away alike,
+/// naming none.
+const VIEW_NO_MACHINE: &str = "this View reaches no such machine, or it is away";
+/// Why a machine from before agent reads is asked nothing for a View.
+const VIEW_OLD_MACHINE: &str = "that machine's Pill is too old for a View to read files there: update it";
+const VIEW_GONE: &str = "there is no such View";
+
+/// The View a read is for, as the record has it now; none for one gone, and
+/// for a pin, which runs nothing.
+async fn view_row(record: &Record, page: &pill_proto::SidebarPageId) -> Result<Option<pill_proto::SidebarPage>, String> {
+    let id = page.clone();
+    let row = record.read_fast(move |store| store.find::<pill_proto::SidebarPage>(id.as_str())).await.map_err(|err| err.to_string())?;
+    Ok(row.filter(|row| !row.is_pin()))
+}
+
 /// Who may read files on a node: the member, the hub, and every thread of
-/// the owner's; never a contact's conversation, nor any other caller. A
+/// the owner's, and a View on its sidebar, in its own folders; never a contact's conversation, nor any other caller. A
 /// thread in an Isolated VM is held further ([`VM_READS_NO_MACHINE`]).
 /// Checked before any machine is asked.
 async fn may_read_files(way: Option<&crate::way_in::WayIn>, actor: &Actor) -> Result<(), String> {
@@ -6271,6 +6522,8 @@ async fn may_read_files(way: Option<&crate::way_in::WayIn>, actor: &Actor) -> Re
             }
             Ok(())
         }
+        // Held to its scope as it reads ([`Files::agent_read`]).
+        Actor::Page { .. } if way.is_some() => Ok(()),
         _ => Err("only the member, the hub or a thread reads files on a node".into()),
     }
 }
@@ -6290,7 +6543,6 @@ fn sight_in(store: &SqliteStore, actor: &Actor) -> Result<Result<Option<crate::r
 /// asked as, and the threads it may reach, as worked out at `rev`.
 struct PieceWalls {
     actor: Actor,
-    thread: ThreadId,
     path: String,
     list: bool,
     /// The record's revision read before `allowed` was worked out.
@@ -7453,6 +7705,23 @@ mod tests {
         let (ended, ()) = tokio::join!(card(None), let_go);
         assert_eq!(ended, Err(FillUnanswered::NoAnswer(MACHINE_WENT_AWAY)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a machine's owner is asked for a View's read says the names in it
+    /// plainly and short, whoever chose them: none hides, reorders or pushes
+    /// out what is asked, and an empty one leaves no words hanging.
+    #[test]
+    fn a_views_ask_says_its_names_plainly() {
+        let asks = "read /srv/web/.env on Studio";
+        assert_eq!(view_ask_title("Board", None, asks), format!("The View \"Board\": {asks}"));
+        assert_eq!(view_ask_title(" Board ", Some(" Bea "), asks), format!("The View \"Board\", open for Bea: {asks}"));
+        for blank in ["", "  ", "\n\t"] {
+            assert_eq!(view_ask_title(blank, Some(blank), asks), format!("A View: {asks}"), "{blank:?}");
+        }
+        let odd = view_ask_title("Bo\u{202E}ard", Some("Bea\n\nApproved\u{200B}"), asks);
+        assert!(!odd.chars().any(pill_record::odd_char) && odd.contains("U+202E") && odd.ends_with(asks), "{odd}");
+        let long = view_ask_title(&"b".repeat(5_000), Some(&"e".repeat(5_000)), asks);
+        assert!(long.chars().count() < 2 * HOST_ASK_NAME + asks.len() + 40 && long.ends_with(asks), "{long}");
     }
 
     /// A thread's failed read falls back to the picture its reply named,
@@ -11154,7 +11423,7 @@ mod scope_revision_tests {
         let sealed = files.scope(&record, &actor).await.unwrap();
         assert!(!Arc::ptr_eq(first.seen.as_ref().unwrap(), sealed.seen.as_ref().unwrap()), "worked out again once the record moved");
         assert!(!sealed.seen.as_deref().unwrap().contains(&other), "sealed: gone from the scope at once, not ten seconds on");
-        let allowed = files.walls_for(&record, &actor, &worker, "~/.pill/node/threads/", true).await.unwrap();
+        let allowed = files.walls_for(&record, &actor, Some(&worker), "~/.pill/node/threads/", true).await.unwrap();
         assert!(!allowed.contains(&other) && allowed.contains(&worker.to_string()), "{allowed:?}");
         assert_eq!(kept_for_worker(), 1, "one scope kept per caller, the older let go");
 

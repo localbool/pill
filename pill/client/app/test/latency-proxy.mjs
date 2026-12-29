@@ -92,7 +92,8 @@ function frameKind(f) {
  * every command it has seen, with when it was held, forwarded or refused (`Date.now()`, the clock the page's samples use
  * too). `holdRows()` keeps the hub's `rows` frames from the page, in their order, until `releaseRows()` (every other
  * frame, a command's answer included, goes on): what a command changed reaches the page well after its answer, as on a
- * slow line catching up.
+ * slow line catching up. `cut()` takes the page offline: its feed is closed and every dial of it refused, until
+ * `mend()`. The hub itself goes on.
  */
 export async function createLatencyProxy(upstreamPort) {
   const holds = new Map();
@@ -106,6 +107,9 @@ export async function createLatencyProxy(upstreamPort) {
   const marks = new Map();
   const sockets = new Set();
   let lines = 0;
+  /** Whether the page is cut off (`cut`), and the feeds it has open. */
+  let off = false;
+  const feeds = new Set();
   const server = createServer((req, res) => {
     const up = httpRequest({ host: "127.0.0.1", port: upstreamPort, method: req.method, path: req.url, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode ?? 502, answer.headers);
@@ -116,7 +120,8 @@ export async function createLatencyProxy(upstreamPort) {
   });
   server.on("connection", (s) => (sockets.add(s), s.on("close", () => sockets.delete(s))));
   server.on("upgrade", (req, client, head) => {
-    if (!req.url?.startsWith("/feed")) return client.destroy();
+    if (off || !req.url?.startsWith("/feed")) return client.destroy();
+    feeds.add(client);
     const key = String(req.headers["sec-websocket-key"] ?? "");
     const up = connect(upstreamPort, "127.0.0.1");
     sockets.add(up);
@@ -124,7 +129,7 @@ export async function createLatencyProxy(upstreamPort) {
     up.on("error", end);
     client.on("error", end);
     up.on("close", () => (sockets.delete(up), client.destroy()));
-    client.on("close", () => up.destroy());
+    client.on("close", () => (feeds.delete(client), up.destroy()));
     // What the browser sends: every frame read; a command a test holds is kept back, the rest go up as they came.
     const fromClient = frameReader((f) => {
       const m = pillMessage(f);
@@ -200,6 +205,15 @@ export async function createLatencyProxy(upstreamPort) {
     port: server.address().port,
     commands,
     lines: () => lines,
+    /** Takes the page offline until `mend`: its feed closed, and each new one refused. */
+    cut() {
+      off = true;
+      for (const c of feeds) c.destroy();
+    },
+    /** Lets the page dial again. */
+    mend() {
+      off = false;
+    },
     /** Keeps the hub's `rows` frames from the page until `releaseRows`. */
     holdRows() {
       downHeld = true;

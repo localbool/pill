@@ -703,17 +703,34 @@ server runs its own commands on that server; one that names a machine, or runs f
 one, is asked. A helper it starts runs on that server too, whatever machine its role names, and is held
 the same.
 
-A script of a View that a thread in any of the three publishes runs on a machine only once the machine's
-owner approves it, remote commands on or not.
+A script of a View that a thread in an Isolated VM, on an Agent-Managed server or in a cloud sandbox
+publishes runs on one of your machines only once the machine's owner approves it, once, in the View. That
+holds on your direct word too, and with remote commands on. A plain script that such a thread publishes to
+run where it runs itself, in its own cloud sandbox or on its own server, stays inside it and needs no
+machine's approval. One there that runs on a schedule, or is given a secret or a sign-in, needs your direct
+word or your approval.
+
+Your approval is to the script you were shown: its text, its machine, its secrets and sign-ins, and its
+schedule. If the View is published again with any of them changed before your approval reaches the hub, the
+hub refuses it and you are asked to look again. An approval pressed while your device is offline is held in
+memory only, never kept to be sent after the app is reopened. An app from before this says nothing of what
+it showed, so the hub refuses its approvals until it is updated.
 
 A thread is held as strictly as the stricter of where it runs next and where it still lives, so one set
 to leave its server or sandbox is held as there until a turn of it runs elsewhere.
 
 A turn placed in an Isolated VM or a cloud sandbox is held as there to its end too, wherever its thread
-is set to run meanwhile. A View's action is a program on one of your machines: no thread in an Isolated
-VM, on an Agent-Managed server or in a cloud sandbox runs one or has one checked, nor does a helper
-working beside such a thread. Those are refused, not asked. You still can, and so can a thread on your
-machine itself.
+is set to run meanwhile. A View's action on one of your machines is a program there: no thread in an
+Isolated VM, on an Agent-Managed server or in a cloud sandbox runs one or has one checked, approved or not,
+nor does a helper working beside such a thread. Those are refused, not asked. A thread in a cloud sandbox
+of its own may run and check an approved action that runs in that same sandbox, and no other. One in a
+sandbox of a provider's pool, which joins as a machine with its own row, runs and checks none, there
+either. You still can run any, and so can a thread on your machine itself, where its work reaches the
+machine.
+
+A refresh that waits for its machine or sandbox to be back is held again as it goes, after a restart of
+the hub too: only the same script, in the same place, and only for someone who asked for it and may still
+run it there. Otherwise it is let go.
 
 **4. The floor.** Always asked, wherever the thread runs and whatever you told it: standing
 approvals (added, changed or replaced), join tokens and pairing, moving the hub, a machine's remote
@@ -1324,7 +1341,8 @@ these from a caller that shows the local key alone, and takes them only from a s
   keeps an app password copies it to the new profile, or the hub hands an OAuth client's secret to the new
   profile's machine. Neither is ever shown;
 - widening which folders threads read and write (`workspace.set_folder_access`, `node.set_folder_access`,
-  `project.set_folder_access`, `thread.allow_paths`), and sending a folder, a credential or a connection with a
+  `project.set_folder_access`, `thread.allow_paths`), or a View reads (`sidebar_page.allow_paths`; taking them
+  back is not held), and sending a folder, a credential or a connection with a
   project's work that it did not send before (`project.set_sent`). Sending less is not held;
 - letting another machine in, with a join token (`node.join_token`), by its key (`node.pair`) or as a server
   an integration runs (`agent_node.attach`), or starting to move the hub (`workspace.move_hub`). Calling a move

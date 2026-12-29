@@ -194,7 +194,7 @@ export function days(ds: unknown): string {
 }
 
 /** "Every 15 minutes", "Every hour", "Every 1 minute and 30 seconds" (only a lone single unit drops its 1); "" when it is not a length. */
-function every(ms: unknown): string {
+export function every(ms: unknown): string {
   const length = span(ms);
   if (!length) return "";
   switch (Math.max(1, Math.round(num(ms)! / SEC))) {

@@ -1317,7 +1317,7 @@ async fn a_helper_left_in_the_vm_is_out_of_it_once_given_a_task_on_the_machine_a
         };
         assert_eq!((result.call.as_str(), result.error.as_deref()), ("c-view", None), "{what}: {result:?}");
         let page = w.hub.record.read(|store| store.all::<pill_proto::SidebarPage>()).await.unwrap().into_iter().find(|page| page.slug == "board").expect("published");
-        let approved = page.approves(&page.actions[0].closure_sha256, &mac);
+        let approved = page.approves(&page.actions[0]);
         assert_eq!((checked, approved), (!parent_in_vm, !parent_in_vm), "{what}: checked on the machine, and approved there: {:?}", page.approved);
     }
 }

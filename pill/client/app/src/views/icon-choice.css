@@ -447,7 +447,6 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   display: grid;
   align-content: center;
 }
-.vw-approve,
 .vw-pickbar,
 .vw-fellback {
   display: flex;
@@ -462,36 +461,144 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   --u-step: var(--u-control);
   --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
 }
-.vw-approve-t {
-  font-weight: 600;
+/* What waits for approval (`ApprovalBar`): one slim bar whatever waits, a flat step over the ground. Its words share one
+   line where the pane has room for both, and stand on two short ones where it has not; they are cut at the end before
+   they push the button. Its facts are one run, a mid-dot between two. */
+.vw-approve {
+  container: vw-approve / inline-size;
+  flex: none;
+  margin: 8px var(--u-gutter) 0;
 }
-.vw-approve-l {
-  display: grid;
-  flex: 1 1 100%;
-  gap: 4px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.vw-approve-l > li {
+.vw-approve-in {
   display: flex;
   align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding-block: 6px;
+  padding-inline: 14px 6px;
+  border-radius: var(--u-r-pill);
+  background: var(--u-panel);
+  --u-surf: var(--u-panel);
+  --u-step: var(--u-control);
+  --u-hover: color-mix(in srgb, var(--u-text) 4%, transparent);
+}
+.vw-approve-in > .u-ic {
+  flex: none;
+  color: var(--u-text-2);
+}
+.vw-approve-t {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
   gap: 12px;
   min-width: 0;
 }
-.vw-approve-n {
+.vw-approve-t > b,
+.vw-approve-f {
   overflow: hidden;
-  font: var(--u-t-code, inherit);
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.vw-approve-m {
-  flex: 1;
+.vw-approve-t > b {
+  font: var(--u-t-name);
+}
+.vw-approve-t > span {
+  display: flex;
+  min-width: 0;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+.vw-approve-f + .vw-approve-f::before {
+  content: "·";
+  margin-inline: 6px;
+}
+.vw-approve-t > .vw-approve-s {
+  display: none;
+}
+@container vw-approve (max-width: 559px) {
+  .vw-approve-t {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+  .vw-approve-t > .vw-approve-d {
+    display: none;
+  }
+  .vw-approve-t > .vw-approve-s {
+    display: flex;
+    font: var(--u-t-small);
+  }
+}
+/* The View, or Refresh, just tried one of them: what it waits for is in the text's own ink. */
+.vw-approve[data-asked] :is(.vw-approve-in > .u-ic, .vw-approve-d, .vw-approve-s) {
+  color: var(--u-text);
+}
+/* Needs approval: what each action may do, on About's rail but closer, 28px a fact: it is read whole before a press, so
+   two actions stand on one phone's screen. Several stand in a group each, its name over its facts and its Approve on the
+   name's line; the button's face ends as far from the group's side as from its top. */
+.vw-sheet.vw-approval .vw-set {
+  padding-block: 8px;
+}
+.vw-sheet.vw-approval .vw-set .u-facts > div > :is(dt, dd) {
+  padding-block: 4px;
+}
+.vw-asks {
+  display: grid;
+  gap: 8px;
+}
+.vw-sheet.vw-approval .vw-asks > .vw-set {
+  padding-top: 0;
+}
+/* With no button under it (nothing in it is the reader's to approve) the last group stands off the sheet's edge as it
+   does off its sides. */
+html:not([data-u-at="phone"]) .vw-approval.vw-approval-read .u-sheet-b {
+  padding-bottom: 20px;
+}
+/* Between two parts of a fact, with its spaces the room the bar's dots have. */
+.vw-dot {
+  margin-inline: 4px;
+}
+/* A secret or a sign-in a line, then who keeps it in the second ink. */
+.vw-given {
+  display: grid;
+}
+.vw-given-f {
   color: var(--u-text-2);
 }
-.vw-approve-l > li[data-asked] .vw-approve-n {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+.vw-ask-h {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: calc(var(--u-tap) + 12px);
+  margin-inline-end: -8px;
+}
+.vw-sheet .vw-ask-h > h3 {
+  flex: 1;
+  min-width: 0;
+  font: var(--u-t-name);
+  overflow-wrap: anywhere;
+}
+.vw-ask-h > .u-btn {
+  flex: none;
+}
+/* Approved while the sheet is open: it keeps its place and its facts, both quiet, and says so where its button was, the
+   words where the button's were. */
+.vw-ask-s {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: var(--u-tap);
+  padding-inline: 12px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+}
+html[data-u-at="phone"] .vw-ask-s {
+  padding-inline: 16px;
+}
+.vw-sheet.vw-approval .vw-set[data-done] :is(h3, dd) {
+  color: var(--u-text-2);
 }
 .vw-pickbar > span:first-child {
   flex: 1;
@@ -579,7 +686,6 @@ html[data-u-at="phone"] .vw-index .vw-ledger > li + li::before {
   .vw-fresh {
     height: 44px;
   }
-  .vw-approve .u-btn,
   .vw-pickbar .u-btn,
   .vw-fellback .u-btn {
     min-height: 44px;

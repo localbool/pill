@@ -1698,7 +1698,7 @@ impl Writes<'_> {
         }
         let mut allowed: Vec<String> = Vec::new();
         for path in &paths {
-            for thread in Box::pin(self.files.walls_for(&way.record, &actor, thread, path, false)).await? {
+            for thread in Box::pin(self.files.walls_for(&way.record, &actor, Some(thread), path, false)).await? {
                 if !allowed.contains(&thread) {
                     allowed.push(thread);
                 }
@@ -1719,7 +1719,7 @@ impl Writes<'_> {
         // is allowed there, which the machine holds it to as well.
         let named: Vec<&str> = paths.iter().map(String::as_str).collect();
         let authority = match Box::pin(self.files.held_to(&way.record, &actor, &node, &named)).await? {
-            Some(held) => WriteAuthority::Agent { allowed_threads: allowed, roots: Some(held.roots), thread: Some(held.thread) },
+            Some(held) => WriteAuthority::Agent { allowed_threads: allowed, roots: Some(held.roots), thread: held.thread },
             None => WriteAuthority::agent(allowed),
         };
         Ok(AgentTarget { node, paths, authority })

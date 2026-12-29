@@ -462,22 +462,38 @@ pub(crate) fn node_owners(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> 
     let live = |member: &MemberId| -> R<bool> { Ok(ctx::get::<Member>(conn, member.as_str())?.is_some_and(|m| !m.revoked)) };
     match row.paired_by {
         Some(member) => Ok(if live(&member)? { vec![member] } else { Vec::new() }),
-        None => Ok(ctx::list::<Member>(conn, "1", &[])?.into_iter().filter(|m| !m.revoked && m.role == MemberRole::Owner).map(|m| m.id).collect()),
+        None => workspace_owners(conn),
     }
 }
 
-/// Whether a publish by `actor` approves, as it is published, an action on
-/// `node`: the workspace asks nothing before commands, the publisher speaks
-/// for a member ([`speaks_for`]) and that member owns the node. A node from
-/// before `paired_by` was kept counts as the owners' only in a workspace of
-/// one member; with more, it is approved explicitly alone. Never for a
-/// thread kept off the bare machine (an Isolated VM, a cloud sandbox, an
-/// Agent-Managed server), but for the sandbox or server it lives on: the
-/// action is a program outside it, so its owner approves each one himself
-/// ([`on_its_own`]). A helper is held as the thread it helps is, unless the
-/// hub placed it on its own node ([`containment::kept_with_helped`]). Held
-/// besides as it was when the hub took its publish ([`Shown::KeptOff`]),
-/// wherever it is by now: the hub checks a View before it is told here.
+/// The workspace's owners.
+pub(crate) fn workspace_owners(conn: &Connection) -> R<Vec<MemberId>> {
+    Ok(ctx::list::<Member>(conn, "1", &[])?.into_iter().filter(|m| !m.revoked && m.role == MemberRole::Owner).map(|m| m.id).collect())
+}
+
+/// The members who say what a View runs on `node`: its owners
+/// ([`node_owners`]); for an id the record keeps no node by (a cloud
+/// sandbox a thread runs in, which is no machine of anyone's and has no
+/// row), the workspace's owners. A node revoked has a row still, and none.
+pub(crate) fn action_approvers(conn: &Connection, node: &NodeId) -> R<Vec<MemberId>> {
+    if ctx::get::<Node>(conn, node.as_str())?.is_some() {
+        return node_owners(conn, node);
+    }
+    workspace_owners(conn)
+}
+
+/// Whether a publish by `actor` may approve, as it is published, an action
+/// on `node` at all: the workspace asks nothing before commands, the
+/// publisher speaks for a member ([`speaks_for`]) and that member owns the
+/// node. A node from before `paired_by` was kept counts as the owners' only
+/// in a workspace of one member; with more, it is approved explicitly
+/// alone. Never, whatever the member told it, for a thread that only reads,
+/// a contact's conversation, or one whose work does not reach the node
+/// (across a sealed compartment's wall, or straddling one), nor for one kept
+/// off the bare machine ([`kept_from`]), now or when the hub took its publish
+/// ([`Shown::KeptOff`]): the hub checks a View before it is told here, and
+/// the thread may be on a machine by then. What else a thread's publish needs
+/// is `reduce::sidebar_page::publish_approver`'s to say.
 pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool> {
     let conn = ctx.conn;
     if matches!(&ctx.shown, Shown::KeptOff { on } if on.as_ref() != Some(node)) {
@@ -485,7 +501,7 @@ pub(crate) fn publisher_owns(ctx: &Ctx, actor: &Actor, node: &NodeId) -> R<bool>
     }
     if let Actor::Thread { thread } = actor {
         let Some(row) = ctx::get::<Thread>(conn, thread.as_str())? else { return Ok(false) };
-        if !on_its_own(ctx, &row, node)? && containment::kept_with_helped(ctx, &row)?.is_some() {
+        if kept_from(ctx, &row, node)? || !thread_reaches(conn, &row, node)? {
             return Ok(false);
         }
     }
@@ -523,7 +539,7 @@ pub(crate) fn publisher_kept_off(ctx: &Ctx, thread: &ThreadId) -> R<Option<Shown
 /// hub placed there itself ([`containment::placed_on_its_node`], walked as
 /// [`containment::kept_with_helped`] is, by [`containment::helped_line`]): one
 /// not there, or more of them than [`HELPER_WALK_LIMIT`], and it is not.
-fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
+pub(crate) fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
     if !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) || !stays_on(ctx, row, node)? {
         return Ok(false);
     }
@@ -548,6 +564,35 @@ fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
 /// ([`containment::left_off_machines`], [`containment::left_in_vm`]).
 fn stays_on(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
     Ok(row.node.as_ref() == Some(node) && !targets::moving_off(ctx, row)? && !targets::in_isolated_vm(ctx, row)? && !containment::left_off_machines(row) && !containment::left_in_vm(row))
+}
+
+/// Whether `row`'s thread is kept off `node` by where it runs: in an
+/// Isolated VM, a cloud sandbox or on an Agent-Managed server, unless `node`
+/// is the sandbox or server it lives on ([`on_its_own`]). An action is a
+/// program outside it, so the machine's owner approves each one himself. A
+/// helper is held as the thread it helps is, unless the hub placed it on its
+/// own node ([`containment::kept_with_helped`]).
+pub(crate) fn kept_from(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
+    Ok(containment::kept_with_helped(ctx, row)?.is_some() && !on_its_own(ctx, row, node)?)
+}
+
+/// Whether `row`'s thread may have a View run anything on `node` as far as
+/// its work goes, wherever it runs ([`kept_from`] says the rest): it does
+/// not only read, is no contact's conversation, and its work reaches the
+/// node, on every side of it
+/// (`pill_proto::targets::machine_reaches`, sealed compartments included;
+/// an Agent-Managed server its own project's alone). The sandbox a provider
+/// keeps as a node is reached by the thread living in it alone.
+pub(crate) fn thread_reaches(conn: &Connection, row: &Thread, node: &NodeId) -> R<bool> {
+    if row.contact_conversation() || crate::reduce::ask::reads_only_in(conn, &row.id)? {
+        return Ok(false);
+    }
+    let Some(on) = ctx::get::<Node>(conn, node.as_str())?.filter(|on| !on.revoked) else { return Ok(false) };
+    if on.sandbox.is_some() {
+        return Ok(row.node.as_ref() == Some(node));
+    }
+    let places = ctx::list::<Place>(conn, "1", &[])?;
+    Ok(pill_proto::targets::machine_reaches(&[], &places, node, Some(&on), false, &crate::derive::reaching(conn, row)?))
 }
 
 /// The member a publish speaks for: the member's own; a thread's, the

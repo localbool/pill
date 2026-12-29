@@ -6,8 +6,8 @@
 //
 // The frame is the S3 runtime's (`mountPage`): the live Dark/Light and frame/pointer tokens pushed in, the member's own
 // store synced across devices, its route kept in the address, the app's overlays for its menus, confirms, selects and
-// toasts, and its approval prompt for an action its machine's owner has not approved. A new version reloads it in
-// place, or waits as "New version ready" while something typed in it is unsaved. A crash, or no `pill.ready()` in
+// toasts, and its approval bar for an action its machine's owner has not approved (`ApprovalBar`). A new version reloads
+// it in place, or waits as "New version ready" while something typed in it is unsaved. A crash, or no `pill.ready()` in
 // 5 s, is told against the version that failed; then the last good version is shown in its place, under a bar that
 // names both (`v3 failed`, `Showing v2`, Retry, Fix with agent). The full fallback (Roll back to the last good
 // version, or Fix with agent: an unsent brief) is shown only with no other version to show, or when that one fails too.
@@ -17,7 +17,7 @@
 //
 // The View is never handed the member's sidebar (#19528 Note 4): its host (`viewHost.ts`) knows this View alone.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Page } from "../kit/Page";
@@ -33,7 +33,7 @@ import { useModel } from "../model";
 import { discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
 import { shownScreen } from "../shell/shownPlace";
 import { ScreenTrail } from "../shell/ScreenTrail";
-import { read, status, the, useRows } from "../sync";
+import { read, the } from "../sync";
 import { hasFeature } from "../features";
 import { mode } from "../theme";
 import { Ic, str } from "../ui";
@@ -47,6 +47,7 @@ import { viewDiscussion } from "./discuss";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewIcon, viewBadges } from "./ViewIcon";
 import { makeHost, notApproved, readOnlyHost } from "./viewHost";
+import { ApprovalBar, useApprovers } from "./ApprovalBar";
 import { DataAge, useDatasets } from "./DataAge";
 import { ViewSwitcher } from "./ViewSwitcher";
 import { dragViewTitle } from "./viewDrag";
@@ -60,7 +61,7 @@ import { DataSourcesSheet } from "./DataSourcesSheet";
 import { SetupHost } from "../settings/integrations/SetupSheet";
 import type { Contracts } from "./contracts";
 import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
-import { approveAction, deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
+import { deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
 import { dataNow, iconOf, kitAt, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
 import { frameFonts } from "./fonts";
@@ -139,7 +140,6 @@ const FOCUS_MOST_MS = 200;
 export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const m = useModel();
   const v = props.view;
-  const nodes = useRows("node", () => ({ kind: "node" }));
   const projectName = () => (v().project ? str(m.projects().find((p) => p.id === v().project)?.name) || null : null);
   const [state, setState] = createSignal<"loading" | "ready" | "fault" | "failed" | "newer">("loading");
   const [fault, setFault] = createSignal<Fault | null>(null);
@@ -152,8 +152,11 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const [preview, setPreview] = createSignal<number | null>(null);
   const [reverting, setReverting] = createSignal(false);
   const [picking, setPicking] = createSignal(false);
-  const [sheet, setSheet] = createSignal<null | "history" | "about" | "rename" | "move" | "sources" | "delete">(null);
+  const [sheet, setSheet] = createSignal<null | "history" | "about" | "rename" | "move" | "sources" | "delete" | "approve">(null);
   const [asked, setAsked] = createSignal<string | null>(null);
+  const approvers = useApprovers();
+  /** An action tried and not approved: named first in the bar until it is, so a View that tries two in turn swaps nothing. */
+  const ask = (action: string) => setAsked((was) => (was !== null && untrack(() => pendingActions(v())).some((a) => a.name === was) ? was : action));
   const [refreshing, setRefreshing] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
   // A menu the View asks for where it was pressed: the app's own context menu, held over the part of the frame on screen
@@ -286,7 +289,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     open: openTarget,
     discuss: (b) => discussBrief(viewDiscussion(untrack(v), b)),
     badge: { offered: () => untrack(() => hasFeature("sidebar_view_badges")), now: () => untrack(() => ({ badge: v().badge, rev: v().rev })) },
-    needsApproval: (a) => setAsked(a),
+    needsApproval: (a) => ask(a),
     onStop: (s) => stops.push(s),
     onContracts: (c) => (contracts = c),
     contractsEnabled: () => untrack(dataSources),
@@ -671,12 +674,20 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const refresh = async () => {
     setRefreshing(true);
     const page = v().id;
-    // "Refreshed" only when every action ran: one waiting for its machine says so, one waiting for approval shows the
-    // bar's Needs approval banner alone.
+    // What one of them needs approved opens under the press itself, before any runs: they may take minutes between them,
+    // and a sheet that came up then would meet whatever the member was pressing. Only for who may approve it: anyone else
+    // has Details in the bar, and no sheet over the View they can do nothing with. One the hub refuses later than that,
+    // as one the View tries by itself, is only named in the bar.
+    const needs = pendingActions({ ...v(), actions: refreshable(v()) }).find((a) => approvers.who(a) === "you");
+    if (needs && sheet() === null) {
+      setAsked(needs.name);
+      setSheet("approve");
+    }
+    // "Refreshed" only when every action ran: one waiting for its machine says so.
     const said = await runRefresh(refreshable(v()), {
       run: (action) => read("sidebar_page.action_run", { page, action }),
       notApproved,
-      asked: (action) => setAsked(action),
+      asked: ask,
     });
     setRefreshing(false);
     void data.reload();
@@ -746,24 +757,6 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     return !!good && good !== v().version;
   };
 
-  const pending = createMemo(() => pendingActions(v()));
-  const machine = (id: string | null) => (id ? str(nodes().find((n) => n.id === id)?.name) || tr("views.screen.itsMachine") : tr("views.screen.itsMachine"));
-  // Only the machine's owner approves what runs on it (the record refuses anyone else): the member who paired it, or a
-  // workspace owner for a machine paired before that was kept. Anyone else sees who it waits for, never an Approve.
-  const members = useRows("member", () => ({ kind: "member" }));
-  const mayApprove = (node: string | null) => {
-    const me = status()?.member;
-    const n = node ? nodes().find((x) => x.id === node) : null;
-    if (!me || !n) return false;
-    const by = str(n.paired_by);
-    return by ? by === me : members().some((x) => x.id === me && x.role === "owner");
-  };
-  const approve = async (action: string) => {
-    const done = await approveAction(v().id, action);
-    if (done.ok) setAsked(null);
-    toast(done.ok ? tr("views.about.approved") : done.why);
-  };
-
   return (
     <div class="main vw-host">
     <Page
@@ -799,7 +792,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           <Show when={refreshable(v()).length && preview() === null}>
             <IconBtn icon="i-loop" label={refreshing() ? tr("viewRows.screen.refreshing") : tr("views.screen.refresh")} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
           </Show>
-          <Menu label={tr("views.screen.viewActions")} trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
+          <Menu label={tr("views.screen.viewActions")} triggerClass="u-ib vw-more" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
         </>
       }
     >
@@ -810,26 +803,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
             <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />
           </div>
         </Show>
-        <Show when={pending().length}>
-          <div class="vw-approve" role="status">
-            <span class="vw-approve-t">{tr("views.screen.needsApproval")}</span>
-            <ul class="vw-approve-l">
-              <For each={pending()}>
-                {(a) => (
-                  <li data-asked={asked() === a.name ? "" : undefined}>
-                    <span class="vw-approve-n">{a.name}</span>
-                    <span class="vw-approve-m">{machine(a.target_node)}</span>
-                    <Show when={mayApprove(a.target_node)} fallback={<span class="vw-tag">{tr("views.screen.ownerApproves")}</span>}>
-                      <Btn kind="quiet" onClick={() => void approve(a.name)}>
-                        {tr("views.screen.approve")}
-                      </Btn>
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Show>
+        <ApprovalBar view={v()} approvers={approvers} asked={asked()} open={sheet() === "approve"} onOpen={(open) => setSheet(open ? "approve" : null)} onApproved={(names) => setAsked((was) => (was !== null && names.includes(was) ? null : was))} />
         <Show when={picking()}>
           <div class="vw-pickbar" role="status">
             <span>{tr("views.screen.pickThePartToChange")}</span>

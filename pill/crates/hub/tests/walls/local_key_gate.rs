@@ -774,6 +774,9 @@ async fn once_a_device_is_paired_the_local_key_reads_on_the_hubs_own_machine_alo
     let sheet = sheet.split('"').find(|word| word.starts_with("del_")).expect("the deliverable").to_owned();
     let page = client.done("sidebar_page.upsert", json!({ "slug": "files", "title": "Files", "html": "<!doctype html><title>Files</title><p>Here</p><script>pill.ready()</script>", "project": project }))["output"].to_string();
     let page = page.split('"').find(|word| word.starts_with("spg_")).expect("the page").to_owned();
+    // A View reads only what it was let: this file, there. So what refuses
+    // its read below is the key it is asked by.
+    client.done("sidebar_page.allow_paths", json!({ "page": page, "node": studio, "paths": ["/srv/a.txt"] }));
 
     let on = |node: &str| {
         vec![
@@ -1083,9 +1086,16 @@ async fn once_a_device_is_paired_the_local_key_runs_nothing_on_another_machine()
     hub.settle().await;
     assert_eq!(there.asked(), Vec::<String>::new(), "nor is it by any of that");
 
-    // The phone does all of it, there.
+    // The phone does all of it, there: a yes to the action as it shows it by
+    // then, published again above.
     for (name, args) in &held {
-        phone.done(name, args.clone()).await;
+        let mut args = args.clone();
+        if *name == "sidebar_page.action_approve" {
+            let views = pages(&mut client);
+            let shown = views.as_array().unwrap().iter().map(|row| &row["row"]).find(|row| row["id"] == page.as_str()).expect("the View");
+            args["expected_closure_sha256"] = shown["actions"][0]["closure_sha256"].clone();
+        }
+        phone.done(name, args).await;
     }
     for (name, args) in &ran {
         phone.read(name, args.clone()).await.unwrap_or_else(|why| panic!("from a paired device, `{name}` {args}: {why}"));

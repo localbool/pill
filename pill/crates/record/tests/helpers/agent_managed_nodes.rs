@@ -326,8 +326,8 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_that_server_alo
     let applied = w.ok(World::agent(&ops), Command::SidebarPageUpsert(publish));
     let Output::SidebarPage { id, .. } = &applied.output else { panic!("not a page: {:?}", applied.output) };
     let page = w.store.find::<SidebarPage>(id.as_str()).unwrap().unwrap();
-    assert!(page.approves(&digest(1), &server));
-    assert!(!page.approves(&digest(2), &machine));
+    assert!(page.approves(page.action("there").unwrap()));
+    assert!(!page.approves(page.action("here").unwrap()));
 }
 
 /// Nor for another server, its own project's included, nor for its own once
@@ -347,7 +347,10 @@ fn a_thread_on_an_agent_managed_server_approves_page_actions_for_no_other_server
     }
     let machine: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "Studio".into(), public_key: digest(40) })));
     let run_at = |w: &mut World, node: &NodeId| w.ok(w.member(), Command::ThreadSetTarget(ThreadSetTarget { thread: ops.clone(), target: Some(target(node)), continue_with: None }));
-    let owns = |w: &World| [&servers[0], &servers[1], &machine].map(|node| w.store.sidebar_page_publisher_owns(&World::agent(&ops), node).unwrap());
+    let owns = |w: &World| [&servers[0], &servers[1], &machine].map(|node| {
+        let action = SidebarPageAction { name: "prs".into(), closure_sha256: digest(0x77), target_node: Some(node.clone()), ..Default::default() };
+        w.store.sidebar_page_publish_approves(&World::agent(&ops), &action, false, &Shown::Unsaid).unwrap()
+    });
     run_at(&mut w, &servers[0]);
     w.hub(Command::HubTurnWanted(TurnWanted { thread: ops.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
     let turn = w.store.find::<Thread>(ops.as_str()).unwrap().unwrap().turn.expect("a turn");

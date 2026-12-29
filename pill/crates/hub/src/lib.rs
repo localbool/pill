@@ -4762,7 +4762,9 @@ mod let_go_tests {
         let (parts, way) = (parts(&hub), hub.way.clone());
         let files = way.files.get().unwrap().clone();
         let gone = Some(String::from(LinksGone));
-        let run = async || crate::sidebar_page_actions::thread_may_run(&way.record, Some(&way), &thread).await;
+        // A View that is not there: what the thread may run is weighed first.
+        let page: pill_proto::SidebarPageId = "spg_01JD0000000000000000000001".parse().unwrap();
+        let run = async || crate::sidebar_page_actions::thread_may_run(&way.record, Some(&way), &thread, &page, "refresh").await;
 
         assert!(matches!(way.places.sandbox_links(), Ok(Some(_))) && way.places.sandbox_links_here().is_some());
         assert!(!files.has_sandbox_binding(&thread) && !files.helps_in_sandbox(&thread));

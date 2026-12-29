@@ -20,3 +20,4 @@ mod pictures;
 mod sealed_file_walls;
 mod thread_files;
 mod thread_send_attached_files;
+mod view_files;

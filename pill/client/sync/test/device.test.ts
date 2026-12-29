@@ -465,6 +465,33 @@ test("on the device: the kinds are saved with the revisions, and a copy from bef
   reopened.close();
 });
 
+test("a yes to a View's action pressed offline is never kept on the device, nor sent after a reload", async () => {
+  const hub = await StandIn.start();
+  try {
+    const thread = (await hub.ask("thread", { title: "A thread" })).id as string;
+    const first = await open({ url: hub.url, token: hub.token, disk: new IdbDisk("view-yes"), ...quick });
+    await assertEqualsRecord(hub, first.engine);
+    await hub.ask("offline", { on: true });
+    await until(() => first.engine.line.state !== "open");
+    first.pill.send("thread.send", { thread, text: "Kept" });
+    const yes = { page: "spg_01JD0000000000000000000001", action: "prs", expected_closure_sha256: `sha256:${"a".repeat(64)}`, expected_schedule_ms: 60_000 };
+    first.pill.send("sidebar_page.action_approve", yes);
+    await until(() => first.pill.status.waiting === 2);
+    await sleep(200);
+    await first.close();
+    assert.deepEqual((await new IdbDisk("view-yes").loadOutbox()).map((c) => c.name), ["thread.send"], "the yes was never written");
+
+    // Opened again, still offline: only what was kept waits to be sent.
+    const second = await open({ url: hub.url, token: hub.token, disk: new IdbDisk("view-yes"), ...quick });
+    await until(() => second.pill.status.waiting === 1);
+    await sleep(200);
+    assert.equal(second.pill.status.waiting, 1);
+    await second.close();
+  } finally {
+    await hub.stop();
+  }
+});
+
 /** A device database an older version wrote a file's piece into: it comes back with its outbox. */
 class StaleUpload extends IdbDisk {
   override async loadFirst() {

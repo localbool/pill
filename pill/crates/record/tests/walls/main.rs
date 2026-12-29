@@ -21,4 +21,5 @@ mod removed_owner_isolation;
 mod turn_containment;
 mod unknown_wall_depth_cap;
 mod unknown_wall_fail_closed;
+mod view_walls;
 mod vm_confinement;

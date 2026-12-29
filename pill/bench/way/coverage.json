@@ -3908,6 +3908,12 @@
       "flat": false,
       "exempt": "Runs one of a View's actions, which only runs once its node's owner has approved it; the golden View declares no action and approving one is the owner's alone."
     },
+    "sidebar_page_allow_paths": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Lets a View read a folder on one of the owner's machines: always asked of that machine's owner, whose own yes alone applies it, and the frozen suite has no machine of the owner's outside the bench's own."
+    },
     "sidebar_page_archive": {
       "kind": "command",
       "core": null,

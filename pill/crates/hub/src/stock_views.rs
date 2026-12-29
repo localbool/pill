@@ -189,7 +189,7 @@ pub async fn publish(
     up: SidebarPageUpsert,
 ) -> Result<pill_proto::Applied, pill_proto::Rejected> {
     let mut command = pill_proto::Command::SidebarPageUpsert(up);
-    let staged = crate::sidebar_pages::stage(record, pages, &pill_proto::Actor::Hub, &mut command).await?;
+    let staged = crate::sidebar_pages::stage(record, pages, &pill_proto::Actor::Hub, &mut command, Default::default()).await?;
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|err| pill_proto::Rejected::Failed { error: format!("no id for the stock publish: {err}") })?;
     let id = format!("stock-view:{}", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -478,6 +478,7 @@ mod tests {
             updated_at: 1,
             versions: Vec::new(),
             approved: Vec::new(),
+            read_grants: Vec::new(),
             origin: Some(SidebarPageOrigin { state, ..spec.origin() }),
             contracts: spec.contracts(),
             rev: Revision::ZERO,
@@ -860,9 +861,9 @@ mod tests {
         // (P2-9): refused in the same words for a View on a sidebar its
         // template is not for and for one not there at all.
         let mut theirs = pill_proto::Command::SidebarPageUpsert(HABITS.upgrade(page.id.clone()));
-        let here = crate::sidebar_pages::stage(&record, &pages, &thread(), &mut theirs).await.unwrap_err().to_string();
+        let here = crate::sidebar_pages::stage(&record, &pages, &thread(), &mut theirs, Default::default()).await.unwrap_err().to_string();
         let mut nowhere = pill_proto::Command::SidebarPageUpsert(HABITS.upgrade("spg_01JD0000000000000000000099".parse().unwrap()));
-        let there = crate::sidebar_pages::stage(&record, &pages, &thread(), &mut nowhere).await.unwrap_err().to_string();
+        let there = crate::sidebar_pages::stage(&record, &pages, &thread(), &mut nowhere, Default::default()).await.unwrap_err().to_string();
         assert_eq!(here, there, "the same refusal, wherever the page is");
         assert!(here.contains("the hub's alone") && !here.contains("Home's sidebar"), "{here}");
         // Its own template's upgrade: taken.

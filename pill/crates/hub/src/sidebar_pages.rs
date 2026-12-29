@@ -507,6 +507,14 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
                 }
             }
             if let Some(actions) = up.actions.as_mut() {
+                // One name, one action: said here too, ahead of the record,
+                // so none is staged, or preflighted, under another's name.
+                for (at, action) in actions.iter().enumerate() {
+                    let name = action.name.trim();
+                    if actions[..at].iter().any(|had| had.name.trim() == name) {
+                        return Err(refused(format!("two actions are named `{name}`")));
+                    }
+                }
                 for action in actions.iter_mut() {
                     let text = match action.script.take() {
                         Some(script) => {
@@ -570,36 +578,81 @@ pub fn prepare_kept(pages: &SidebarPages, actor: &Actor, named: &HashSet<String>
     Ok(staged)
 }
 
+/// Where a thread runs, as the hub knows it: the one reading of it for what
+/// a View's actions are published to, approved on and run on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunsIn {
+    /// In a cloud sandbox: another thread's it helps in, or its own while
+    /// that is what runs it or it lives on no machine. Then no machine is
+    /// its own, whatever its row, role or place still names.
+    pub sandbox: bool,
+    /// That sandbox's link; none while it is being made or let go.
+    pub link: Option<pill_proto::NodeId>,
+}
+
+impl RunsIn {
+    /// `over_link`: what runs it now is a sandbox's link, another thread's
+    /// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]) or its own
+    /// ([`crate::sandbox_links::SandboxLinks::runs_in_own`]), whatever node
+    /// its row names; `bound`: it has a sandbox of its own, in any state;
+    /// `link`: the link of the one it has or helps in. One moved onto a
+    /// machine that has run it since keeps its own sandbox asleep, and runs
+    /// in it no more: its row's node says so.
+    pub fn of(row: &pill_proto::Thread, over_link: bool, bound: bool, link: Option<pill_proto::NodeId>) -> RunsIn {
+        let away = row.node.is_none() && (bound || link.is_some() || row.sandbox_provider.is_some() || row.turn_in_sandbox);
+        let sandbox = over_link || away;
+        RunsIn { sandbox, link: link.filter(|_| sandbox) }
+    }
+}
+
 /// [`prepare`] for the way in: which hashes the page already names is read
 /// from the record first (only for a thread's command that names one
 /// without its bytes), then the bytes are linted, hashed and staged off the
 /// async runtime. None for a command that is no sidebar page's.
-pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command: &mut Command) -> Result<Option<Staged>, Rejected> {
+///
+/// `runs`: where the publishing thread runs, as the hub's own links say it
+/// ([`crate::files::Files::runs_in`]). Its actions run in its sandbox when
+/// they name no machine; that has no row in the record, so only the hub can
+/// say it is that thread's, and no publish names another's. The record is
+/// told whether it runs in one ([`pill_proto::SidebarPageUpsert`]'s
+/// `from_sandbox`), whatever the caller sent there.
+pub async fn stage(record: &Record, pages: &SidebarPages, actor: &Actor, command: &mut Command, runs: RunsIn) -> Result<Option<Staged>, Rejected> {
     if !matches!(command, Command::SidebarPageUpsert(_) | Command::SidebarPageUpdateMeta(_) | Command::SidebarPageDatasetPut(_)) {
         return Ok(None);
     }
     // An action's node: the one it names, there and not revoked; left out,
-    // the publishing thread's node, or for the member's publish the hub's
-    // own. Filled before it is hashed, so its closure names its node.
+    // where the publishing thread runs (its cloud sandbox, else its node),
+    // or for the member's publish the hub's own. A thread kept off the
+    // owner's machines that runs nowhere the hub knows names one itself: it
+    // never falls back to the hub's own machine. Filled before it is
+    // hashed, so its closure names its node.
     if let Command::SidebarPageUpsert(up) = command {
+        up.from_sandbox = runs.sandbox;
         // A pin's actions are refused by `prepare`, never looked up here.
         let pin = up.deliverable.is_some() || up.wiki_page.is_some();
         if let Some(actions) = up.actions.as_mut().filter(|actions| !actions.is_empty() && !pin) {
             let (who, named_nodes): (Actor, Vec<Option<pill_proto::NodeId>>) = (actor.clone(), actions.iter().map(|a| a.target_node.clone()).collect());
             let filled = record
                 .read(move |store| {
-                    let fallback = match &who {
-                        Actor::Thread { thread } => store.find::<pill_proto::Thread>(thread.as_str())?.and_then(|t| t.node),
+                    let row = match &who {
+                        Actor::Thread { thread } => store.find::<pill_proto::Thread>(thread.as_str())?,
                         _ => None,
                     };
-                    let fallback = match fallback {
+                    let kept_off = match &row {
+                        Some(row) => runs.sandbox || crate::file_write::isolated_kind(store, row)?.is_some() || store.thread_kept_with_helped(row)?.is_some(),
+                        None => false,
+                    };
+                    let here = if runs.sandbox { runs.link.clone() } else { row.and_then(|row| row.node) };
+                    let fallback = match here {
                         Some(node) => Some(node),
+                        None if kept_off => None,
                         None => store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.and_then(|w| w.local_node),
                     };
                     let mut out = Vec::new();
                     for named in named_nodes {
                         let node = named.or_else(|| fallback.clone());
                         let live = match &node {
+                            Some(node) if runs.link.as_ref() == Some(node) => true,
                             Some(node) => store.find::<pill_proto::Node>(node.as_str())?.is_some_and(|row| !row.revoked),
                             None => false,
                         };
@@ -822,7 +875,8 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let asker = match actor {
                 Actor::Member { member } => crate::sidebar_page_actions::Asker::Member(member.clone()),
                 Actor::Thread { thread } => {
-                    crate::sidebar_page_actions::thread_may_run(record, with.way, thread).await?;
+                    let asked: pill_proto::SidebarPageActionRunArgs = crate::tool_args::from_args(args.clone()).map_err(shaped(name))?;
+                    crate::sidebar_page_actions::thread_may_run(record, with.way, thread, &asked.page, &asked.action).await?;
                     crate::sidebar_page_actions::Asker::Thread(thread.clone())
                 }
                 _ => return Err("a page's action is run by the member viewing it or a thread that sees it: check it with `sidebar_page_action_preflight`".into()),
@@ -831,13 +885,13 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             let actions = with.way.and_then(|way| way.page_actions.get()).ok_or("this hub runs no page's actions")?;
             // By the hub's local key alone once a device is paired, only an
             // action of the hub's own machine.
-            actions.run(&asked.page, &asked.action, asked.args, asker, &with.machines(record, actor).await?).await
+            actions.run(&asked.page, &asked.action, asked.args, asker, &with.shown).await
         }
         "sidebar_page.action_preflight" => {
             let asked: pill_proto::SidebarPageActionPreflightArgs = crate::tool_args::from_args(args).map_err(shaped(name))?;
             // An approved action's check resolves its interpreter and its
             // dependencies on its machine.
-            crate::sidebar_page_actions::may_preflight(record, with.way, actor).await?;
+            let held = crate::sidebar_page_actions::may_preflight(record, with.way, actor, &asked.page, asked.action.as_deref()).await?;
             let way = with.way.ok_or("a page's actions are checked on the hub")?;
             let actions = way.page_actions.get().ok_or("this hub runs no page's actions")?;
             // A page the caller sees, as `sidebar_page.read` holds it.
@@ -854,6 +908,7 @@ pub async fn read(record: &Record, with: &ReadWith<'_>, actor: &Actor, name: &st
             // asked refuses the check, before any is asked.
             let machines = with.machines(record, actor).await?;
             for action in page.actions.iter().filter(|action| asked.action.as_ref().is_none_or(|only| action.name == *only)) {
+                held.allows(action.target_node.as_ref())?;
                 if let Some(node) = &action.target_node {
                     machines.allow(node)?;
                 }
@@ -1159,20 +1214,20 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 {{/3}}- No orange anywhere (it is the pill.dev logo's alone), no emoji.
 
 ## pill.charts (colorless)
-`pill.charts.bar(el, spec)`, `.stackedBar(el, spec)`, `.line(el, spec)`, `.sparkline(el, spec)`, `.render(el, spec)`, where `spec = { type?, labels?, series: [{ name, values, emphasis?: "primary" | "muted" }], renderer?: "svg" | "canvas", height?, unit?, decimals?, label? }`. There is no color: at most 3 series (`pill.charts.MAX_SERIES`), told apart by tone and dash, labelled directly (no legend). A fixed readout line shows the value under the pointer. No pie, donut, gauge or filled area.
+`pill.charts.bar(el, spec)`, `.stackedBar(el, spec)`, `.line(el, spec)`, `.sparkline(el, spec)`, `.render(el, spec)`, where `spec` is a `ChartSpec`. There is no color: at most 3 series (`pill.charts.MAX_SERIES`), told apart by tone and dash, labelled directly (no legend). A fixed readout line shows the value under the pointer. No pie, donut, gauge or filled area.
 
 ## window.pill
 {{pill.call}}
-- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope: the same collections, the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`, beside those too) with that one row you may see, in any state, never a closed item{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row, follow `next_cursor` with `pill.call("record.rows", …)` instead.
-- `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `get` answers `{ key, value, entry_rev, rev, updated_at? }`: `expectedRev` is the key's own `entry_rev` (0 for a key not set), never `rev` (the hub's revision as it answered). Add `{ scope: "member" }` to any `pill.store` call (`get`, `set`, `delete`, `subscribe`) for the viewing member's own state instead: synced across their devices, read and written by that member alone, never an agent.
-- `window.localStorage` works as in a browser, kept in the viewing member's own store of this View and synced live across their devices (a `storage` event fires when another device changes it), for non-secret UI state only (filters, folded sections, the last tab), never a token or a password. Its limits: a key is 1 to 120 characters with no control character (else `setItem` throws `TypeError`); a value is at most 64 KiB as JSON; at most 500 keys and 256 KiB together, keys and values (else `QuotaExceededError`). These are its own, apart from the 500 `{ scope: "member" }` keys `pill.store` holds. `window.sessionStorage` lasts while the View stays open and is never synced.
-- `pill.auth.status(provider, { scope? })`, `pill.auth.connect(provider, { kind, scope?, label?, loginUrl?, hint? })`, `pill.auth.disconnect(provider, { scope? })`, `pill.auth.subscribe(provider, { scope? }, cb)`: the viewing member signs in once, in a sheet Pill draws over the View (never a form of the View's own): their credentials stay encrypted on their Pill Hub and are never readable by this View's code, nor by another member or an agent. `provider` is 1 to 64 of `a-z`, `0-9`, `_` and `-`; `kind` is `api_key`, `bearer`, `oauth` or `cookies`; `scope` is `page` (this View only, the default) or `workspace` (all their Views; refused for a View in a sealed project); `loginUrl` (`https://` only) is the provider's own page the sheet links to. Each answers how it stands, never a value: `{ connected, provider, scope, kind?, account_label?, updated_at?, expires_at?, expired, version? }`. Use the sign-in only through an action's `auth_refs`.
-- `pill.actions.cached(name)`, `pill.actions.run(name, args?)`, `pill.actions.subscribe(name, cb)`: a named dataset, its content in `data` and how fresh it is in `state` (`fresh`, `stale`, `refreshing`, `failed`, `never-ran`), filled by an action or pushed by an agent or a routine with `sidebar_page_dataset_put`. `run` of an action with a `dataset` answers `{ state, dataset, bytes, ms }` and no `data`: read it with `cached` (or hear it on `subscribe`); one without a `dataset` answers `{ state: "ran", data, ms }`.
-- `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`: `list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`: a folder's entries at `answer.page.entries` (each `{ name, kind, size, modified, hidden }`, `kind` one of `file`, `folder`, `link` or `other`; `answer.page.after` when there are more), a file's content at `answer.piece.text` (or `answer.piece.base64` when it is not text; at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes). Neither reads on by itself: for the next page or piece, use `pill.call("files.list_on_node", { node, path, after: answer.page.after })`, or `pill.call("files.read_from_node", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`. `pill.export.csv({ filename, rows })`, `rows` a list of lists (the first your header) or a list of objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places.
+- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, …, cb)`: rows read through the hub with `record.rows` under this View's own scope: the same collections and fields as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`, beside those too) with that one row you may see, in any state, never a closed item{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row, follow `next_cursor` with `pill.call("record.rows", …)` instead.
+- `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `expectedRev` is the key's own `entry_rev`, as `get` answers it (0 for a key not set), never `rev` (the hub's revision). Add `{ scope: "member" }` to any `pill.store` call for the viewing member's own state instead: synced across their devices, never read or written by another member or an agent.
+- `window.localStorage` works as in a browser, kept in the viewing member's own store of this View and synced live across their devices (a `storage` event fires when another device changes it), for non-secret UI state only (filters, folded sections, the last tab), never a token or a password. Its limits: a key is 1 to 120 characters with no control character (else `setItem` throws `TypeError`); a value is at most 64 KiB as JSON; at most 500 keys and 256 KiB together, keys and values (else `QuotaExceededError`). These are apart from `pill.store`'s own 500 member keys. `window.sessionStorage` lasts while the View stays open and is never synced.
+- `pill.auth.status`, `.connect`, `.disconnect`, `.subscribe`: the viewing member signs in once, in a sheet Pill draws (never a form of the View's own): their credentials stay encrypted on their Pill Hub, never readable by this View's code, nor by another member or an agent. `provider` is 1 to 64 of `a-z`, `0-9`, `_` and `-`; `scope` is `page` (this View only, the default) or `workspace` (all their Views; refused for a View in a sealed project); `loginUrl` (`https://` only) is the provider's own page the sheet links to. Each answers how it stands (`AuthStatus`), never a value. Use the sign-in only through an action's `auth_refs`.
+- `pill.actions.cached(name)`, `pill.actions.run(name, args?)`, `pill.actions.subscribe(name, cb)`: a named dataset, its content in `data` and how fresh it is in `state` (a `DatasetState`), filled by an action or pushed by an agent or a routine with `sidebar_page_dataset_put`. `run` of an action with a `dataset` answers no `data`: read it with `cached` (or hear it on `subscribe`); one without answers `{ state: "ran", data, ms }`.
+- `pill.files.list(node, path)`, `.read(node, path)`, `.pick({ accept?, multiple? })`: `list` and `read` answer in the envelope of a `pill.call` read, `{ tool, read: true, answer }`: a folder's entries at `answer.page.entries` (each `{ name, kind, size, modified, hidden }`, `kind` one of `file`, `folder`, `link` or `other`; `answer.page.after` when there are more), a file's content at `answer.piece.text` (`answer.piece.base64` when it is not text; at most 256 KiB a read, from `answer.piece.offset`, of the file's `answer.piece.size` bytes). Neither reads on by itself: for the next page or piece, use `pill.call("files.list_on_node", { node, path, after: answer.page.after })`, or `pill.call("files.read_from_node", { node, path, offset })` with `offset` at `answer.piece.offset + answer.piece.length`. `pill.export.csv({ filename, rows })`, `rows` lists (the first your header) or objects (a header of every key they name, in order). `node` names a machine by its name (a `places` row's `name`), or `"hub"` for the hub's kept files; `pill.call("files.list_on_node", { place, path })` (or `files.read_from_node`) takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places. A View reads as itself, not as its viewer: its project's own folders (a Home View, none) and, of the hub's kept files, its own project's. For any other folder ask its machine's owner, whose yes lasts: `pill.call("sidebar_page.allow_paths", { node, paths: ["/srv/reports"], why })` (or `place` for `node`) answers `{ ask, state: "asked" }`; or ask as you publish, with `sidebar_page_allow_paths`. Keys, logins and Pill's own data are never read; a `.env` is asked about each time.
 - `pill.dirty(true|false)` and `pill.saved()`: unsaved edits, so the host asks before leaving; search boxes and `[data-pill-transient]` never count.
-- A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates, so a form left to submit does nothing.
-- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
-- `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation behind it (on load, from a timer or a subscription) copies nothing and answers false.
+- A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates.
+- Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm`, `pill.toast`, `pill.select`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
+- `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation (on load, from a timer or a subscription) copies nothing and answers false.
 - `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge, as Icons and badges says. Set it whenever what waits changes. Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `pill.route.set(params)`, `pill.route.subscribe(cb)`: query parameters in the page's URL.
 - `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback throws `TypeError` at once, and the publish's smoke check refuses a page that throws or leaves a rejection unhandled as it starts.
@@ -1303,13 +1358,13 @@ declare const pill: {
 ```
 
 ## Actions (scripts on a node)
-Declare `actions: [{ name, interpreter: "sh"|"py", script, target_node?, timeout_ms?, args_schema?, dataset?, env?, secret_refs?, auth_refs?, stale_after_ms?, schedule_ms? }]`: one file each (`py` with PEP 723 dependencies through `uv`). Its arguments arrive as JSON on stdin (never argv), checked first against `args_schema` (the keywords `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`/`maximum`, `minLength`/`maxLength`, `minItems`/`maxItems`); its stdout is one JSON value (1 MiB at most) that fills `dataset`; stderr's tail goes to `sidebar_page_diagnostics`. `timeout_ms` is 1 s to 2 min (30 s by default); `target_node` defaults to your own node. Name secrets by environment name: `secret_refs: { "GITHUB_TOKEN": "github" }` (a hub secret; `node:<name>` reads the node's keychain), never a value; `env` holds plain values only. `schedule_ms` (1 min to a week) keeps the dataset warm; `stale_after_ms` says when it reads stale. A failed run never replaces the last good data, and a node that is away refreshes when it is back. What runs is hashed whole (script, dependencies, schema, environment, secret names, timeout, node): only that node's owner approves a hash to run there, kept so a revert asks nothing again. A publish with new actions is preflighted on their nodes; run `sidebar_page_action_preflight` yourself after fixing one.
+Declare `actions: [{ name, interpreter: "sh"|"py", script, target_node?, timeout_ms?, args_schema?, dataset?, env?, secret_refs?, auth_refs?, stale_after_ms?, schedule_ms? }]`: one file each (`py` with PEP 723 dependencies through `uv`). Its arguments arrive as JSON on stdin (never argv), checked first against `args_schema` (the keywords `type`, `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`, `minimum`/`maximum`, `minLength`/`maxLength`, `minItems`/`maxItems`); its stdout is one JSON value (1 MiB at most) that fills `dataset`; stderr's tail goes to `sidebar_page_diagnostics`. `timeout_ms` is 1 s to 2 min (30 s by default); `target_node` defaults to where you run: your node, or your own cloud sandbox while it lasts. Name secrets by environment name: `secret_refs: { "GITHUB_TOKEN": "github" }` (a hub secret; `node:<name>` reads the node's keychain), never a value; `env` holds plain values only. `schedule_ms` (1 min to a week) keeps the dataset warm; `stale_after_ms` says when it reads stale. A failed run never replaces the last good data, and a node that is away refreshes when it is back. What runs is hashed whole (script, dependencies, schema, environment, secret names, timeout, node): only that node's owner approves a hash to run there, kept so a revert asks nothing again. Publishing approves a plain action where you run. One on another machine, or with `schedule_ms`, `secret_refs` or `auth_refs`, waits for the owner's yes in the View, unless they told you to in this turn. From a cloud sandbox, an isolated VM or an Agent-Managed server, one on a machine outside it always waits, and you never run or preflight it. A thread that only reads approves none; one waiting still waits when published again. A publish with new actions is preflighted on their nodes; run `sidebar_page_action_preflight` yourself after fixing one.
 
 ### The member's sign-ins (`auth_refs`)
 Name the viewing member's own sign-ins (from `pill.auth.connect`) by environment name: `auth_refs: { "GITHUB": "github" }` (this View's own; `workspace:github` for the one all their Views share, never in a sealed project), at most 8. The run is given `GITHUB` (the key, the bearer or `oauth` access token, or for `cookies` the path of a 0600 cookie jar, also in `GITHUB_COOKIE_JAR`), `GITHUB_TOKEN_TYPE`, `GITHUB_REFRESH_TOKEN` and `GITHUB_EXPIRES_AT` for `oauth`, `GITHUB_HEADERS_FILE` (a JSON object of extra headers) when it has any, and `GITHUB_WRITEBACK_FILE`: write a renewed sign-in there as JSON of the same kind (`{ "kind": "oauth", "access_token": "…", "expires_at": 1900000000000 }`, `expires_at` in milliseconds since the epoch) and Pill keeps it when the run exits 0, unless the member signed in again meanwhile: a field left out keeps its value (a refresh that returns no new `refresh_token` keeps the old one, its headers and label too), and a field Pill does not know (`expires_in`) refuses the whole write-back. A cookie jar the script changed (`curl -b "$GITHUB" -c "$GITHUB"`) is kept on its own. What it prints is scrubbed of every value, a renewed one too. Such an action runs only when the member viewing the View runs it, only on a machine that member owns (on another's it is refused, and their sign-in is never sent), and answers them alone (`{ state: "ran", data }`): it never fills a `dataset` and has no `schedule_ms` (the publish is refused), it is refused while its machine is away, and its failures go back to that member, never to `sidebar_page_diagnostics`. Without a sign-in a run is refused with `auth_required`; one expired that cannot be renewed with `auth_expired`: offer `pill.auth.connect` then.
 
 ## Lint rules (a publish is refused on any)
-Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`: copy with `pill.clipboard.write(text)`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` the contract above does not declare), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). The page runs in a sandbox with no network and no other origin: read everything through `window.pill`.
+Core: raw-color, shadow, gradient (CSS, SVG `<linearGradient>`/`<radialGradient>`, canvas), radius, font, emoji, h1, position-fixed, viewport-height (`100vh`, `dvh`, `svh`, `lvh`), inline-handler (`on…=` attributes, `javascript:` URIs), eval (`eval`, `new Function`), external-url (`http(s)://`, `ws(s)://` or `//` in `src`, `href`, `url()`, `@import`, `fetch`, XHR, `WebSocket`, `import()`; `<meta http-equiv="refresh">`; `location.reload`/`assign`/`replace`/`href =`). Structure: empty, size (2 MiB), script-src (`<script src>`, SVG `<script href>`), stylesheet-link, embed (`<iframe>`, `<object>`, `<embed>`), icon (a `<pill-icon>` off the list). SDK: clipboard-api (`navigator.clipboard.writeText`, `readText`, `write` or `read`). {{2}}Kit 2{{/2}}{{3}}Kit{{/3}}: kit-api (a `pill.…` the contract above does not declare), undeclared-port (`pill.contract.call`/`subscribe` with a slot name no slot has, or none of the View's `contracts`), port-escape (`pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*`; `parent.postMessage`, `top.postMessage`, `window.top`), unlabelled-control (an icon-only button or link with no `aria-label` or `title`; an input, select or textarea with no `aria-label`, `placeholder` or `<label>`), status-dot (a decorative dot: say the state {{2}}in words with `.u-chip`{{/2}}{{3}}with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`{{/3}}), drag-only (`draggable="true"` or `dragstart` with no keyboard way: `aria-keyshortcuts` and `keydown`, a Move control, or `pill.menu`). The page runs in a sandbox with no network and no other origin: read everything through `window.pill`.
 "#;
 
 #[cfg(test)]
@@ -1371,8 +1426,8 @@ mod tests {
         for word in ["badge", "Badge", "custom_icon", "brand_icons"] {
             assert!(!serde_json::to_string(&off).unwrap().contains(word), "{word}");
         }
-        for kept in ["## Publish\n", "## The canvas\n", "- `pill.route.get()`", "interface ChartSpec {", "  discuss(brief:", "`ask.raise`, `wiki.write`"] {
-            assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`wiki.write`").trim_end_matches(", ")), "{kept}");
+        for kept in ["## Publish\n", "## The canvas\n", "- `pill.route.get()`", "interface ChartSpec {", "  discuss(brief:", "`ask.raise`, `sidebar_page.allow_paths`"] {
+            assert!(less.contains(kept) && text.contains(kept.trim_end_matches("`sidebar_page.allow_paths`").trim_end_matches(", ")), "{kept}");
         }
         assert!(less.len() < text.len());
     }
@@ -1402,7 +1457,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:3c7221e3a5dcb616b3ab89512164eefc0278534917c9282a0398370afc88d23e");
+        assert_eq!(Pages::blob_of(&two), "sha256:4214c85d25e4bed98bcc318e2cca56812cc51fc28422fc9f5f1f17f4288cb031");
         assert_eq!(guide_said(true, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
