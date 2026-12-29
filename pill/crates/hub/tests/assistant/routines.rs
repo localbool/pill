@@ -1388,7 +1388,11 @@ async fn a_gate_left_running_is_recovered_though_its_routine_changed_since() {
     let hub = Hub::start(config(), clock.clone()).await.unwrap();
     let mut member = member_of(&hub);
     let mut node = welcome(format!("ws://{}", hub.node_address())).await;
-    hub.settle().await;
+    // The hub welcomes a node a moment before it tells routines the node is
+    // up, which puts the grace off to run from then. It reads the node's
+    // frames only after, so once one is taken the clock may move: any sooner
+    // and the grace could start from the moved clock, never to run out.
+    taken(&hub, &mut node, "node-up").await;
     assert!(run_of(&mut member)["ended"].is_null(), "it waits for its node's word first");
     clock.advance(pill_hub::routines::RECOVERY_GRACE_MS + 1);
     let failed = eventually(&hub, "the left-over gate fails", || {
