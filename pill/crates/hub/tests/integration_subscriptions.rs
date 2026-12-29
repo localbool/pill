@@ -466,6 +466,7 @@ async fn a_thread_waits_on_a_ride_no_routine_may_poll() {
     let spec = w.one_watch("the ride's poll", |_| true).await;
     let run = spec.integration.clone().unwrap();
     assert!(run.diff_fields.contains(&"state".to_owned()) && run.poll_interval_secs == 15, "{run:?}");
+    assert!(!run.run.proxied, "its session is under the person's home and its key in their Keychain, which the sandbox denies: {run:?}");
     let change = |state: &str| json!({ "change": "changed", "current": { "state": state }, "changed_fields": ["state"] });
     w.say(&spec, &[("r1", change("en_route"))]).await;
     w.say(&spec, &[("r2", change("arrived"))]).await;

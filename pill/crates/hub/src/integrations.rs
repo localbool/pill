@@ -9968,11 +9968,11 @@ pub fn routine_use(store: &SqliteStore, scope: &pill_proto::Scope, integration: 
 /// never a webhook, never a filter script where the manifest says
 /// `filter_script_supported: false` (`filtered`: the routine has a gate).
 /// Held in the host's own sandbox, as a call from elsewhere is, unless its
-/// manifest declares files of the host's it reads (`permissions.files`:
-/// iMessage's `~/Library/Messages`): such a trigger runs on its host as a
-/// thread there would, its own manifest's words alone, every other check
-/// (blocked subcommands and flags, the cursor's, secrets in its
-/// environment alone, scrubbing) kept.
+/// manifest says it needs what is the host's own ([`trigger_confined`]:
+/// iMessage's `~/Library/Messages`, Apple Calendar's access): such a
+/// trigger runs on its host as a thread there would, its own manifest's
+/// words alone, every other check (blocked subcommands and flags, the
+/// cursor's, secrets in its environment alone, scrubbing) kept.
 pub fn plan_trigger(entry: &Entry, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, filtered: bool, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
     if let Some(why) = trigger.lost_scope() {
         return Err(why);
@@ -10175,14 +10175,17 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
     ))
 }
 
-/// Whether an integration's triggers run in their host's own sandbox: yes,
-/// unless its manifest declares files of the host's it reads
-/// ([`plan_trigger`]); an MCP server's as its sessions do ([`mcp_confined`]),
-/// and a hosted one's, which no machine runs, in none.
+/// Whether an integration's triggers run in their host's own sandbox: a
+/// program's by the one rule an MCP server's sessions are held to
+/// ([`mcp_confined`]), so yes, unless its manifest says it needs what is the
+/// host's own and the sandbox denies: a machine's or a Mac's own
+/// (`runtime.execution_locality`), files of the host's
+/// (`permissions.files`) or an OS permission
+/// (`permissions.os_permissions`). A hosted one's, which no machine runs,
+/// in none.
 pub fn trigger_confined(entry: &Entry) -> bool {
     match entry.manifest.runtime.mode {
-        RuntimeMode::Cli => entry.manifest.permissions.files.is_empty(),
-        RuntimeMode::StdioMcp => mcp_confined(entry),
+        RuntimeMode::Cli | RuntimeMode::StdioMcp => mcp_confined(entry),
         RuntimeMode::RemoteMcp => false,
     }
 }

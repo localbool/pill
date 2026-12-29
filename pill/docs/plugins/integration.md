@@ -2678,6 +2678,17 @@ debounce, caps, quiet hours and loop prevention with them. A trigger runs on
 the node that hosts the integration (a remote MCP's in the hub, which holds
 its sign-in); the agent it wakes runs wherever its project runs.
 
+On a node, a trigger runs in the OS's own sandbox, as
+[a call from elsewhere](#where-it-runs-nodes-sandboxes-and-the-hub) does:
+it reads no file of the person's own, no OS keychain answers it, and it
+reaches only `permissions.network`. A tool that needs more of its machine has
+to say so, or its trigger fails at every poll: it is `local_host_only` or
+`macos_node_only`, or declares `permissions.files` or
+`permissions.os_permissions`. Its triggers then run as the machine's own runs
+do, still with the manifest's words alone and every check of them kept.
+Declare the folder a CLI keeps its state in when no variable moves it (Uber's
+`~/Library/Application Support/uber`).
+
 **Scheduled polls and filter scripts.** A routine can also call any
 integration on a schedule and run a filter script over what comes back
 before an agent is woken:

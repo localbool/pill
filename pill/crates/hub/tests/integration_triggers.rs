@@ -794,6 +794,84 @@ fn a_trigger_that_reads_its_hosts_own_files_runs_unconfined_and_any_other_in_the
     assert!(pill_hub::integrations::trigger_confined(github), "network only: held in the sandbox");
 }
 
+/// The whole built-in catalog, as it ships.
+fn built_in() -> pill_hub::integrations::Catalog {
+    pill_hub::integrations::Catalog::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"))
+}
+
+/// The built-in command-line tools whose triggers run outside the sandbox,
+/// each for what its manifest says it needs of its host, and no other: one
+/// added here is a tool audited to need it, one missing fails at every poll
+/// (Uber's `EPERM` on its own state folder).
+#[test]
+fn only_the_built_ins_that_need_their_hosts_own_run_their_triggers_unconfined() {
+    use pill_plugin::integration::{ExecutionLocality, RuntimeMode};
+    let catalog = built_in();
+    let clis = || catalog.iter().filter(|entry| entry.manifest.runtime.mode == RuntimeMode::Cli && !entry.manifest.triggers.is_empty());
+    let mut unconfined: Vec<&str> = clis().filter(|entry| !pill_hub::integrations::trigger_confined(entry)).map(|entry| entry.id.as_str()).collect();
+    unconfined.sort_unstable();
+    assert_eq!(unconfined, ["apple-calendar", "apple-reminders", "comfyui", "imessage", "tailscale", "uber"]);
+    for held in ["aws", "cloudflare", "emails", "github", "gitlab", "vercel", "wacli"] {
+        let entry = clis().find(|entry| entry.id == held).unwrap_or_else(|| panic!("{held} has a trigger"));
+        assert!(pill_hub::integrations::trigger_confined(entry), "{held}: network only, held in the sandbox");
+    }
+    // Each of the three things a manifest may say is enough by itself, and
+    // with none of them it is held.
+    let github = catalog.get("github").unwrap();
+    let with = |change: &dyn Fn(&mut pill_plugin::integration::IntegrationManifest)| {
+        let mut entry = github.clone();
+        change(&mut entry.manifest);
+        pill_hub::integrations::trigger_confined(&entry)
+    };
+    assert!(with(&|_| {}));
+    assert!(!with(&|m| m.runtime.execution_locality = ExecutionLocality::MacosNodeOnly));
+    assert!(!with(&|m| m.runtime.execution_locality = ExecutionLocality::LocalHostOnly));
+    assert!(!with(&|m| m.permissions.files = vec!["~/.example".into()]));
+    assert!(!with(&|m| m.permissions.os_permissions = vec![pill_plugin::integration::OsPermission::Calendars]));
+}
+
+/// A subscription's run of a trigger that needs its host's own goes there
+/// unconfined with every other check kept: the manifest's words, its
+/// profile, its blocked words, and no parameter that names a host path.
+#[test]
+fn a_subscriptions_unconfined_trigger_keeps_every_other_check() {
+    use pill_hub::integrations::{plan_subscription_trigger, RoutineUse};
+    let catalog = built_in();
+    let studio = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
+    let planned = |id: &str, trigger: &str, params: Value| {
+        let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is built in"));
+        let profile = json!({ "id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5F01", "integration_id": id, "name": "Personal", "slug": "personal", "created_at": 0, "updated_at": 0, "rev": 0, "created_rev": 0 });
+        let used = RoutineUse {
+            profile: Some(serde_json::from_value(profile).unwrap()),
+            access: pill_proto::EffectiveIntegrationAccess {
+                integration_id: id.into(),
+                profile: None,
+                capability_tier: pill_proto::CapabilityTier::ReadOnly,
+                node_id: Some(studio.parse().unwrap()),
+                via: pill_proto::IntegrationAccessVia::WholeIntegration,
+            },
+            owner_proxy: None,
+        };
+        let watch = serde_json::from_value(json!({ "integration_id": id, "profile_id": "personal", "trigger_id": trigger, "params": params })).unwrap();
+        plan_subscription_trigger(entry, &watch, &used, "", |_| Some("macOS 27"))
+    };
+    let (host, ride) = planned("uber", "rides.status_changed", json!({})).expect("Uber's ride");
+    assert_eq!(host.as_str(), studio);
+    assert!(!ride.run.proxied, "its session and Keychain key are the Mac's own");
+    assert_eq!(ride.run.argv, ["rides", "status", "--json"]);
+    assert_eq!((ride.run.program.as_str(), ride.run.profile.as_str(), ride.run.prefix_args.as_slice()), ("uber", "personal", &["--profile".to_owned(), "personal".to_owned()][..]));
+    assert!(ride.run.blocked_flags.iter().any(|rule| rule.flag == "--profile") && ride.run.blocked_subcommands.contains(&vec!["status".to_owned()]), "sent with it, for its machine to hold again");
+    assert!(planned("uber", "rides.status_changed", json!({ "rider": "x" })).is_err(), "it takes no parameter");
+
+    let (_, events) = planned("apple-calendar", "events.changed", json!({ "calendar": "Work" })).expect("a calendar's events");
+    assert!(!events.run.proxied, "Calendars access is the Mac's own");
+    for path in ["/etc/hosts", "~/Library/Calendars", "../../x", "$HOME/x"] {
+        assert!(planned("apple-calendar", "events.changed", json!({ "calendar": path })).is_err(), "{path}: no one approved it, so it names no host path");
+    }
+    let (_, prs) = planned("github", "prs.opened", json!({ "repo": "octo/app" })).expect("a repository's pull requests");
+    assert!(prs.run.proxied, "network only: held in the sandbox");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gates_call_is_held_to_its_places_runtime_scope_even_when_opted_in() {
     let mut s = start("wavec-scope").await;

@@ -34,6 +34,11 @@
 - **Telemetry and updates.** None found in `dist/main.js` (no analytics
   endpoints, no update check, no self-update command).
 - **Network.** `uber.com`, `*.uber.com`, `*.ubereats.com`.
+- **Files (`permissions.files`).** `~/Library/Application Support/uber`:
+  the CLI keeps each profile's sealed session there
+  (`profiles/<profile>/`), beside its own local files, at a fixed path
+  under the member's home folder that Pill does not move on macOS. Declared
+  since the CLI makes and reads it on every run, `rides status` included.
 
 ## Keychain guard
 
@@ -71,15 +76,24 @@ included.
 - **Read-only.** `rides status` is Uber's own `read` risk and on the
   Read-only list. It passes no blocked subcommand or flag.
 
-**Not proved live.** Its shape is read from the pinned package; no signed-in
-account has been polled. The CLI needs the member's Mac, Keychain and session.
+- **Where it runs.** On the member's Mac as their own runs do, not in the
+  sandbox a trigger is otherwise held in: that sandbox denies the CLI's state
+  folder (`EPERM: operation not permitted, mkdir
+  '~/Library/Application Support/uber/profiles/<profile>'`) and the Keychain
+  its session key is in, so held there every poll failed. `permissions.files`
+  is what says so. It still runs the manifest's words alone, takes no
+  parameter, and starts under the Keychain guard above.
+
+**Not proved live.** Its shape is read from the pinned package; no poll of a
+signed-in account has been read through to an event. The CLI needs the
+member's Mac, Keychain and session.
 
 **Account risk: `subscription_only`.** This is Uber's private API with the
 member's own session. A routine left on would read it around the clock (5,760
 times a day), which risks the account; the first audit asked for polling only
 while a ride is active. So the trigger is `subscription_only`: the hub refuses
-it to every routine and View, and only a live subscription, which ends by
-itself, may use it. Nothing offers one yet, so nothing polls Uber today.
+it to every routine and View, and only a live subscription
+(`integration_subscribe`), which ends by itself, may use it.
 
 **No trigger for Uber Eats.** `eats orders --json` prints `{active, past, nextCursor}`. `past` is shaped by the CLI (`uuid`, `store`, `total`, `currency`, `completedAt`, `cancelled`), but `active` is Uber's own answer handed on as it came (`dist/main.js` 0.1.0: `active: r.orders ?? []`), so neither an order's id nor its status has a name this audit can prove. It needs one signed-in read of an order under way.
 
@@ -94,6 +108,13 @@ opt-out values, not paths.
 
 ## Residual risks
 
+- **Calls from another machine or a cloud sandbox fail.** They are allowed by
+  default (the "Other machines and sandboxes" switch in Settings turns them
+  off), but always run in the Mac's sandbox (Seatbelt), whatever
+  `permissions.files` says. It denies both the CLI's state folder and the
+  Keychain, so the CLI stops with the `EPERM` above before it reads or
+  changes a session. Threads on the Mac itself, and the trigger, are
+  unaffected. A fix needs a platform change, not one to this manifest.
 - **No LICENSE file in the repository** (GitHub reports none; the root has
   no LICENSE). MIT is declared in `package.json` and the README only. Ask
   upstream to add one before a public stable release.
