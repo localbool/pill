@@ -462,6 +462,8 @@ async fn a_wait_for_one_reply_is_not_ended_by_the_message_it_answers() {
     let chat = "15550100@s.whatsapp.net";
     // The very example the tool shows, on a chat.
     let shown = pill_hub::integrations::subscriptions::specs().remove(0).input["properties"]["filter"]["description"].as_str().unwrap().to_owned();
+    // A field's description past its cap is cut without a word.
+    assert!(shown.ends_with("}`. `op` also: in, contains, prefix."), "whole, its other ops too: {shown}");
     let theirs = |chat: &str| {
         let mut filter: Value = serde_json::from_str(shown.split('`').nth(1).unwrap()).unwrap();
         filter["clauses"][0]["value"] = json!(chat);
