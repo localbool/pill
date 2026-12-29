@@ -360,6 +360,42 @@ test("a finish slower than any poll is given the hub's own time for one, past th
   assert.equal(at.end?.state, "done");
 });
 
+test("a return the hub is finishing as its time runs out is waited for past the poll that found it, and never for good", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const go = async (secs) => (await pass(t, secs * 1000), (now += secs));
+  /** As the hub's `begin`: the poll that finds the return (at `at`) stays open while it is finished; others say `pending`. */
+  const finishing = (at, takes) => {
+    let found = false;
+    return () => {
+      if (now >= at + takes) return stood("done", { tool_count: 2 });
+      if (found) return stood("pending");
+      if (now < at) return stood(now < 600 ? "pending" : "expired");
+      found = true;
+      return new Promise(() => {});
+    };
+  };
+  const wait = (poll) => ((now = 0), hub({ polls: [poll] }), standing(api.waitRemoteMcpOauth("rmf_1", undefined, 600)));
+  const upTo = async (at, secs) => {
+    while (now < secs && !at.end) await go(1);
+  };
+  const late = wait(finishing(590, 60));
+  await upTo(late, 700);
+  assert.equal(late.end?.state, "done");
+  assert.ok(now >= 650 && now <= 655, `as soon as it is finished: ${now}`);
+  // Nothing came back: the hub says so as its time is up.
+  const none = wait(finishing(Infinity, 0));
+  await upTo(none, 700);
+  assert.deepEqual([none.end, now <= 605], [{ state: "expired", reason: "" }, true]);
+  // A hub that would say `pending` for good: longer than a finish may take, then no more.
+  const most = 600 + ((api.REMOTE_MCP_DEADLINE_DEFERS + 1) * api.REMOTE_MCP_DEADLINE_MARGIN_MS) / 1000;
+  const stuck = wait(() => stood("pending"));
+  await upTo(stuck, most - 2);
+  assert.equal(stuck.end, null);
+  await upTo(stuck, most + 2);
+  assert.deepEqual(stuck.end, { state: "expired", reason: "" });
+});
+
 test("a line down a while is waited for, sending nothing; back, the hub is asked at once, not at the next poll", async () => {
   const l = await lined();
   let sent = hub({ polls: [stood("done", { tool_count: 4 })] });
@@ -485,7 +521,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: at\.hub, redirectPort, \.\.\.\(routeOf\(x\.way, cli, at\) \? \{ own: \{ bounce: at\.bounce \} \} : \{\}\) \}\)/);
   // Zoho Cliq: "working" takes the sealed field off the page and its cleanup empties it, so the secret is read
   // (and its field emptied) before the stage moves, never after the awaits; the one copy is let go however a try ends.
-  assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+if \(hubOffline\(\) === true\) return void x\.to\("failed", lost\(\)\);\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else, but where the line is down: then never read");
+  assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+if \(hubOffline\(\) === true\) \{\n(?:\s+\/\/[^\n]*\n)*\s+const waited = !!flow;\n\s+if \(waited\) drop\(\);\n\s+x\.to\("failed", lost\(\)\);\n\s+if \(waited\) takeBack\(\);\n\s+return;\n\s+\}\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else, but where the line is down: then never read");
   assert.ok(body.indexOf("f.clear();") < body.indexOf('x.to("working");'), "emptied before the stage moves");
   assert.equal(body.match(/f\.secrets\(\)/g).length, 1, "read once, as Continue is pressed");
   assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
@@ -2657,6 +2693,47 @@ test("a catcher that runs out asks the hub at once, and offers only a new sign-i
   device.end("timeout");
   assert.deepEqual(sheet.hubCalls.at(-1), ["poke"], "whose poll says it ran out");
   assert.equal(sheet.act().label, "Try again");
+});
+
+test("Try again with the line down, from a catch that ran out: the old sign-in is stopped and what it made taken back", async () => {
+  const line = { down: false };
+  const device = captureBridge();
+  const sheet = await remoteSheet({ line, start: comesBack(), end: never, capture: device });
+  sheet.act().on();
+  await opened(sheet);
+  device.end("timeout");
+  line.down = true;
+  sheet.act().on();
+  assert.deepEqual([sheet.stage(), sheet.why(), sheet.hearing()], ["failed", LOST, 0]);
+  assert.deepEqual(sheet.hubCalls.at(-1), ["wait-cancel", "rmf_1"]);
+  await waitFor(() => bare(sheet.rows), { label: "taken back" });
+  sheet.act().on();
+  assert.equal(sheet.hubCalls.filter(([n]) => n === "wait-cancel").length, 1, "once");
+  line.down = false;
+  sheet.act().on();
+  await opened(sheet, 2);
+  sheet.close();
+});
+
+test("caught by another of the member's machines: the link is not asked for while the hub finishes it, whose polls no longer say how it stands", async () => {
+  const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge({ none: true }) });
+  sheet.act().on();
+  await opened(sheet);
+  sheet.polled(undefined);
+  assert.equal(sheet.act().label, "Finish", "nothing listens as far as is known: it is pasted");
+  sheet.polled("listening");
+  assert.equal(sheet.act().label, "Open the page again");
+  sheet.hears("caught");
+  assert.deepEqual(sheet.hubCalls.at(-1), ["poke"]);
+  assert.equal(sheet.act(), null);
+  for (let i = 0; i < 3; i++) sheet.polled(undefined);
+  assert.equal(sheet.act(), null, "signing in still, with nothing to paste or press");
+  assert.equal(sheet.alt().label, "Stop waiting");
+  // Not heard on the feed: it goes on waiting, as it did.
+  sheet.hears("listening");
+  sheet.polled(undefined);
+  assert.equal(sheet.act().label, "Open the page again");
+  sheet.close();
 });
 
 test("stopped or closed, the port and the hub's flow are let go at once; begun again, the same port is free", async () => {

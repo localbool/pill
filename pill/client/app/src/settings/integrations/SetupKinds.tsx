@@ -1627,9 +1627,12 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     clearTimeout(slowly);
     slowly = setTimeout(() => note({ slow: true }), STARTING_MOST_MS);
   };
-  /** What the hub says of the member's machines, on its feed or, `again` each time it is asked, in a poll. */
+  /**
+   * What the hub says of the member's machines, on its feed or, `again` each time it is asked, in a poll. A poll says
+   * nothing of them once the hub is finishing the sign-in: what was heard before stands, so no link is asked for then.
+   */
   const hearHub = (w: RemoteMcpOauthWait, hub: string | undefined, again: boolean) => {
-    if (flow !== w || (again && catching()?.hub === hub)) return;
+    if (flow !== w || (again && (!hub || catching()?.hub === hub))) return;
     note({ hub, slow: false });
     if (hub === "starting") boundStarting();
     if (hub === "listening" && !browsesElsewhere()) clock.begin();
@@ -1751,7 +1754,14 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     const mine = ++tries;
     if (!f.check()) return;
     // Said before anything is read or sent: what was typed stays in its fields, and nothing waits in the outbox.
-    if (hubOffline() === true) return void x.to("failed", lost());
+    if (hubOffline() === true) {
+      // From a try still waited on (its catch ran out): that one ends here, as "Stop waiting" ends it.
+      const waited = !!flow;
+      if (waited) drop();
+      x.to("failed", lost());
+      if (waited) takeBack();
+      return;
+    }
     // Read now, while the sealed field is on the page: "working" takes it off, and its cleanup empties it. Emptied here
     // at once, so a try that ends before the start leaves nothing to send again; the one copy is let go however it ends.
     let secrets: Record<string, string> | undefined = f.secrets();

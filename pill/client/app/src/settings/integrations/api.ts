@@ -1998,8 +1998,8 @@ export interface RemoteMcpOauthWait {
  * go); a poll that never reached the hub is tried again twice before it is given up on. While the line is down none is
  * sent: it is waited for a while (`REMOTE_MCP_OFFLINE_POLLS`), and the hub asked as it opens. One that comes back to the app's
  * own static page is finished as that page hands its return over; another sign-in's, in another tab, is left to it.
- * `onCapture` hears what each pending poll says of the catchers (undefined: a hub that says nothing, so the address is
- * pasted).
+ * `onCapture` hears what each pending poll says of the catchers (undefined: a hub that catches none, or one finishing the
+ * sign-in).
  */
 export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, expiresInSecs?: number, onCapture?: (state: string | undefined) => void): RemoteMcpOauthWait {
   let settle: (e: RemoteMcpOauthEnd) => void = () => undefined;
@@ -2014,15 +2014,19 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
   let unbounce: (() => void) | undefined;
   let unwatch: (() => void) | undefined;
   // Never longer than the hub keeps the sign-in, and a margin: a hub gone quiet never leaves the sheet waiting. A finish
-  // under way (a pasted address, or a poll the vendor's return is being finished on) is let end first: the deadline
-  // waits a margin more each time it finds one, so a late return is never cut off, and never for good.
+  // under way (a pasted address, or the vendor's return, which the hub finishes on past the poll that found it) is let end
+  // first: the deadline waits a margin more each time it finds one, so a late return is never cut off, and never for good.
   let finishing = 0;
   let deferred = 0;
+  /** The hub's own time for the sign-in is up: it answers `expired` from then on, but for one it is finishing. */
+  let lapsed = false;
+  /** It answered `pending` to a poll sent since then: it is finishing the sign-in. */
+  let held = false;
   let deadline: ReturnType<typeof setTimeout> | undefined;
-  const arm = (ms: number) => {
-    deadline = setTimeout(() => ((busy || finishing > 0) && deferred++ < REMOTE_MCP_DEADLINE_DEFERS ? arm(REMOTE_MCP_DEADLINE_MARGIN_MS) : end({ state: "expired", reason: "" })), ms);
+  const arm = () => {
+    deadline = setTimeout(() => ((busy || held || finishing > 0) && deferred++ < REMOTE_MCP_DEADLINE_DEFERS ? arm() : end({ state: "expired", reason: "" })), REMOTE_MCP_DEADLINE_MARGIN_MS);
   };
-  if (expiresInSecs && expiresInSecs > 0) arm(expiresInSecs * 1000 + REMOTE_MCP_DEADLINE_MARGIN_MS);
+  if (expiresInSecs && expiresInSecs > 0) deadline = setTimeout(() => ((lapsed = true), arm()), expiresInSecs * 1000);
   const end = (e: RemoteMcpOauthEnd) => {
     if (ended) return;
     ended = true;
@@ -2067,9 +2071,11 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
       return later();
     }
     busy = true;
+    const since = lapsed;
     const a = await remoteMcpOauthPoll(flow);
     busy = false;
     if (ended || take(a)) return;
+    if (a.ok) held = since;
     if (more) {
       more = false;
       return poll();
