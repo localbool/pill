@@ -83,6 +83,36 @@ export async function readUp(page, up) {
   await sleep(1_500);
 }
 
+/**
+ * What the worker tells the page kept back from here on, then all told at once (`ALL_TOLD`): a turn begun and ended
+ * meanwhile reaches the page in one update, as after a stall.
+ */
+export const HOLD_BACK = `(() => {
+  const p = __pill.the(), w = (window.__back = { said: [], frames: new Map(), raf: window.requestAnimationFrame, caf: window.cancelAnimationFrame });
+  p.receive = (m) => void w.said.push(m);
+  return true;
+})()`;
+/** The page's frames kept back too, from here until `ALL_TOLD`: a glide asked for, or on its way, stays where it is. */
+export const FRAMES_BACK = `(() => {
+  const w = window.__back;
+  let n = 1e9;
+  window.requestAnimationFrame = (fn) => (w.frames.set(++n, fn), n);
+  window.cancelAnimationFrame = (id) => (w.frames.delete(id) ? undefined : w.caf.call(window, id));
+  return true;
+})()`;
+export const ALL_TOLD = `(async () => {
+  const p = __pill.the(), w = window.__back;
+  delete p.receive;
+  for (const m of w.said) p.receive(m);
+  // Drawn, before any frame kept back is let on.
+  await new Promise((r) => setTimeout(r));
+  const at = ${MSGS}.dataset.anchor ?? null;
+  window.requestAnimationFrame = w.raf;
+  window.cancelAnimationFrame = w.caf;
+  for (const fn of w.frames.values()) requestAnimationFrame(fn);
+  return { said: w.said.length, at };
+})()`;
+
 const UP = (mode) => `typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .app') && !!__pill.the().status?.member`;
 const features = (finger, still) => [
   ...(finger ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]] : []).map(([name, value]) => ({ name, value })),

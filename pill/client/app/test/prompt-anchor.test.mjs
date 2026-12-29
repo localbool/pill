@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
 const A = await load("thread/promptAnchor");
-const { IDLE, approach, awaits, unanswered, unheldAt, BREATH, EBB_STEP, EBB_SLACK, ebbReach, holdFor, reachFor, roomFor, holds, send, release, live, measure, pickPrompt, pendingN } = A;
+const { IDLE, approach, awaits, unanswered, unheldAt, BREATH, EBB_STEP, EBB_SLACK, ebbReach, holdFor, reachFor, roomFor, holds, send, release, live, turnOver, measure, pickPrompt, copyUnseen, pendingN } = A;
 
 const VIEW = 700;
 const PAD = 10 + BREATH;
@@ -229,6 +229,92 @@ test("a reply that ran past the screen in the very frame its turn ended (its las
   assert.equal(fits.next, IDLE);
 });
 
+/** The thread as the page has it, at rest: an earlier message (`m1`) and its reply, then what `after` says. */
+const thread = (after = [], more = {}) => ({
+  running: false,
+  open: false,
+  turns: [{ kind: "me", key: "m1" }, { kind: "ag", key: "a2" }, ...after],
+  ahead: [],
+  before: "m1",
+  ...more,
+});
+const ASKED = { kind: "me", key: "m5" };
+const REPLIED = { kind: "ag", key: "a6" };
+/** Let go of where `Thread.tsx` does: at the end of a look, the thread's turn never seen to run. */
+const restAt = (s, t) => live(s, false, turnOver(s, t));
+
+test("a turn begun and ended in one update, the prompt at the top already: a short reply lets go of it, its room left, nothing moves", () => {
+  const held = { ...look(send(IDLE, "pnd1"), { turns: 2120, scrollTop: 1420, promptTop: 2018 }).next, key: "m5" };
+  assert.equal(held.live, false, "never seen to run");
+  assert.equal(live(held, false), held, "the turn's own word says nothing of it");
+  const r = look(held, { turns: 2300, scrollTop: 2000, promptTop: 2018 });
+  assert.deepEqual([r.next, r.scrollTo, r.parked], [held, null, false], "the look that finds the reply: still held");
+  const s = restAt(r.next, thread([ASKED, REPLIED]));
+  assert.deepEqual(s, { phase: "idle", key: null, reach: 2700, live: false, ended: true }, "as the end of a turn seen to run");
+  assert.deepEqual(s, live(live(held, true), false));
+  const after = look(s, { turns: 2300, scrollTop: 2000, promptTop: null });
+  assert.deepEqual([after.scrollTo, after.parked, after.next.phase], [null, false, "idle"]);
+  assert.ok(after.next.reach >= 2000 + VIEW, "the room holds the screen up");
+});
+
+test("a turn begun and ended in one update while the screen is on its way: held as it goes, let go of once there", () => {
+  const going = approach(send(IDLE, "pnd1"), { view: VIEW, promptTop: 2018, topPad: PAD }).next;
+  // Its copy and its reply come on the way; there, the first look finds the copy (`promptNow`) and the thread at rest.
+  const there = look({ ...going, key: "m5" }, { turns: 2300, scrollTop: 2000, promptTop: 2018 });
+  assert.deepEqual([there.next.phase, there.next.live, there.scrollTo], ["anchored", false, null]);
+  const s = restAt(there.next, thread([ASKED, REPLIED]));
+  assert.deepEqual([s.phase, s.reach, s.ended], ["idle", 2700, true]);
+  assert.equal(look(s, { turns: 2300, scrollTop: 2000, promptTop: null }).scrollTo, null);
+});
+
+test("a turn begun and ended in one update, its reply past the screen: parked where it is, Jump to latest offered, never flung to the end", () => {
+  const held = { ...look(send(IDLE, "pnd1"), { turns: 2120, scrollTop: 1420, promptTop: 2018 }).next, key: "m5" };
+  // The look that finds the reply parks it, and lets go of it parked.
+  const r = look(held, { turns: 4000, scrollTop: 2000, promptTop: 2018 });
+  assert.deepEqual([r.parked, r.scrollTo, r.next.phase], [true, null, "parked"]);
+  const s = restAt(r.next, thread([ASKED, REPLIED]));
+  assert.deepEqual(s, live(live(r.next, true), false), "as a parked reply's turn seen to end");
+  const after = look(s, { turns: 4000, scrollTop: 2000, promptTop: null });
+  assert.deepEqual([after.next, after.scrollTo], [IDLE, null]);
+  // Let go of before the page is looked at (the reply drawn a frame late): the first look after parks it.
+  const late = look(restAt(held, thread([ASKED, REPLIED])), { turns: 4000, scrollTop: 2000, promptTop: null });
+  assert.deepEqual([late.parked, late.scrollTo, late.next], [true, null, IDLE]);
+  // A thread's first message, at the very top with no room.
+  const first = { ...look(send(IDLE, "pnd1"), { turns: 120, scrollTop: 0, promptTop: 10 }).next, key: "m5" };
+  assert.equal(look(restAt(first, thread([ASKED, REPLIED])), { turns: 900, scrollTop: 0, promptTop: null }).parked, true);
+});
+
+test("a prompt with no reply of its own yet stays held at rest: none drawn, an earlier turn's alone, one still open, or a turn running", () => {
+  const held = { ...look(send(IDLE, "pnd1"), { turns: 2120, scrollTop: 1420, promptTop: 2018 }).next, key: "m5" };
+  const parked = { ...held, phase: "parked", reach: null };
+  for (const s of [held, parked]) {
+    for (const [what, t] of [
+      ["no reply, only the earlier turn's above it", thread([ASKED])],
+      ["a message of the hub's after it, no reply", thread([ASKED, { kind: "sys", key: "s6" }])],
+      ["its reply's first pieces, before the thread's row says it runs", thread([ASKED, REPLIED], { open: true })],
+      ["its turn runs", thread([ASKED, REPLIED], { running: true })],
+      ["not among the turns drawn (another version opened)", thread([])],
+    ]) assert.equal(restAt(s, t), s, `${s.phase}: ${what}`);
+    assert.equal(restAt(s, thread([ASKED, REPLIED])).phase, "idle", `${s.phase}: answered`);
+    assert.equal(restAt(s, thread([ASKED, REPLIED, { kind: "me", key: "m7" }])).phase, "idle", `${s.phase}: answered, a later message after it`);
+  }
+  assert.equal(turnOver(IDLE, thread([ASKED, REPLIED])), false, "none held");
+});
+
+test("a prompt still known by its pending id (parked at once): answered only once its copy is drawn and replied to", () => {
+  const tall = look(send(IDLE, "pnd1"), { turns: 3400, scrollTop: 1420, promptTop: 2018 }).next;
+  assert.deepEqual([tall.phase, tall.key], ["parked", "pnd1"]);
+  assert.equal(turnOver(tall, thread([], { ahead: ["pnd1"] })), false, "drawn as sent: the reply there is an earlier one's");
+  assert.equal(turnOver(tall, thread([])), false, "refused, its bubble taken away: the newest message is one there was");
+  assert.equal(turnOver(tall, thread([ASKED])), false, "its copy, no reply yet");
+  assert.equal(turnOver(tall, thread([ASKED, REPLIED])), true);
+  assert.equal(restAt(tall, thread([ASKED, REPLIED])).phase, "idle");
+  // The first message of a thread: none before it.
+  const none = { running: false, open: false, ahead: [], before: null };
+  assert.equal(turnOver(tall, { ...none, turns: [] }), false);
+  assert.equal(turnOver(tall, { ...none, turns: [ASKED, REPLIED] }), true);
+});
+
 test("another send re-anchors on the new prompt, from anchored or parked", () => {
   const s = look(send(IDLE, "pnd1"), { turns: 2120, scrollTop: 1420, promptTop: 2018 }).next;
   const p = look(s, { turns: 2800, scrollTop: 2000, promptTop: 2018 }).next;
@@ -438,4 +524,15 @@ test("on its way to the top: the room drawn for where the prompt will stand, not
   assert.deepEqual(approach(IDLE, { view: VIEW, promptTop: 2018, topPad: PAD }), { next: IDLE, hold: null });
   // There, the first look says the rest: a reply already past the screen parks.
   assert.equal(look(b.next, { turns: 4000, scrollTop: 2000, promptTop: 2018 }).parked, true);
+});
+
+test("a message whose copy came before any look at its bubble: held by its copy, never by an older message", () => {
+  const t = { ahead: [], newest: "m9", before: "m7" };
+  assert.equal(copyUnseen(["m1", "m7", "m9"], "pnd3", t), "m9");
+  assert.equal(copyUnseen(["m9"], "pnd3", { ...t, before: null }), "m9", "a thread's first message");
+  assert.equal(copyUnseen(["m1", "m7"], "pnd3", { ...t, ahead: ["pnd3"], newest: "m7" }), null, "still drawn as sent: looked for again");
+  assert.equal(copyUnseen(["m1", "m7"], "pnd3", { ...t, newest: "m7" }), null, "refused: never the one before it");
+  assert.equal(copyUnseen(["m1", "m7"], "pnd3", t), null, "its copy not drawn yet (read from far up): never the newest drawn");
+  assert.equal(copyUnseen(["m7", "m9"], "m7", t), null, "held by its copy already");
+  assert.equal(copyUnseen(["m7", "m9"], null, t), null);
 });

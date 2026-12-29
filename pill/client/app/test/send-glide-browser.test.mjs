@@ -13,12 +13,16 @@
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { hubPid } from "./hub-pid.mjs";
-import { FRAMES_OFF, FRAMES_ON, HEAD, JUMP, LINE_BACK, LINE_SAYS, MSGS, STATE, chromePage, longThread, openAt, readUp, sleep, webkitPage } from "./send-glide-fixture.mjs";
+import { ALL_TOLD, FRAMES_BACK, FRAMES_OFF, FRAMES_ON, HEAD, HOLD_BACK, JUMP, LINE_BACK, LINE_SAYS, MSGS, STATE, chromePage, longThread, openAt, readUp, sleep, webkitPage } from "./send-glide-fixture.mjs";
 
 const J = JSON.stringify;
 const PW_DIR = process.env.PLAYWRIGHT_DIR;
+const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const DESKTOP = { width: 1440, height: 900 };
 const TABLET = { width: 834, height: 1194, finger: true };
 const PHONE = { width: 390, height: 844, finger: true };
@@ -184,6 +188,51 @@ function cases(page, sizes) {
     assert.ok(Math.max(...views) - Math.min(...views) > 200, `the screen grew under it: ${J(views)}`);
     assert.ok(frames.at(-1).gap <= 2, `no gap under the room: ${J(frames.at(-1))}`);
   });
+
+  // The page told of a turn's start and its end at once: it never sees it run (promptAnchor.ts `turnOver`).
+  for (const [when, at] of [["once the message is at the top", "there"], ["with the message still on its way there", "way"], ["before the message sets off", "off"]]) {
+    for (const [what, ask, long] of [["a short reply", ASK, false], ["a reply past the screen", "show me a long stream 6", true]]) {
+      test(`a turn begun and ended in one update, ${when}: let go of, nothing moves (${what})`, { timeout: 240_000 }, async () => {
+        const id = await longThread(app, `One update ${at} ${long ? "long" : "short"}`);
+        const row = () => JSON.parse(execFileSync(HUB, ["get", "rows", J({ kind: "thread" }), "--data", app.hub]).toString()).result.map((r) => r.row).find((r) => r.id === id);
+        await page().size(PHONE);
+        await openAt(page(), id);
+        await page().type(ask);
+        await page().run(HOLD_BACK);
+        if (at === "way") await page().run(ONCE_GLIDING("n >= 1", FRAMES_BACK));
+        if (at === "off") await page().run(FRAMES_BACK);
+        await page().press(SEND);
+        if (at === "way") assert.equal(await page().run(`window.__mid`), true, "caught on its way");
+        else if (at === "off") await page().until(`${STATE(ask)}.me !== null`, 10_000);
+        else await page().until(`(() => { const s = ${STATE(ask)}; return s.anchor === 'anchored' && s.me <= s.inset + 12; })()`, 15_000);
+        // Its turn runs and ends at the hub, the page told nothing: seen to have run first, then at rest.
+        for (let i = 0, ran = false; ; i++) {
+          assert.ok(i < 600, `the turn ran and ended at the hub: ${J(row())}`);
+          const r = row();
+          ran ||= r.state === "running" || !!r.turn;
+          if (ran && !r.turn && r.state !== "running" && r.state !== "queued") break;
+          await sleep(100);
+        }
+        // What the worker had still to say of it.
+        await sleep(700);
+        const waits = await page().run(STATE(ask));
+        assert.deepEqual([waits.anchor === "anchored", waits.me <= waits.inset + 12, waits.reply], [at === "there", at === "there", false], `${at === "there" ? "held" : "not there yet"}, no reply drawn: ${J(waits)}`);
+        await page().run(FRAMES_ON(ask));
+        const told = await page().run(ALL_TOLD);
+        assert.ok(told.said > 0, "told at once");
+        if (at !== "there") assert.notEqual(told.at, "anchored", "told before it was there");
+        const s = await page().until(`(() => { const s = ${STATE(ask)}; return s.reply && s.anchor === null && s.me <= s.inset + 12 && s; })()`, 5_000).catch(async () => ({ missed: true, ...(await page().run(STATE(ask))) }));
+        assert.equal(s.missed, undefined, `let go of once answered: ${J(s)}`);
+        await sleep(500);
+        const frames = await page().run(FRAMES_OFF);
+        const end = await page().run(STATE(ask));
+        assert.ok(end.anchor === null && end.me >= 0 && end.me <= end.inset + 12, `let go of, the message at the top: ${J(end)}`);
+        assert.equal(end.jump, long, `Jump to latest ${long ? "offered" : "not offered"}: ${J(end)}`);
+        const there = frames.slice(Math.max(0, frames.findIndex((f) => f.me !== null && Math.abs(f.me - end.me) <= 2)));
+        assert.ok(there.length > 5 && there.every((f) => f.me !== null && Math.abs(f.me - end.me) <= 2), `still once there: ${brief(there.filter((f) => f.me === null || Math.abs(f.me - end.me) > 2).slice(0, 8))}`);
+      });
+    }
+  }
 
   test("less motion asked for: there in one frame", { timeout: 180_000 }, async () => {
     const id = await longThread(app, "Glide still");

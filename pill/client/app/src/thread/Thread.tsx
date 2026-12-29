@@ -235,7 +235,7 @@ import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
 import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
-import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
+import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, copyUnseen, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, turnOver as anchorTurnOver, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
 import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
@@ -4406,7 +4406,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     if (anchor.phase !== "anchored") return null;
     const drawn = promptsDrawn(el);
     const keys = drawn.map(promptKey);
-    const k = pickPrompt(keys, anchor.key, anchorSeen);
+    const k = pickPrompt(keys, anchor.key, anchorSeen) ?? (anchorSeen === null ? copyUnseen(keys, anchor.key, untrack(() => ({ ahead: sentAhead().map((p) => p.id), newest: newestAsked(), before: anchorBefore }))) : null);
     if (k === null) {
       anchorMissSince ||= performance.now();
       return null;
@@ -4487,8 +4487,21 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     if (anchor.phase === "anchored" && promptTop === null) {
       if (performance.now() - anchorMissSince > ANCHOR_WAIT_MS) (anchor = anchorRelease(anchor, "ebb")), (anchorMissSince = 0), markAnchor();
       else anchorSoon();
+    } else if (anchorOver()) {
+      // Answered and at rest, its turn never seen to run: let go of as the turn's end does, from where this look put it.
+      anchor = anchorLive(anchor, false, true);
+      markAnchor();
+      anchorSoon();
     }
   };
+  // The newest message there was as the held one was sent (promptAnchor.ts `AnchorTurns.before`).
+  let anchorBefore: string | null = null;
+  const newestAsked = () => turns().filter((t) => t.kind === "me").pop()?.key ?? null;
+  // Whether the held prompt's turn is over, told by its reply (`turnOver`): its start and its end can reach the page in one
+  // update, and `live` never says it ran.
+  const anchorOver = () =>
+    anchor.phase !== "idle" &&
+    untrack(() => anchorTurnOver(anchor, { running: live(), open: openSeq() !== null, turns: turns(), ahead: sentAhead().map((p) => p.id), before: anchorBefore }));
   // The end let go of while a prompt is held: the prompt let go of too, its room left to ebb as the screen leaves it.
   const anchorLetGo = () => {
     if (anchor.phase !== "anchored") return;
@@ -4535,6 +4548,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     anchorSeen = null;
     anchorMissSince = 0;
     anchorPrevTop = anchorPrevView = null;
+    anchorBefore = untrack(newestAsked);
     anchor = anchorSend(anchor, key, untrack(live));
     follow.glide({ to: anchorNear, ready: () => nearEnd(anchorNear), withTurn: () => anchor.phase === "anchored", done: anchorLanded });
   };
@@ -4815,8 +4829,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       // Never read here: this runs for every piece streamed in. Put at the end in the next frame, once; the reader's own
       // Send whatever their hand is doing (as the thread opens: any later Send glides there, above).
       if (scroller && !follow.gliding() && (sent || follows())) toEnd(sent);
-      // Held at the top: looked at once the frame is laid out, for the reply filling the screen.
-      if (!sent && holds(anchor)) anchorSoon();
+      // Held at the top: looked at once the frame is laid out, for the reply filling the screen. Parked, only to let go of
+      // a prompt whose turn is over and was never seen to run.
+      if (!sent && (holds(anchor) || anchorOver())) anchorSoon();
       follow.watchEnd();
       markShown();
     },

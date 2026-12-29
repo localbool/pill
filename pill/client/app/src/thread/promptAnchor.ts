@@ -36,7 +36,7 @@ export interface PromptAnchor {
   readonly key: string | null;
   /** How far down the scroll may reach with the room drawn (px, the scroller's coordinates); null: no room. */
   readonly reach: number | null;
-  /** A turn was seen running since the send: its end lets go of the anchor. */
+  /** A turn was seen running since the send: its end lets go of the anchor. One never seen to is told by its reply (`turnOver`). */
   readonly live: boolean;
   /**
    * Its turn just ended, the page not looked at since. A reply that ran past the screen as it ended (its last piece, a
@@ -168,11 +168,14 @@ export function release(s: PromptAnchor, how: "ebb" | "drop"): PromptAnchor {
   return { phase: "idle", key: null, reach: s.reach, live: false };
 }
 
-/** The thread's turn running or not: a turn that ran since the send and has ended lets go (the room left to ebb). */
-export function live(s: PromptAnchor, on: boolean): PromptAnchor {
+/**
+ * The thread's turn running or not: a turn that ran since the send and has ended lets go (the room left to ebb). So does
+ * one never seen to run (its start and its end told to the page at once), known by its reply: `over`, as `turnOver` says.
+ */
+export function live(s: PromptAnchor, on: boolean, over = false): PromptAnchor {
   if (s.phase === "idle") return s;
   if (on) return s.live ? s : { ...s, live: true };
-  if (!s.live) return s;
+  if (!s.live && !over) return s;
   // Parked, the turns hold the screen up themselves: an empty room (reach 0), so the first look after the turn's end
   // can still put back a scroll the screen growing clamped (the Desk's running row laid over the thread as the turn
   // ends: a reply ending less than that past the fold would drop), and lets it go otherwise (`measure`). The room drawn
@@ -181,6 +184,38 @@ export function live(s: PromptAnchor, on: boolean): PromptAnchor {
   // Held still: the room left to ebb (an empty one at the very top, where there was none), so the follow is held off
   // until the first look has said whether the reply runs past the screen.
   return { phase: "idle", key: null, reach: s.reach ?? 0, live: false, ended: true };
+}
+
+/** What `turnOver` reads of the thread as the page has it. */
+export interface AnchorTurns {
+  /** A turn runs. */
+  running: boolean;
+  /** The transcript holds a turn begun and not ended: a reply's first pieces can come before the thread's row says it runs. */
+  open: boolean;
+  /** The turns drawn, oldest first (blocks.ts `Turn`). */
+  turns: readonly { readonly kind: string; readonly key: string }[];
+  /** The messages still drawn as sent, by their pending ids. */
+  ahead: readonly string[];
+  /** The newest message there was as the held one was sent: an older one, whose reply is not the held one's. */
+  before: string | null;
+}
+
+/**
+ * Whether the held (or parked) prompt's turn is over, seen to run or not: the thread at rest, and a reply drawn after the
+ * prompt. Never with none drawn yet (its turn still to come), nor for a reply drawn before it. A prompt still known by its
+ * pending id (parked at once, its copy never looked for) is the newest message once it is no longer drawn as sent; with
+ * none newer than those there were (refused, its bubble taken away), none.
+ */
+export function turnOver(s: PromptAnchor, t: AnchorTurns): boolean {
+  if (s.phase === "idle" || t.running || t.open) return false;
+  const copied = s.key !== null && pendingN(s.key) === null;
+  if (!copied && s.key !== null && t.ahead.includes(s.key)) return false;
+  for (let i = t.turns.length - 1, replied = false; i >= 0; i--) {
+    const { kind, key } = t.turns[i]!;
+    if (kind === "ag") replied = true;
+    else if (kind === "me" && (copied ? key === s.key : true)) return replied && (copied || key !== t.before);
+  }
+  return false;
 }
 
 const still = (s: PromptAnchor): AnchorStep => ({ next: s, scrollTo: null, parked: false });
@@ -263,6 +298,16 @@ export function pickPrompt(keys: readonly string[], want: string | null, seen: n
   if (seen === null || keys.length < seen) return null;
   for (let i = keys.length - 1; i >= 0; i--) if (pendingN(keys[i]!) === null) return keys[i]!;
   return null;
+}
+
+/**
+ * The copy of a message whose bubble came and went before any look at it (its copy told before the first frame drawn since
+ * the Send), so `pickPrompt` never found it: the newest message there is, once `want` is no longer drawn as sent and that
+ * one is newer than those there were as it was sent. Null: still drawn as sent, refused, or its copy not drawn yet.
+ */
+export function copyUnseen(keys: readonly string[], want: string | null, t: { ahead: readonly string[]; newest: string | null; before: string | null }): string | null {
+  if (want === null || pendingN(want) === null || t.ahead.includes(want)) return null;
+  return t.newest !== null && t.newest !== t.before && keys.includes(t.newest) ? t.newest : null;
 }
 
 /** The number of a pending bubble's key (`pnd<n>`), or null for any other key. */
