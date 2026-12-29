@@ -269,8 +269,9 @@ pub enum Msg {
     /// The late end, at `seq`, of a turn the hub cut (its node away,
     /// `settle`, stuck) is safely written. Nobody is told of it as an end
     /// ([`Msg::Mark`] is never sent for it); only a refusal of that turn its
-    /// node's word never lifted is let go of (B50 R2).
-    CutEnded { thread: ThreadId, seq: u64 },
+    /// node's word never lifted is let go of (B50 R2). `turn_id`: the turn
+    /// that end names, if it names one.
+    CutEnded { thread: ThreadId, seq: u64, turn_id: Option<pill_proto::TurnId> },
     /// What a harness asked, or how its ask closed, is safely written.
     Asked { thread: ThreadId, ask: AskId, detail: AskDetail },
     /// A node said hello. `live`: the threads whose turns it says are live,
@@ -1909,9 +1910,12 @@ impl Runner {
                 Msg::Mark { thread, seq, mark } => Box::pin(self.delegation_mark(thread, seq, mark)).await,
                 Msg::FirstOutput { thread } => self.name_now(&thread, None),
                 Msg::NamingDue { thread, message } => self.name_now(&thread, Some(&message)),
-                Msg::CutEnded { thread, seq } => {
+                Msg::CutEnded { thread, seq, turn_id } => {
+                    // A compaction lost with its node is cut as a turn is,
+                    // and may name the turn it was handed ahead of.
+                    let compaction = self.lost_compactions.get(&thread).is_some_and(|began| *began < seq);
                     self.lost_compactions.retain(|of, began| *of != thread || *began >= seq);
-                    self.tokens.lift_refusal(&thread, seq);
+                    Box::pin(self.lift_late_ends_refusal(&thread, seq, turn_id.as_ref(), compaction)).await;
                     // A cut turn's end is an end of its node's all the same:
                     // the turn the hub refused there, if it is that one, is
                     // over (#48821 M1).

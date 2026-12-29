@@ -3676,21 +3676,25 @@ fn a_place_that_comes_too_late_is_given_back_and_starts_nothing() {
     let start = std::time::Instant::now();
     let until = Some(start + Duration::from_secs(5));
     // How long the place takes to come, then what is asked, given back, got.
-    let ask = |until, already: u64, takes: u64| {
+    let ask_for = |until, already: u64, takes: u64, called_off: bool| {
         let clock = Cell::new(start + Duration::from_secs(already));
+        let off = Cell::new(false);
         let (asked, back) = (Cell::new(0), RefCell::new(Vec::new()));
         let got = w1::leased_in_time(
             until,
             || clock.get(),
+            || off.get(),
             || {
                 asked.set(asked.get() + 1);
                 clock.set(clock.get() + Duration::from_secs(takes));
+                off.set(called_off);
                 Ok("slot 2")
             },
             |slot| back.borrow_mut().push(slot),
         );
         (got, asked.get(), back.into_inner())
     };
+    let ask = |until, already, takes| ask_for(until, already, takes, false);
     assert_eq!(ask(until, 0, 4), (Ok("slot 2"), 1, vec![]), "in time");
     for takes in [5, 9] {
         let (got, asked, back) = ask(until, 0, takes);
@@ -3700,8 +3704,54 @@ fn a_place_that_comes_too_late_is_given_back_and_starts_nothing() {
     let (got, asked, back) = ask(until, 5, 0);
     assert!(got.is_err() && asked == 0 && back.is_empty(), "no time left: not asked for");
     assert_eq!(ask(None, 100, 100), (Ok("slot 2"), 1, vec![]), "no end to it known");
-    let refused = w1::leased_in_time(until, || start, || Err::<(), _>("all taken".to_owned()), |()| panic!("nothing to give back"));
+    // Its profile removed while it waited, in time or not.
+    for until in [until, None] {
+        let (got, asked, back) = ask_for(until, 0, 1, true);
+        assert!(got.as_ref().is_err_and(|why| why.contains("called off") && why.contains("nothing was run")), "{got:?}");
+        assert_eq!((asked, back), (1, vec!["slot 2"]), "given back, once");
+    }
+    let refused = w1::leased_in_time(until, || start, || false, || Err::<(), _>("all taken".to_owned()), |()| panic!("nothing to give back"));
     assert_eq!(refused, Err("all taken".to_owned()));
+}
+
+/// A wait for a place is given up on once its run's profile is removed,
+/// within a turn of it, and otherwise lasts as long as it did: until one comes
+/// free, or its time is up, when it says why there is none.
+#[test]
+fn a_wait_for_a_place_ends_with_the_run_it_is_for() {
+    use std::cell::{Cell, RefCell};
+    let start = std::time::Instant::now();
+    // How many turns a place takes to come free, and the run to be called off.
+    let ask = |wait: Duration, free_after: usize, off_after: usize, why: &'static str| {
+        let clock = Cell::new(start);
+        let turns = RefCell::new(Vec::new());
+        let got = w1::leased_in_turns(
+            wait,
+            || clock.get(),
+            || turns.borrow().len() >= off_after,
+            |turn| {
+                turns.borrow_mut().push(turn);
+                clock.set(clock.get() + turn);
+                if turns.borrow().len() > free_after { Ok("slot 2") } else { Err(why) }
+            },
+            |why| *why == "all taken",
+            str::to_owned,
+        );
+        (got, turns.into_inner())
+    };
+    let turn = Duration::from_millis(100);
+    let long = Duration::from_secs(60);
+    assert_eq!(ask(long, 0, 9, "all taken"), (Ok("slot 2"), vec![turn]), "at once");
+    assert_eq!(ask(long, 3, 9, "all taken"), (Ok("slot 2"), vec![turn; 4]), "once one is free");
+    let (got, turns) = ask(long, usize::MAX, 3, "all taken");
+    assert!(got.is_err_and(|why| why.contains("called off")) && turns == vec![turn; 3], "{turns:?}");
+    let (got, turns) = ask(long, 0, 0, "all taken");
+    assert!(got.is_err() && turns.is_empty(), "called off already: not asked for");
+    // Its whole time and no more, then why.
+    let (got, turns) = ask(Duration::from_millis(250), usize::MAX, 9, "all taken");
+    assert_eq!((got, turns), (Err("all taken".to_owned()), vec![turn, turn, Duration::from_millis(50)]));
+    assert_eq!(ask(Duration::ZERO, 9, 9, "all taken"), (Err("all taken".to_owned()), vec![Duration::ZERO]));
+    assert_eq!(ask(long, 9, 9, "none left"), (Err("none left".to_owned()), vec![turn]), "waiting frees none");
 }
 
 /// Step 3 audit Minor 2a: a path's device and verbatim forms are the path.
@@ -3849,7 +3899,7 @@ mod live_w0 {
     fn confined(install: &Path, run: &Path, program: &Path, args: &[&str]) -> (Option<u32>, String, String, String) {
         use std::io::Read;
         let confine = crate::integrations::Confine { write: vec![run.to_path_buf()], exec_files: vec![program.to_path_buf()], install: install.to_path_buf(), ..Default::default() };
-        let w0::Started { run: started, stdin, mut stdout, mut stderr } = w0::start(install, &confine, program, &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &Default::default(), run, false, None).expect("starts confined");
+        let w0::Started { run: started, stdin, mut stdout, mut stderr } = w0::start(install, &confine, program, &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &Default::default(), run, false, None, &|| false).expect("starts confined");
         assert!(stdin.is_none());
         let profile = started.profile().to_owned();
         let out = std::thread::spawn(move || {
@@ -4001,7 +4051,7 @@ mod live_w0 {
         let script = r"$a = $env:LOCALAPPDATA; Make ($a + '\shut'); List ($a + '\shut\in') 'D:(D;OICI;FA;;;WD)'; List ($a + '\shut') 'D:P'; [IO.File]::WriteAllText($a + '\done.txt', 'x'); Start-Sleep 60";
         let program = powershell();
         let confine = crate::integrations::Confine { write: vec![run.clone()], exec_files: vec![program.clone()], install: install.clone(), ..Default::default() };
-        let started = w0::start(&install, &confine, &program, &shutting(script), &Default::default(), &run, false, None).expect("starts confined");
+        let started = w0::start(&install, &confine, &program, &shutting(script), &Default::default(), &run, false, None, &|| false).expect("starts confined");
         let profile = started.run.profile().to_owned();
         let own = appcontainer::known_folder(appcontainer::KnownFolder::LocalAppData).unwrap().join("Packages").join(&profile);
         let until = std::time::Instant::now() + Duration::from_secs(30);
@@ -4174,7 +4224,7 @@ mod live_w1 {
         }
         let confine = crate::integrations::Confine { write: vec![folder.clone()], exec_files: vec![program.to_path_buf()], install: data(), ..Default::default() };
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        let started = w0::start(&data(), &confine, program, &args, &vars, &folder, false, Some(egress.ticket().expect("a run that names hosts has one")))?;
+        let started = w0::start(&data(), &confine, program, &args, &vars, &folder, false, Some(egress.ticket().expect("a run that names hosts has one")), &|| false)?;
         Ok(Live { started, folder, _egress: egress })
     }
 
@@ -4667,7 +4717,7 @@ mod live_w1 {
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
-        let run = |call: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call)));
+        let run = |call: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call)), &|| false);
         let err = run(Duration::ZERO).map(drop).unwrap_err();
         println!("live: with no time left: {err}");
         assert!(err.contains("timed out") && !err.contains("RequiresAdministratorSetup"), "{err}");
@@ -4693,7 +4743,7 @@ mod live_w1 {
         let folder = run_folder();
         let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
         let args: Vec<String> = ["/d", "/c", "echo ran> ran.txt"].map(str::to_owned).into();
-        let run = |call: Duration, wait: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call).waiting(wait)));
+        let run = |call: Duration, wait: Duration| w0::start(&data(), &confine, &system32("cmd.exe"), &args, &BTreeMap::new(), &folder, false, egress.ticket().map(|ticket| ticket.within(call).waiting(wait)), &|| false);
         let refused = |started: Result<w0::Started, String>| {
             let err = started.map(drop).unwrap_err();
             println!("live: too late: {err}");
@@ -4831,7 +4881,7 @@ mod live_w1 {
                 let confine = crate::integrations::Confine { write: vec![folder.clone()], install: data(), ..Default::default() };
                 let args: Vec<String> = args.iter().map(|arg| arg.replace("{}", &folder.display().to_string())).collect();
                 let vars = egress.env().into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-                let started = match w0::start(&data(), &confine, &system32(program), &args, &vars, &folder, false, egress.ticket()) {
+                let started = match w0::start(&data(), &confine, &system32(program), &args, &vars, &folder, false, egress.ticket(), &|| false) {
                     Ok(started) => started,
                     // Windows lets no container run it at all.
                     Err(why) => {

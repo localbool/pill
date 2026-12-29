@@ -680,24 +680,21 @@ pub(crate) fn helps_in_vm(ctx: &Ctx, row: &Thread) -> R<bool> {
 }
 
 /// The Isolated VM [`caller_in_vm`] says of, as the target that names it: the
-/// one it is in ([`vm_of`]), else the one on the machine its last turn left it
-/// on, else that of the thread it helps. In step with it: in one on no machine
-/// known, it is refused, never read as outside one. One in a VM, or left in one,
-/// is in that one, whatever it is set to run in since: on its own machine, or
-/// the one its row says it is (`Thread::placed_vm_host`).
+/// one its turn, or its last, is in, on its own machine or the one its row says
+/// it is (`Thread::placed_vm_host`); else that of the thread it helps; else the
+/// one it is set to run in. In step with it: in one on no machine known, it is
+/// refused, never read as outside one. One in a VM, left in one or helping in
+/// one is in that one, whatever it is set to run in since, as
+/// `integrations::runtime_of` has it.
 pub(crate) fn caller_vm_of(ctx: &Ctx, by: &Thread) -> R<Option<ExecTarget>> {
     use super::containment::HelpsInVm;
-    let vm = vm_of(ctx, by)?;
+    let set = super::integrations::vm_host(ctx, by)?;
     let on = if by.turn_in_vm || super::containment::left_in_vm(by) {
-        by.placed_vm_host(match vm {
-            Some(ExecTarget::Vm { node }) => Some(node),
-            _ => None,
-        })
-    } else if vm.is_some() {
-        return Ok(vm);
+        by.placed_vm_host(set)
     } else {
         match super::containment::helps_in_vm_by(ctx, by)? {
-            HelpsInVm::No => return Ok(None),
+            HelpsInVm::No if set.is_none() => return Ok(None),
+            HelpsInVm::No => set,
             HelpsInVm::On(node) => Some(node),
             HelpsInVm::Unknown => None,
         }

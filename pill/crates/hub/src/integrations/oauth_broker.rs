@@ -19,7 +19,7 @@
 //! - **Renewal.** Only `invalid_grant` ends such a sign-in: a client the
 //!   vendor refuses is the broker's trouble, and never signs a member out.
 //! - **Let go.** A sign-in no longer kept is revoked at the vendor
-//!   ([`spawn_revokes`]): its profile removed, its level lowered, its
+//!   ([`spawn_revokes_past`]): its profile removed, its level lowered, its
 //!   integration disconnected, another company signed in to in its place, or
 //!   a sign-in granted and then stopped. Signing in again to the same company
 //!   revokes nothing. A hosted MCP server's sign-in let go is revoked from
@@ -416,7 +416,7 @@ pub(crate) async fn renew(way: &WayIn, broker: &str, env: &str, kept: &RemoteMcp
 
 /// Whether a sign-in let go here is revoked: a brokered one, or a hosted MCP
 /// server's whose server says where ([`RemoteMcpTokens::revocation_endpoint`]).
-fn is_revoked(tokens: &RemoteMcpTokens) -> bool {
+pub(crate) fn is_revoked(tokens: &RemoteMcpTokens) -> bool {
     tokens.confidential.is_some() || tokens.revocation_endpoint.is_some()
 }
 
@@ -460,6 +460,12 @@ impl PassedOver {
     /// one: a new connection signs in under it again.
     pub(crate) fn removed(&mut self, keys: &[String]) {
         self.removed.extend(keys.iter().filter(|key| super::oauth_pkce::of_key(key).is_some()).cloned());
+    }
+
+    /// All that `other` passes over as well.
+    pub(crate) fn and(&mut self, other: PassedOver) {
+        self.stuck.extend(other.stuck);
+        self.removed.extend(other.removed);
     }
 }
 
@@ -660,12 +666,8 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
 /// [`is_revoked`]), in a task of its own: a vendor slow or
 /// away never holds the member's command, and what is kept here is gone
 /// whatever it says. What else is kept is read before this returns
-/// ([`kept_to`]), so under whatever turn its caller holds.
-pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
-    spawn_revokes_past(way, gone, PassedOver::default());
-}
-
-/// [`spawn_revokes`], as if none of `past` were kept.
+/// ([`kept_to`]), so under whatever turn its caller holds, and as if none of
+/// `past` were.
 pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: PassedOver) {
     let with_kept = |tokens: RemoteMcpTokens| {
         let there = kept_to(way, &tokens, &past);

@@ -97,17 +97,39 @@ pub(super) const REFUSALS: [&str; 10] = [NOT_MACOS, NOT_FOUND, BLOCKED, SIGNED_O
 /// wiped while this node runs.
 ///
 /// What it cannot see: an order the hub sent before a removal and this node
-/// first runs once that removal is counted reads the count as it stands
-/// then, and goes ahead. A removal is counted before it is over: it waits
-/// for what it called off ([`super::owner_step::end_removed`]), so an order
-/// that comes meanwhile goes ahead too, once the folder is gone. It has to:
-/// a profile added again under the same name reads just the same. Only the
-/// hub could tell those apart, by naming which making of the profile an
-/// order is for.
+/// first reads once that removal is over reads the count as it stands then,
+/// and goes ahead. It has to: a profile added again under the same name reads
+/// just the same. Only the hub could tell those apart, by naming which making
+/// of the profile an order is for. A sign-in that comes while a removal is
+/// under way waits for it, by the profile's lock, and goes ahead too; a run
+/// or a check is refused ([`wipes_over`]).
 static WIPES: std::sync::OnceLock<WipeCounts> = std::sync::OnceLock::new();
 
 /// Wipes counted by (node folder, integration, profile).
-type WipeCounts = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), u64>>;
+type WipeCounts = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, String), Wipes>>;
+
+/// One profile's.
+#[derive(Clone, Copy, Default)]
+struct Wipes {
+    /// Begun so far.
+    counted: u64,
+    /// Of those, not over yet ([`Removing`]).
+    under_way: usize,
+}
+
+/// `of` said of a profile's wipes.
+fn with_wipes<T>(key: (PathBuf, String, String), of: impl FnOnce(&mut Wipes) -> T) -> T {
+    of(WIPES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key).or_default())
+}
+
+/// A wipe under way, until it is dropped.
+pub(super) struct Removing((PathBuf, String, String));
+
+impl Drop for Removing {
+    fn drop(&mut self) {
+        with_wipes(std::mem::take(&mut self.0), |wipes| wipes.under_way = wipes.under_way.saturating_sub(1));
+    }
+}
 
 /// How many times this profile was wiped so far: read before a sign-in
 /// starts, and again under the profile's lock before it is kept (here, and
@@ -115,14 +137,41 @@ type WipeCounts = std::sync::Mutex<std::collections::HashMap<(PathBuf, String, S
 /// starts ([`super::owner_step`]).
 pub(super) fn wipes_of(runner: &Runner, integration: &str, profile: &str) -> u64 {
     let wipes = WIPES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    wipes.get(&(runner.data.clone(), integration.to_owned(), profile.to_owned())).copied().unwrap_or(0)
+    wipes.get(&(runner.data.clone(), integration.to_owned(), profile.to_owned())).map_or(0, |wipes| wipes.counted)
 }
 
-/// A profile wiped: counted, under its lock, so a read under way for it
-/// keeps nothing ([`import_from`]).
-pub(super) fn note_wipe(runner: &Runner, integration: &str, profile: &str) {
-    let mut wipes = WIPES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *wipes.entry((runner.data.clone(), integration.to_owned(), profile.to_owned())).or_insert(0) += 1;
+/// How many of this profile's wipes were over by now: read as the order of a
+/// run or a check comes, and held against [`wipes_of`] once it is known to a
+/// removal ([`Runner::let_on`]). One that comes while a wipe is under way
+/// reads fewer than were begun, so it is refused, then or later: the hub
+/// sends none of a profile added again until the wipe is answered, so it is
+/// of the one being removed, and running it once that is over would make its
+/// folder again. A hub from before it waited so, whose member adds the
+/// profile again within those seconds, is refused that once too, with nothing
+/// started.
+pub(super) fn wipes_over(runner: &Runner, integration: &str, profile: &str) -> u64 {
+    let wipes = WIPES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    wipes.get(&(runner.data.clone(), integration.to_owned(), profile.to_owned())).map_or(0, |wipes| wipes.counted.saturating_sub(wipes.under_way as u64))
+}
+
+/// Whether a wipe of this profile is under way: whoever holds its lock is
+/// that wipe.
+pub(super) fn being_removed(runner: &Runner, integration: &str, profile: &str) -> bool {
+    let wipes = WIPES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    wipes.get(&(runner.data.clone(), integration.to_owned(), profile.to_owned())).is_some_and(|wipes| wipes.under_way > 0)
+}
+
+/// A profile's wipe begins: counted, under its lock and before anything of
+/// it is waited for, so a read under way for it keeps nothing
+/// ([`import_from`]) and no run or check that began before it goes on
+/// ([`Runner::let_on`]). Under way until what this gives is dropped.
+pub(super) fn note_wipe(runner: &Runner, integration: &str, profile: &str) -> Removing {
+    let key = (runner.data.clone(), integration.to_owned(), profile.to_owned());
+    with_wipes(key.clone(), |wipes| {
+        wipes.counted += 1;
+        wipes.under_way += 1;
+    });
+    Removing(key)
 }
 
 /// Why nothing was read, each said in plain words that name no path and

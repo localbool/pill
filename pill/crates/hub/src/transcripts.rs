@@ -6374,8 +6374,9 @@ impl Writer {
                         // Told as no end: the runner only lets go of a
                         // refusal of the cut turn that its node's word never
                         // lifted (B50 R2).
-                        (Some(_), true) => wrote.tell.push(Msg::CutEnded { thread: piece.thread.clone(), seq: piece.seq }),
-                        (None, _) => {}
+                        (Some(TurnMark::Ended { turn_id, .. }), true) => wrote.tell.push(Msg::CutEnded { thread: piece.thread.clone(), seq: piece.seq, turn_id: turn_id.clone() }),
+                        // Only an end is a cut turn's.
+                        (Some(TurnMark::Started { .. }), true) | (None, _) => {}
                     }
                     wrote.acks.entry(node.clone()).or_default().insert(piece.thread.clone(), piece.seq);
                     wrote.pieces += 1;
@@ -13336,12 +13337,14 @@ mod tests {
         store.set_durable(&thread, Meta::Cut(1)).await;
         store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("away".into()) }).await;
         // Its own end comes late.
-        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
+        let turn: TurnId = ids.id(1);
+        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: Some(turn.clone()) };
         hand(&store, &node, vec![mark(&thread, 3, late)]).await;
         store.flush().await;
         // Nobody is told of the late end as an end: the runner only hears
-        // it came, to let go of a refusal of the cut turn (B50 R2).
-        assert!(matches!(marks.try_recv(), Ok(Msg::CutEnded { seq: 3, .. })), "the runner hears the cut turn is over");
+        // it came, and of which turn, to let go of a refusal of the cut
+        // turn (B50 R2).
+        assert!(matches!(marks.try_recv(), Ok(Msg::CutEnded { seq: 3, turn_id: Some(of), .. }) if of == turn), "the runner hears the cut turn is over");
         assert!(marks.try_recv().is_err(), "nobody is told of the late end");
         let view = store.view(&thread).unwrap();
         assert_eq!((view.ended_seq, view.told_seq, view.cut_seq, view.outcome), (3, 3, 0, Some(TurnOutcome::Interrupted)));

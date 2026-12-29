@@ -95,14 +95,22 @@ struct Page {
 /// The live view of the browser `run`'s session drives, `run` having ended
 /// well as `prepared`. None where nothing is to be looked up (another
 /// integration, a run the hub did not ask it of, a profile with no Browser
-/// Use key), and wherever its browser is not told for certain.
-pub(super) async fn look_up(runner: &Runner, api: Api<'_>, run: &IntegrationRunSpec, prepared: &Prepared) -> Option<LiveViewUrl> {
-    if run.integration_id != AGENT_BROWSER || !run.resolve_browser_use_live_view {
+/// Use key), and wherever its browser is not told for certain; and once its
+/// profile is removed (`under_way`): never held up for this. The program that
+/// asks its daemon is then ended as any run is ([`bounded`]), and waited for,
+/// never let go of half way.
+pub(super) async fn look_up(runner: &Runner, api: Api<'_>, run: &IntegrationRunSpec, prepared: &Prepared, under_way: &super::owner_step::UnderWay) -> Option<LiveViewUrl> {
+    if run.integration_id != AGENT_BROWSER || !run.resolve_browser_use_live_view || under_way.called_off() {
         return None;
     }
     let key = prepared.env.get(KEY_ENV).filter(|key| !key.trim().is_empty())?;
     let daemons = daemon_browser(runner, run).await?;
-    let url = pick(&daemons, listed(api, key).await?)?;
+    let listed = tokio::select! {
+        biased;
+        () = under_way.until_called_off() => None,
+        listed = listed(api, key) => listed,
+    };
+    let url = pick(&daemons, listed?)?;
     // None of the profile's secrets leaves in it.
     prepared.secret_forms.iter().all(|form| !url.as_str().contains(form.as_str())).then_some(url)
 }

@@ -2643,6 +2643,76 @@ fn a_gateway_that_tells_is_taken_to_listen_nowhere_while_its_link_is_down_and_he
     assert_eq!(told.lock().unwrap().last(), Some(&bound));
 }
 
+/// As it stops, the gateway says it listens nowhere, and lets go of its
+/// port only once the hub has heard: at no moment could another program
+/// take the port while the hub still sends requests there. So it is though
+/// the hub is behind with its records, which the gateway waits for longer.
+#[test]
+fn a_gateway_that_stops_keeps_its_port_until_the_hub_has_heard_it_listens_nowhere() {
+    let a = Standin::start(|_, _| messages_whole());
+    let stalling: Arc<Mutex<Option<Arc<Stalling>>>> = Arc::default();
+    let its = stalling.clone();
+    let world = Linked::build(
+        "lsnstop",
+        vec![account("a", "messages", a.addr)],
+        |config, _| config.batch = 1,
+        move |hub| {
+            let usage = Arc::new(Stalling { inner: hub.usage.clone(), stuck: AtomicBool::new(true) });
+            *its.lock().unwrap() = Some(usage.clone());
+            let mut wired = hub.hub();
+            wired.usage = usage;
+            wired
+        },
+        false,
+    );
+    let stalling = stalling.lock().unwrap().clone().unwrap();
+    assert_eq!(heard(world.served()).addrs, vec![world.addr]);
+    // A record the hub does not take.
+    let one = world.thread(1);
+    run(async {
+        assert_eq!(ask_messages(world.addr, &one, false).await.status, 200);
+        assert!(within(5_000, || world.link().held > 0).await);
+    });
+
+    let addr = world.addr;
+    // For each time the hub hears that the gateway listens nowhere: whether
+    // its port is still its own at that moment.
+    let nowhere: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = nowhere.clone();
+    world.served().on_listeners(move |bound| {
+        if bound.addrs.is_empty() {
+            into.lock().unwrap().push(std::net::TcpListener::bind(addr).is_err());
+        }
+    });
+    let Linked { gateway, served, .. } = world;
+    let stopping = std::thread::spawn(move || gateway.stop());
+    let until = Instant::now() + Duration::from_secs(3);
+    while nowhere.lock().unwrap().is_empty() {
+        assert!(Instant::now() < until, "the hub never heard it");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!stopping.is_finished(), "it waits for the hub to take its records");
+    assert_eq!(*nowhere.lock().unwrap(), [true], "its port was free before the hub heard");
+    stalling.stuck.store(false, Ordering::SeqCst);
+    stopping.join().unwrap();
+    assert!(!nowhere.lock().unwrap().is_empty() && nowhere.lock().unwrap()[0]);
+    served.expect("the hub is there").stop();
+}
+
+/// A hub that answers nothing holds a stop up for a moment only.
+#[test]
+fn a_gateway_whose_hub_says_nothing_stops_all_the_same() {
+    let world = Linked::build("lsnmute", Vec::new(), |_, _| {}, |hub| hub.hub(), true);
+    heard(world.served());
+    world.tap.as_ref().unwrap().freeze(true);
+    let Linked { gateway, served, tap, .. } = world;
+    let began = Instant::now();
+    gateway.stop();
+    assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    drop(tap);
+    served.expect("the hub is there").stop();
+}
+
 /// A gateway played by hand on the hub's socket: what the hub says, and a
 /// way to say things to it.
 fn gateway_by_hand(path: &Path, hello: serde_json::Value) -> (BufReader<std::os::unix::net::UnixStream>, std::os::unix::net::UnixStream) {

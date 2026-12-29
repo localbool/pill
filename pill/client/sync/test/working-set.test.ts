@@ -1452,6 +1452,28 @@ test("a grown copy whose line is cut after `open` began to come has its rest rea
   assert.equal((await metaOf(name)).wsSeedJobs, 1);
 });
 
+test("a grown copy cut while `open` comes holds the hub's core rows all along: `core` never goes back, though `whole` does until its rest is read", async () => {
+  const name = "ws-grown-open-cut-core";
+  await keptGrown(name);
+  const all = inParts(600, [threadRow(1)], [askRow(1, 600)], []);
+  const hub = playedHub(() => [welcomeJobs(600), ...all.slice(0, -1), CUT], undefined, (n) => (n === 0 ? "opens" : "fails"));
+  const posted: ToPage[] = [];
+  const disk = new HeldRest(name);
+  const engine = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: hub.socket, post: (m) => posted.push(m), workingSet: true, ...quick });
+  await engine.start();
+  await until(() => disk.rests === 1, 5_000, "the rest being read");
+  // Dials go on failing while it is read, each of them said.
+  const dials = hub.played.dials;
+  await until(() => hub.played.dials > dials + 2, 5_000, "more dials");
+  assert.deepEqual([statusOf(posted).whole, statusOf(posted).core], [false, true], "while it is read");
+  disk.letOn();
+  await until(() => statusOf(posted).whole, 5_000, "the rest read");
+  const said = posted.flatMap((m) => (m.op === "status" ? [m.status.core] : []));
+  assert.ok(said.includes(true) && said.slice(said.indexOf(true)).every((core) => core), `core once in is in: ${said}`);
+  engine.stop();
+  await engine.saveNow();
+});
+
 test("a grown copy cut while `open` comes, stopped before its rest is read: the device keeps the rows, and they are read at the next start", async () => {
   const name = "ws-grown-open-cut-unread";
   const jobs = await keptGrown(name);
@@ -1480,9 +1502,11 @@ test("a bloated copy whose line is cut after `open` began to come leaves none of
   // A hub that does not bound jobs: the copy is not let go, its collections are taken whole in place.
   const hub = playedHub(() => [welcome(600, true), ...inParts(600, [threadRow(1)], [askRow(1, 600)], []).slice(0, 5), CUT], undefined, (n) => (n === 0 ? "opens" : "fails"));
   const disk = new CountsRest(name);
-  const a = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: hub.socket, post: () => {}, workingSet: true, ...quick });
+  const posted: ToPage[] = [];
+  const a = new Engine({ url: "wss://hub.example.com/", token: "t", disk, socket: hub.socket, post: (m) => posted.push(m), workingSet: true, ...quick });
   await a.start();
   await until(() => hub.played.dials > 3, 5_000, "the line cut");
+  assert.deepEqual([sizes(a), statusOf(posted).whole, statusOf(posted).caughtUp], [[1, 0, 0, 0], true, false], "short of its old rows, and `whole` (`Status.whole`)");
   a.stop();
   await a.saveNow();
   assert.equal(disk.rests, 0);

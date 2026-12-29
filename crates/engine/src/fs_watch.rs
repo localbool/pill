@@ -60,10 +60,17 @@
 //! and after that ever less often ([`Rewatch`]), for as long as something
 //! registers it. Its registrations get a rescan when it is back, or, if it
 //! can't be put back at once, one then and one when it is.
+//!
+//! **Moved roots.** There a watch holds the folder, not its path, and notify
+//! says nothing when the folder is moved on its volume (Explorer's Delete moves
+//! it to the Recycle Bin): the watch goes on reporting the moved folder under
+//! the old path, deaf to a new one there. So every [`ROOT_CHECK_EVERY`] the hub
+//! looks at whether each installed path still names the folder it was
+//! installed on ([`root_changed`]); a watch whose path does not has ended.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -93,6 +100,9 @@ pub(crate) const WATCHES_END: bool = cfg!(windows);
 const REWATCH_FIRST: Duration = Duration::from_secs(1);
 /// …up to this. A folder gone for good costs one look at its path this often.
 const REWATCH_MAX: Duration = Duration::from_secs(60);
+/// How often a watched path is looked at, where [`WATCHES_END`], for whether it
+/// still names the folder watched.
+pub(crate) const ROOT_CHECK_EVERY: Duration = Duration::from_secs(2);
 
 type Handler = Arc<dyn Fn(&notify::Event) + Send + Sync>;
 
@@ -114,6 +124,150 @@ pub(crate) fn watch_ended(root: &Path, event: &notify::Result<notify::Event>) ->
                 && event.paths.iter().any(|path| path == root)
         }
         Err(err) => err.paths.is_empty() || err.paths.iter().any(|path| path == root),
+    }
+}
+
+/// What makes a folder the same folder, wherever it is moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirId {
+    /// NTFS and ReFS.
+    #[cfg(windows)]
+    FileId128 { volume: u64, id: u128 },
+    /// Drives that keep no such id (FAT32, exFAT, some shares).
+    #[cfg(windows)]
+    HandleIndex { volume: u32, index: u64 },
+    #[cfg(unix)]
+    Unix { dev: u64, ino: u64 },
+}
+
+/// What a look at a path found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirProbe {
+    /// A folder, and which one; `None` where its drive can't say.
+    Dir(Option<DirId>),
+    /// No folder: nothing, or something else. A share Windows can't find is
+    /// one too: its watch is dead, and is tried ever less often.
+    Gone,
+    /// The look failed (access denied, say), which says nothing of the folder.
+    Unknown,
+}
+
+/// Which folder `path` names, links followed as a watch follows them. The
+/// folder is not held open past the look, which would keep it from being
+/// removed.
+pub(crate) fn probe_dir(path: &Path) -> DirProbe {
+    look_at_dir(path).unwrap_or_else(|err| match err.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => DirProbe::Gone,
+        _ => DirProbe::Unknown,
+    })
+}
+
+#[cfg(unix)]
+fn look_at_dir(path: &Path) -> std::io::Result<DirProbe> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_dir() {
+        return Ok(DirProbe::Gone);
+    }
+    Ok(DirProbe::Dir(Some(DirId::Unix {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })))
+}
+
+#[cfg(windows)]
+fn look_at_dir(path: &Path) -> std::io::Result<DirProbe> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+
+    let unsupported = |err: &std::io::Error| {
+        err.raw_os_error().is_some_and(|code| {
+            [
+                ERROR_INVALID_PARAMETER,
+                ERROR_NOT_SUPPORTED,
+                ERROR_INVALID_FUNCTION,
+            ]
+            .contains(&(code as u32))
+        })
+    };
+    let dir = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    if !dir.metadata()?.is_dir() {
+        return Ok(DirProbe::Gone);
+    }
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: a handle held open, and a buffer of the class's own type and size.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            dir.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if known != 0 {
+        return Ok(DirProbe::Dir(Some(DirId::FileId128 {
+            volume: info.VolumeSerialNumber,
+            id: u128::from_le_bytes(info.FileId.Identifier),
+        })));
+    }
+    let err = std::io::Error::last_os_error();
+    if !unsupported(&err) {
+        return Err(err);
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: a handle held open, and the struct the call fills.
+    if unsafe { GetFileInformationByHandle(dir.as_raw_handle(), &mut info) } != 0 {
+        return Ok(DirProbe::Dir(Some(DirId::HandleIndex {
+            volume: info.dwVolumeSerialNumber,
+            index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        })));
+    }
+    let err = std::io::Error::last_os_error();
+    if unsupported(&err) {
+        return Ok(DirProbe::Dir(None));
+    }
+    Err(err)
+}
+
+/// Which folder `path` names, if that can be told. Asked *before* the path is
+/// watched: a folder that changes in between is then only watched once more,
+/// where asked after, the watch would be deaf for good.
+pub(crate) fn probe_dir_id(path: &Path) -> Option<DirId> {
+    match probe_dir(path) {
+        DirProbe::Dir(id) => id,
+        DirProbe::Gone | DirProbe::Unknown => None,
+    }
+}
+
+/// As [`probe_dir_id`], to watch `path` again: an error where no folder is
+/// there. A file would be watched too, and found to be no folder ever after.
+pub(crate) fn dir_to_watch(path: &Path) -> notify::Result<Option<DirId>> {
+    match probe_dir(path) {
+        DirProbe::Dir(id) => Ok(id),
+        DirProbe::Gone => Err(notify::Error::path_not_found().add_path(path.to_path_buf())),
+        DirProbe::Unknown => Ok(None),
+    }
+}
+
+/// Whether `path` no longer names the folder `expected` ([`probe_dir_id`]) that
+/// is watched there. A look that failed is no change: a healthy watch stays.
+pub(crate) fn root_changed(path: &Path, expected: Option<DirId>) -> bool {
+    match probe_dir(path) {
+        DirProbe::Dir(id) => id != expected,
+        DirProbe::Gone => true,
+        DirProbe::Unknown => false,
     }
 }
 
@@ -199,6 +353,9 @@ impl Registration {
 struct Routes {
     next_id: u64,
     regs: HashMap<u64, Registration>,
+    /// Where [`WATCHES_END`]: the paths installed, one being installed
+    /// included, whether or not anything still registers them.
+    installed: HashSet<PathBuf>,
 }
 
 #[derive(Default)]
@@ -213,6 +370,11 @@ struct OsState {
     roots: HashMap<PathBuf, notify::RecommendedWatcher>,
     /// Canonical path → recursive, as installed.
     installed: HashMap<PathBuf, bool>,
+    /// Where [`WATCHES_END`]: the folder each installed path named when it was
+    /// installed.
+    installed_ids: HashMap<PathBuf, Option<DirId>>,
+    /// When the installed paths are next looked at ([`root_changed`]).
+    next_root_check: Option<Instant>,
     /// Wanted paths whose watch failed. Not retried while still wanted (every
     /// FSEvents watch/unwatch restarts the stream for *all* paths); forgotten
     /// once nothing registers them, so a fresh registration retries. Those in
@@ -236,6 +398,8 @@ struct Stats {
     passes: AtomicUsize,
     /// Bridge streams opened.
     bridges: AtomicUsize,
+    /// The last [`Batch::generation`] a worker applied.
+    applied: AtomicU64,
 }
 
 pub(crate) struct FsWatchHub {
@@ -260,6 +424,9 @@ pub(crate) struct FsWatchHub {
     shared_watcher: bool,
     /// [`WATCHES_END`]; a field so tests can drive both modes.
     watches_end: bool,
+    /// [`ROOT_CHECK_EVERY`]; a field so tests can look more often, or (`None`)
+    /// never.
+    root_check_every: Option<Duration>,
     bridge_enabled: AtomicBool,
     #[cfg_attr(not(test), allow(dead_code))]
     stats: Stats,
@@ -302,10 +469,20 @@ impl Drop for WorkerGuard<'_> {
 
 impl FsWatchHub {
     pub(crate) fn new() -> Arc<Self> {
-        Self::with(STREAM_RESTARTS_ON_CHANGE, SHARED_WATCHER, WATCHES_END)
+        Self::with(
+            STREAM_RESTARTS_ON_CHANGE,
+            SHARED_WATCHER,
+            WATCHES_END,
+            Some(ROOT_CHECK_EVERY),
+        )
     }
 
-    fn with(restarts_on_change: bool, shared_watcher: bool, watches_end: bool) -> Arc<Self> {
+    fn with(
+        restarts_on_change: bool,
+        shared_watcher: bool,
+        watches_end: bool,
+        root_check_every: Option<Duration>,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             routes: Arc::new(Mutex::new(Routes::default())),
             os: Mutex::new(OsState::default()),
@@ -316,6 +493,7 @@ impl FsWatchHub {
             restarts_on_change,
             shared_watcher,
             watches_end,
+            root_check_every,
             bridge_enabled: AtomicBool::new(true),
             stats: Stats::default(),
         })
@@ -400,17 +578,20 @@ impl FsWatchHub {
         match event {
             Ok(event) => {
                 dispatch(routes, &event);
-                if matches!(event.kind, notify::EventKind::Remove(_)) {
-                    // Only a registered path can be an installed one.
+                if matches!(event.kind, notify::EventKind::Remove(_))
+                    && let Some(hub) = hub()
+                {
+                    // An installed path may have no registration for a moment:
+                    // its handle dropped, its batch not applied yet.
                     let ended: Vec<PathBuf> = {
                         let routes = lock(routes);
-                        let registered =
-                            |path: &&PathBuf| routes.regs.values().any(|reg| reg.path == **path);
-                        event.paths.iter().filter(registered).cloned().collect()
+                        let watched = |path: &&PathBuf| {
+                            routes.installed.contains(*path)
+                                || routes.regs.values().any(|reg| reg.path == **path)
+                        };
+                        event.paths.iter().filter(watched).cloned().collect()
                     };
-                    if !ended.is_empty()
-                        && let Some(hub) = hub()
-                    {
+                    if !ended.is_empty() {
                         hub.note_ended(ended.into_iter().map(Some));
                     }
                 }
@@ -453,22 +634,20 @@ impl FsWatchHub {
                 }
             }
             self.apply();
-            let retry = lock(&self.os)
-                .rewatch
-                .values()
-                .filter_map(Rewatch::due)
-                .min();
+            let next = self.next_due(&lock(&self.os));
             // Changes that landed during the pass need another one. Release
             // `worker` under the same lock as the check: a `schedule` between
             // the two would see a worker that is about to exit and be lost.
             let mut batch = lock(&self.batch);
+            self.stats.applied.store(seen, Ordering::Relaxed);
             while batch.generation == seen {
-                let Some(retry) = retry else {
+                let Some(next) = next else {
                     batch.worker = false;
                     return;
                 };
-                // A watch that ended is not back: stay until its next try.
-                let left = retry.saturating_duration_since(Instant::now());
+                // A watch that ended is not back, or one may yet end unsaid:
+                // stay until its next try, or the next look.
+                let left = next.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;
                 }
@@ -479,6 +658,25 @@ impl FsWatchHub {
                     .0;
             }
         }
+    }
+
+    /// How often the installed paths are looked at; `None` where no watch ends
+    /// by itself.
+    fn root_checks(&self) -> Option<Duration> {
+        self.root_check_every.filter(|_| self.watches_end)
+    }
+
+    /// When a pass is next wanted though no registration changes: to try an
+    /// ended watch again, or to look at the installed paths.
+    fn next_due(&self, os: &OsState) -> Option<Instant> {
+        let check = os
+            .next_root_check
+            .filter(|_| self.root_checks().is_some() && !os.installed.is_empty());
+        os.rewatch
+            .values()
+            .filter_map(Rewatch::due)
+            .chain(check)
+            .min()
     }
 
     /// Bring the installed OS watches in line with the registrations and
@@ -504,10 +702,10 @@ impl FsWatchHub {
         for reg in lock(&self.routes).regs.values() {
             *wanted.entry(reg.path.clone()).or_default() |= reg.recursive;
         }
-        os.failed.retain(|path| wanted.contains_key(path));
-        os.rewatch.retain(|path, _| wanted.contains_key(path));
         let before = os.installed.clone();
         let cut_off = self.drop_ended(os, now);
+        os.failed.retain(|path| wanted.contains_key(path));
+        os.rewatch.retain(|path, _| wanted.contains_key(path));
         // Ended watches whose time has come are installed like any other.
         for (path, rewatch) in &os.rewatch {
             if rewatch.due().is_some_and(|due| due <= now) {
@@ -538,6 +736,7 @@ impl FsWatchHub {
                 .collect();
             for path in stale {
                 os.installed.remove(&path);
+                os.installed_ids.remove(&path);
                 if os.roots.remove(&path).is_some() {
                     touched = true;
                 } else if let Some(watcher) = os.watcher.as_mut() {
@@ -568,6 +767,7 @@ impl FsWatchHub {
                         {
                             os.rewatch.entry(path.clone()).or_default().failed(now);
                         }
+                        os.installed_ids.remove(&path);
                         os.failed.insert(path);
                         new_failure = true;
                     }
@@ -599,7 +799,10 @@ impl FsWatchHub {
         drop(bridge);
         let gap = self.restarts_on_change && touched && !bridged;
 
-        let routes = lock(&self.routes);
+        let mut routes = lock(&self.routes);
+        if self.watches_end {
+            routes.installed = os.installed.keys().cloned().collect();
+        }
         let mut rescans = Vec::new();
         for (id, reg) in &routes.regs {
             if !is_covered(&reg.path, &os.installed) {
@@ -626,19 +829,40 @@ impl FsWatchHub {
         rescans
     }
 
-    /// Forget the installed watches that ended since the last pass, each to be
+    /// Forget the installed watches that ended since the last pass, and, when
+    /// a look is due, those whose path names another folder now or none; each is
     /// put back when its [`Rewatch`] says. Returns the registrations cut off.
     fn drop_ended(&self, os: &mut OsState, now: Instant) -> HashSet<u64> {
         let ended = std::mem::take(&mut *lock(&self.ended));
         let mut cut_off = HashSet::new();
-        if ended.is_empty() {
+        let mut gone: HashMap<PathBuf, bool> = HashMap::new();
+        if !ended.is_empty() {
+            gone.extend(os.installed.extract_if(|path, _| {
+                ended.contains(&None) || ended.contains(&Some(path.clone()))
+            }));
+        }
+        if let Some(every) = self.root_checks()
+            && os.next_root_check.is_none_or(|at| at <= now)
+        {
+            let looking = Instant::now();
+            let ids = &os.installed_ids;
+            gone.extend(os.installed.extract_if(|path, _| {
+                let moved = root_changed(path, ids.get(path).copied().flatten());
+                if moved {
+                    tracing::debug!(path = %path.display(), "fs-watch: a watched folder was moved or replaced");
+                }
+                moved
+            }));
+            // From the end of the look, which a share not answering draws out.
+            os.next_root_check = Some(now + looking.elapsed() + every);
+        }
+        if gone.is_empty() {
             return cut_off;
         }
-        let gone: HashMap<PathBuf, bool> = os
-            .installed
-            .extract_if(|path, _| ended.contains(&None) || ended.contains(&Some(path.clone())))
-            .collect();
         for path in gone.keys() {
+            os.installed_ids.remove(path);
+            // A moved folder's watch is let go here, before any wait, so
+            // nothing in it is reported under the old path from now on.
             if os.roots.remove(path).is_none()
                 && let Some(watcher) = os.watcher.as_mut()
             {
@@ -712,8 +936,21 @@ impl FsWatchHub {
         if !path.exists() {
             return Err(notify::Error::path_not_found().add_path(path.to_path_buf()));
         }
+        if self.watches_end {
+            let id = dir_to_watch(path)?;
+            os.installed_ids.insert(path.to_path_buf(), id);
+            // Listed before it is watched, so a removal right after is noted.
+            lock(&self.routes).installed.insert(path.to_path_buf());
+        }
         let new_watcher = || {
-            let (me, routes) = (self.me.clone(), self.routes.clone());
+            // Only a watch that can end needs the hub: elsewhere the callback
+            // never holds it, not even for a moment.
+            let me = if self.watches_end {
+                self.me.clone()
+            } else {
+                Weak::new()
+            };
+            let routes = self.routes.clone();
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 Self::heard(&me, &routes, event);
             })
@@ -874,10 +1111,17 @@ mod tests {
         }
     }
 
+    /// Whether a worker has yet to apply a registration change. One that only
+    /// waits to look at the installed paths has not.
+    fn applying(hub: &FsWatchHub) -> bool {
+        let batch = lock(&hub.batch);
+        batch.worker && hub.stats.applied.load(Ordering::Relaxed) != batch.generation
+    }
+
     /// Wait for the batch worker, then FSEvents' first deliveries, to settle.
     async fn settle(hub: &FsWatchHub) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while lock(&hub.batch).worker {
+        while applying(hub) {
             assert!(Instant::now() < deadline, "batch worker idles");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1200,13 +1444,40 @@ mod tests {
 
     /// A hub configured like inotify's: a watcher per root, no restarts.
     fn per_root_hub() -> Arc<FsWatchHub> {
-        FsWatchHub::with(false, false, false)
+        FsWatchHub::with(false, false, false, Some(OFTEN))
     }
 
+    /// How often the hubs here look at their installed paths, if they do.
+    const OFTEN: Duration = Duration::from_millis(50);
+
     /// Hubs whose watches end as Windows's do. inotify drops the watch of a
-    /// removed folder too, so on Linux these run for real.
+    /// removed folder too, so on Linux these run for real. They never look at
+    /// the installed paths, so only what they are told ends a watch.
     fn ending_hubs() -> [Arc<FsWatchHub>; 2] {
-        [true, false].map(|shared| FsWatchHub::with(false, shared, true))
+        [true, false].map(|shared| FsWatchHub::with(false, shared, true, None))
+    }
+
+    /// [`ending_hubs`] that look at their installed paths. inotify too stays on
+    /// a folder that is moved, and says of no watch that it ended.
+    fn looking_hubs() -> [Arc<FsWatchHub>; 2] {
+        [true, false].map(|shared| FsWatchHub::with(false, shared, true, Some(OFTEN)))
+    }
+
+    /// Told to look again, `watch` is live by now or soon will be.
+    async fn back(rx: &mut UnboundedReceiver<Seen>, watch: &FsWatch) {
+        expect(rx, Seen::Rescan).await;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !watch.is_live() {
+            assert!(Instant::now() < deadline, "watched again");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Nothing but rescans reaches `rx` for a while.
+    async fn hears_nothing(rx: &mut UnboundedReceiver<Seen>) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let seen = drain(rx);
+        assert!(!seen.contains(&Seen::Event), "{seen:?}");
     }
 
     /// Ends the watch on `path` as a fatal read error does on Windows: the
@@ -1441,6 +1712,281 @@ mod tests {
             assert_eq!(hub.installed().keys().collect::<Vec<_>>(), [&b]);
             lock(&hub.batch).worker = false;
         }
+    }
+
+    #[test]
+    fn a_path_is_known_by_the_folder_it_names() {
+        let (_tmp, root) = tree();
+        let (a, b) = (root.join("a"), root.join("b"));
+        assert_eq!(probe_dir(&a), DirProbe::Gone);
+        assert_eq!(probe_dir_id(&a), None);
+        std::fs::create_dir(&a).unwrap();
+        let id = probe_dir_id(&a);
+        assert!(id.is_some());
+        assert!(!root_changed(&a, id));
+        // What is in the folder is not the folder.
+        std::fs::write(a.join("x"), "x").unwrap();
+        assert!(!root_changed(&a, id));
+        // Not known when it was watched: watched once more.
+        assert!(root_changed(&a, None));
+
+        std::fs::rename(&a, &b).unwrap();
+        assert!(root_changed(&a, id), "moved away");
+        assert!(!root_changed(&b, id), "the same folder, elsewhere");
+        std::fs::create_dir(&a).unwrap();
+        assert!(root_changed(&a, id), "another folder in its place");
+        std::fs::remove_dir(&a).unwrap();
+        std::fs::write(&a, "x").unwrap();
+        assert_eq!(probe_dir(&a), DirProbe::Gone, "a file is no folder");
+        assert!(root_changed(&a, id));
+        assert_eq!(probe_dir(&a.join("under")), DirProbe::Gone);
+    }
+
+    /// A look that fails (here a link that leads to itself) is no change.
+    #[cfg(unix)]
+    #[test]
+    fn a_look_that_fails_ends_no_watch() {
+        for hub in looking_hubs() {
+            let (_tmp, root) = tree();
+            let a = root.join("a");
+            std::fs::create_dir(&a).unwrap();
+            // Passes are run by hand.
+            lock(&hub.batch).worker = true;
+            let watch = hub.watch(&a, notify::RecursiveMode::Recursive, |_| {});
+            hub.apply();
+            assert!(watch.is_live());
+            let passes = hub.stats.passes.load(Ordering::Relaxed);
+            std::fs::rename(&a, root.join("b")).unwrap();
+            std::os::unix::fs::symlink(&a, &a).unwrap();
+            assert_eq!(probe_dir(&a), DirProbe::Unknown);
+            for _ in 0..3 {
+                let due = lock(&hub.os).next_root_check.unwrap();
+                hub.apply_at(due);
+                assert!(watch.is_live());
+            }
+            assert_eq!(hub.stats.passes.load(Ordering::Relaxed), passes);
+            assert!(lock(&hub.os).rewatch.is_empty());
+        }
+    }
+
+    /// The watched folder is moved and another made in its place, before a look
+    /// or after: the new one is heard, the moved one is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_moved_and_made_again_is_heard_again() {
+        for hub in looking_hubs() {
+            for looked_between in [false, true] {
+                let (_tmp, root) = tree();
+                let (a, b, moved) = (root.join("a"), root.join("b"), root.join("moved"));
+                std::fs::create_dir_all(a.join("nested")).unwrap();
+                std::fs::create_dir(&b).unwrap();
+                let (on_a, mut a_rx) = recorder();
+                let (on_nested, mut nested_rx) = recorder();
+                let (on_b, mut b_rx) = recorder();
+                let watch = hub.watch(&a, notify::RecursiveMode::Recursive, on_a);
+                let nested = a.join("nested");
+                let watch_nested = hub.watch(&nested, notify::RecursiveMode::Recursive, on_nested);
+                let _b = hub.watch(&b, notify::RecursiveMode::Recursive, on_b);
+                settle(&hub).await;
+                for rx in [&mut a_rx, &mut nested_rx, &mut b_rx] {
+                    drain(rx);
+                }
+
+                std::fs::rename(&a, &moved).unwrap();
+                if looked_between {
+                    // Told to look once it is known to be gone…
+                    expect(&mut a_rx, Seen::Rescan).await;
+                    expect(&mut nested_rx, Seen::Rescan).await;
+                    assert!(!watch.is_live() && !watch_nested.is_live());
+                    assert_eq!(hub.installed().keys().collect::<Vec<_>>(), [&b]);
+                    // …and from then on told nothing of the moved folder.
+                    drain(&mut a_rx);
+                    std::fs::write(moved.join("nested/stale"), "x").unwrap();
+                    hears_nothing(&mut a_rx).await;
+                }
+                std::fs::create_dir_all(&nested).unwrap();
+                back(&mut a_rx, &watch).await;
+                back(&mut nested_rx, &watch_nested).await;
+                settle(&hub).await;
+                drain(&mut a_rx);
+                std::fs::write(moved.join("nested/stale"), "xx").unwrap();
+                hears_nothing(&mut a_rx).await;
+                std::fs::write(a.join("x"), "x").unwrap();
+                expect(&mut a_rx, Seen::Event).await;
+                assert!(drain(&mut b_rx).is_empty(), "b was never moved");
+            }
+        }
+    }
+
+    /// Moved away and back (restored from the Recycle Bin): the same folder,
+    /// watched again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_moved_away_and_back_is_heard_again() {
+        for hub in looking_hubs() {
+            let (_tmp, root) = tree();
+            let (a, bin) = (root.join("a"), root.join("bin"));
+            std::fs::create_dir(&a).unwrap();
+            let (on_a, mut a_rx) = recorder();
+            let watch = hub.watch(&a, notify::RecursiveMode::Recursive, on_a);
+            settle(&hub).await;
+            drain(&mut a_rx);
+            std::fs::rename(&a, &bin).unwrap();
+            expect(&mut a_rx, Seen::Rescan).await;
+            assert!(!watch.is_live());
+            std::fs::rename(&bin, &a).unwrap();
+            expect(&mut a_rx, Seen::Rescan).await;
+            assert!(watch.is_live());
+            settle(&hub).await;
+            drain(&mut a_rx);
+            std::fs::write(a.join("x"), "x").unwrap();
+            expect(&mut a_rx, Seen::Event).await;
+        }
+    }
+
+    /// A file where the folder was could be watched, but is not what was asked
+    /// for: it is tried like a folder that is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_replaced_by_a_file_is_not_live_until_a_folder_is_back() {
+        for hub in looking_hubs() {
+            let (_tmp, root) = tree();
+            let a = root.join("a");
+            std::fs::create_dir(&a).unwrap();
+            let (on_a, mut a_rx) = recorder();
+            let watch = hub.watch(&a, notify::RecursiveMode::Recursive, on_a);
+            settle(&hub).await;
+            drain(&mut a_rx);
+            std::fs::rename(&a, root.join("moved")).unwrap();
+            std::fs::write(&a, "a file").unwrap();
+            expect(&mut a_rx, Seen::Rescan).await;
+            assert!(!watch.is_live());
+            assert!(hub.installed().is_empty());
+            std::fs::write(&a, "written again").unwrap();
+            hears_nothing(&mut a_rx).await;
+            assert!(!watch.is_live());
+            std::fs::remove_file(&a).unwrap();
+            std::fs::create_dir(&a).unwrap();
+            expect(&mut a_rx, Seen::Rescan).await;
+            assert!(watch.is_live());
+            settle(&hub).await;
+            drain(&mut a_rx);
+            std::fs::write(a.join("x"), "x").unwrap();
+            expect(&mut a_rx, Seen::Event).await;
+        }
+    }
+
+    /// The installed paths are looked at when due, not at each pass, and the
+    /// thread that does goes with the last registration.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_look_waits_its_turn_and_ends_with_the_last_registration() {
+        let (_tmp, root) = tree();
+        let a = root.join("a");
+        std::fs::create_dir(&a).unwrap();
+        let hub = FsWatchHub::with(false, true, true, Some(Duration::from_secs(3600)));
+        lock(&hub.batch).worker = true;
+        let watch = hub.watch(&a, notify::RecursiveMode::Recursive, |_| {});
+        hub.apply();
+        std::fs::rename(&a, root.join("moved")).unwrap();
+        let due = lock(&hub.os).next_root_check.unwrap();
+        hub.apply_at(due - Duration::from_millis(1));
+        assert!(watch.is_live(), "not looked at yet");
+        assert_eq!(hub.next_due(&lock(&hub.os)), Some(due));
+        hub.apply_at(due);
+        assert!(!watch.is_live());
+        // Nothing left to look at: only the next try is waited for.
+        let retry = lock(&hub.os).rewatch[&a].due();
+        assert!(retry.is_some());
+        assert_eq!(hub.next_due(&lock(&hub.os)), retry);
+        drop(watch);
+        hub.apply_at(due);
+        assert_eq!(hub.next_due(&lock(&hub.os)), None);
+        assert!(lock(&hub.os).installed_ids.is_empty());
+        assert!(lock(&hub.routes).installed.is_empty());
+
+        for hub in looking_hubs() {
+            let watch = hub.watch(&root, notify::RecursiveMode::Recursive, |_| {});
+            settle(&hub).await;
+            assert!(lock(&hub.batch).worker, "a thread looks");
+            drop(watch);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while lock(&hub.batch).worker || Arc::strong_count(&hub) > 1 {
+                assert!(Instant::now() < deadline, "the thread ends");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    /// Removed after its last handle was dropped but before that is applied, and
+    /// registered again: its watch is as dead as any removed folder's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_folder_removed_between_two_registrations_is_not_taken_for_live() {
+        for hub in ending_hubs() {
+            let (_tmp, root) = tree();
+            let a = root.join("a");
+            std::fs::create_dir(&a).unwrap();
+            let first = hub.watch(&a, notify::RecursiveMode::Recursive, |_| {});
+            settle(&hub).await;
+            // Passes are run by hand from here.
+            lock(&hub.batch).worker = true;
+            drop(first);
+            std::fs::remove_dir(&a).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !lock(&hub.ended).contains(&Some(a.clone())) {
+                assert!(Instant::now() < deadline, "the removal is heard");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let (on_a, mut a_rx) = recorder();
+            let again = hub.watch(&a, notify::RecursiveMode::Recursive, on_a);
+            hub.apply();
+            assert!(!again.is_live(), "nothing watches it");
+            assert!(hub.installed().is_empty());
+
+            std::fs::create_dir(&a).unwrap();
+            let due = lock(&hub.os).rewatch[&a].due().unwrap();
+            hub.apply_at(due);
+            assert!(again.is_live());
+            assert!(drain(&mut a_rx).contains(&Seen::Rescan));
+            std::fs::write(a.join("x"), "x").unwrap();
+            expect(&mut a_rx, Seen::Event).await;
+
+            // Removed with nothing registering it any more: let go at once.
+            drop(again);
+            FsWatchHub::heard(
+                &hub.me,
+                &hub.routes,
+                Ok(notify::Event::new(notify::EventKind::Remove(
+                    notify::event::RemoveKind::Folder,
+                ))
+                .add_path(a.clone())),
+            );
+            hub.apply_at(due);
+            assert!(hub.installed().is_empty());
+            assert_eq!(hub.next_due(&lock(&hub.os)), None);
+        }
+    }
+
+    /// Where watches don't end by themselves no path is looked at, and a moved
+    /// folder changes no watch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn elsewhere_a_moved_folder_changes_no_watch() {
+        let (_tmp, root) = tree();
+        let a = root.join("a");
+        std::fs::create_dir(&a).unwrap();
+        let hub = per_root_hub();
+        let (on_a, mut a_rx) = recorder();
+        let watch = hub.watch(&a, notify::RecursiveMode::Recursive, on_a);
+        settle(&hub).await;
+        assert!(!lock(&hub.batch).worker, "no thread stays");
+        drain(&mut a_rx);
+        let passes = hub.stats.passes.load(Ordering::Relaxed);
+        std::fs::rename(&a, root.join("moved")).unwrap();
+        std::fs::create_dir(&a).unwrap();
+        tokio::time::sleep(OFTEN * 6).await;
+        hub.apply();
+        assert!(watch.is_live());
+        assert_eq!(hub.stats.passes.load(Ordering::Relaxed), passes);
+        assert!(!drain(&mut a_rx).contains(&Seen::Rescan));
+        let os = lock(&hub.os);
+        assert!(os.next_root_check.is_none() && os.installed_ids.is_empty());
+        assert!(lock(&hub.routes).installed.is_empty());
     }
 
     /// Where watches don't end by themselves, an error or a removal changes no

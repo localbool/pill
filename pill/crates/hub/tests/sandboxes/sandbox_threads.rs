@@ -2884,11 +2884,14 @@ fn non_loopback_ip() -> Option<std::net::IpAddr> {
 
 /// A stand-in `pill-gateway`: listens on every address its setup names, its
 /// own (`listen`) and those it takes where it can (`listen_optional`), and
-/// answers each request with `hello`, noting the listener it came on.
+/// answers each request with `hello`, noting the listener it came on. Once
+/// it listens it says so on the hub's link, as the gateway does: sandboxes
+/// are sent nowhere before.
 const GATEWAY_STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, socket, sys, threading
+import json, os, socket, sys, threading, time
 setup = sys.argv[1]
-gateway = json.load(open(setup))["gateway"]
+settings = json.load(open(setup))
+gateway = settings["gateway"]
 listen = gateway["listen"] + gateway.get("listen_optional", [])
 # Every listener is bound and listening before any is served, and before
 # it says it is up: a request never comes before its socket is there.
@@ -2924,9 +2927,31 @@ def serve(at, s):
         c.close()
 for at, s in sockets:
     threading.Thread(target=serve, args=(at, s), daemon=True).start()
+def tell(link):
+    def say(frame):
+        link.sendall((json.dumps(frame) + "\n").encode())
+    say({"t": "hello", "v": 1, "features": ["listening"], "instance": "%d-1" % os.getpid()})
+    def ping():
+        try:
+            while True:
+                time.sleep(1)
+                say({"t": "ping", "id": 1})
+        except OSError:
+            pass
+    for line in link.makefile("r"):
+        if json.loads(line)["t"] == "welcome":
+            say({"t": "listening", "addrs": listen})
+            threading.Thread(target=ping, daemon=True).start()
 with open(setup + ".up", "w") as out:
     out.write("\n".join(listen))
-threading.Event().wait()
+while True:
+    try:
+        link = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        link.connect(settings["link"]["path"])
+        tell(link)
+    except OSError:
+        pass
+    time.sleep(0.1)
 "#;
 
 /// The stand-in gateway's folder and the hub's: once dropped, even by a
@@ -2983,6 +3008,7 @@ async fn the_hubs_gateway_on_a_non_loopback_or_wildcard_address_is_reached_throu
         let Some((mut s, config, stand_in)) = with_kept_gateway(name, listen.clone()).await else { return };
         let setup = config.data.join("gateway.json");
         wait_for("the stand-in gateway to listen", || setup.with_extension("json.up").exists()).await;
+        wait_for("the hub to hear that it does", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
         let gateway = s.member.get("gateway", json!({}));
         let address: std::net::SocketAddr = gateway["process"]["address"].as_str().unwrap().parse().unwrap();
         let tunnel: std::net::SocketAddr = gateway["process"]["tunnel_address"].as_str().expect("a loopback address").parse().unwrap();
@@ -2991,8 +3017,11 @@ async fn the_hubs_gateway_on_a_non_loopback_or_wildcard_address_is_reached_throu
         let listens: Vec<String> = written["gateway"]["listen"].as_array().unwrap().iter().map(|at| at.as_str().unwrap().to_owned()).collect();
         let optional = &written["gateway"]["listen_optional"];
         if address.ip().is_unspecified() {
-            assert_eq!(listens, vec![address.to_string()], "a wildcard listens alone");
-            assert!(optional.is_null(), "a wildcard has no optional listener: {written}");
+            assert_eq!(listens, vec![address.to_string()], "a wildcard is the gateway's own listener");
+            // Elsewhere than on Linux another program could have loopback
+            // beside it: the gateway has that too.
+            let beside = if cfg!(target_os = "linux") { serde_json::Value::Null } else { json!([tunnel.to_string()]) };
+            assert_eq!(*optional, beside, "{written}");
             assert_eq!(tunnel, std::net::SocketAddr::new("127.0.0.1".parse().unwrap(), address.port()));
         } else {
             assert_eq!(listens, vec![address.to_string()], "one IP is the gateway's own listener, which it must have");
@@ -3218,6 +3247,79 @@ async fn a_gateway_that_loses_its_loopback_listener_keeps_serving_and_sandboxes_
     assert_eq!(status["sandbox_model_access"]["gateway"], format!("http://{tunnel}"), "{status}");
     assert!(s.member.get("gateway", json!({}))["process"].get("failed_optional").is_none());
     assert!(ask_through(&mut conn, "g3").await.is_ok());
+
+    s.hub.stop().await;
+    drop(stand_in);
+}
+
+/// The real gateway on loopback alone, as a hub has it by default, on a port
+/// the hub chose. A sandbox's requests are refused until the gateway has
+/// said it listens, and again from the moment it goes; another program that
+/// takes the port meanwhile is sent nothing. The hub then starts the next
+/// gateway on another port, and the same link's requests reach it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loopback_gateways_port_taken_while_the_hub_runs_is_sent_nothing_and_left_for_another() {
+    let Some(real) = real_gateway() else {
+        eprintln!("skipped: no pill-gateway built beside pill-hub (build it, or name it in PILL_GATEWAY_BIN)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("pill-gw-own-lost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The gateway, held back from starting while `hold` is there.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let program = dir.join("pill-gateway");
+    std::fs::write(&program, format!("#!/bin/sh\nwhile [ -e '{}' ]; do sleep 0.05; done\nexec '{}' \"$@\"\n", hold.display(), real.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (mut s, config) = setup_with("sandbox-gateway-own-lost", move |config| {
+        config.gateway = Some(program);
+        config.models_listen = "127.0.0.1:0".into();
+        config.models_address = None;
+    })
+    .await;
+    let stand_in = StandIn { dir: dir.clone(), data: config.data.clone() };
+    let first: std::net::SocketAddr = s.member.get("gateway", json!({}))["process"]["address"].as_str().unwrap().parse().unwrap();
+
+    // Not up yet: a linked sandbox's request is refused.
+    let access = s.member.get("status", json!({}))["sandbox_model_access"].clone();
+    assert!(access["ready"] == false && access["warning"].as_str().is_some_and(|why| why.contains("has not said")), "{access}");
+    let thread = thread_in(&mut s, "Through a gateway that loses its port");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = s.sandboxd.next().await;
+    let turn = conn.until("the turn", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
+    conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+    let refused = ask_through(&mut conn, "o-early").await.unwrap_err();
+    assert!(refused.contains("no model access") && refused.contains(&first.to_string()), "{refused}");
+
+    // Up: answered.
+    std::fs::remove_file(&hold).unwrap();
+    wait_for("the hub to say sandboxes have model access", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
+    assert_eq!(s.member.get("status", json!({}))["sandbox_model_access"]["gateway"], format!("http://{first}"));
+    assert!(ask_through(&mut conn, "o-up").await.is_ok());
+
+    // It goes, and another program has its port.
+    std::fs::write(&hold, "").unwrap();
+    let pid = std::fs::read_to_string(config.data.join("gateway.pid")).unwrap();
+    assert!(std::process::Command::new("kill").args(["-9", pid.trim()]).status().unwrap().success());
+    let squatter = Squatter::take(first).await;
+    wait_for("the hub to say sandboxes have no model access once the gateway went", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == false).await;
+    let refused = ask_through(&mut conn, "o-gone").await.unwrap_err();
+    assert!(refused.contains("no model access"), "{refused}");
+
+    // The next gateway may have been started before the port was taken, and
+    // finds so itself; either way one is started on another port.
+    std::fs::remove_file(&hold).unwrap();
+    wait_for("the hub to say sandboxes have model access again", || s.member.get("status", json!({}))["sandbox_model_access"]["ready"] == true).await;
+    let process = s.member.get("gateway", json!({}))["process"].clone();
+    let new = process["address"].as_str().unwrap().to_owned();
+    assert_ne!(new, first.to_string(), "{process}");
+    let status = s.member.get("status", json!({}));
+    assert_eq!((&status["sandbox_model_access"]["gateway"], &status["models_address"]), (&json!(format!("http://{new}")), &json!(new)), "{status}");
+    assert_eq!(std::fs::read_to_string(config.data.join("models.addr")).unwrap(), new);
+    assert!(ask_through(&mut conn, "o-moved").await.is_ok());
+    assert_eq!(squatter.taken(), 0, "the program on the gateway's old port was dialled");
 
     s.hub.stop().await;
     drop(stand_in);

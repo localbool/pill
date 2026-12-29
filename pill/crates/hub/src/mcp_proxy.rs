@@ -425,9 +425,12 @@ const TOOL_ALIAS_DOMAIN: &[u8] = b"pill.mcp.tool-alias.v1\0";
 /// wait for a list (Claude Code's 30 s), so one stalled connection is
 /// tried again rather than leaving the session with no tools.
 pub const REMOTE_LIST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
-/// The most a session's opening (`initialize`, `server/discover`) is sent in
-/// one go ([`Hedge::to_open`]).
+/// The most a session's opening (`initialize`, `server/discover`, the hub's or
+/// a harness's own) is sent in one go ([`Hedge::to_open`]).
 const REMOTE_OPEN_ATTEMPTS_MOST: u32 = 3;
+/// The most a hosted server's message ends before the time it is waited for
+/// ([`within_budget`]).
+const REMOTE_DEADLINE_MARGIN: Duration = Duration::from_millis(250);
 /// The pause before a second attempt (shorter where the attempt's time is: a
 /// tenth of it), three times as long before a third.
 const REMOTE_LIST_RETRY_BACKOFF: Duration = Duration::from_millis(200);
@@ -4066,9 +4069,10 @@ impl McpHub {
     }
 
     async fn remote_exchange_whole(&self, key: &SessionKey, plan: &RemotePlan, message: &Value, caller: &NodeId, called: &mut Called) -> Exchanged {
-        // When the call's own time runs out ([`McpHub::remote_run`]): what
-        // an elicitation's wait is bounded by.
-        let deadline = Instant::now() + self.remote_budget(message);
+        // When the call's own time runs out, just before its caller stops
+        // waiting ([`McpHub::remote_run`]): what an elicitation's wait and
+        // every attempt at a hedged message are bounded by.
+        let deadline = Instant::now() + within_budget(self.remote_budget(message));
         // A harness never answers a server's elicitation: the hub does, with
         // the owner, and a harness's answer could race the owner's.
         let answering = |id: &Value| self.answering.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&(key.clone(), id.to_string()));
@@ -4353,8 +4357,13 @@ impl McpHub {
         // asked its owner something in it. A session's `initialize` is sent so
         // too, up to twice more within its own time ([`Hedge::to_open`]): a
         // harness told it failed goes the whole session without the server's
-        // tools. Only the attempt taken names the session kept. Nothing else
-        // is ever sent twice but on a `401`, below.
+        // tools. So is a harness's own `server/discover`, which opens nothing
+        // and changes nothing, within a list's window: what a harness waits
+        // for it is not its handshake's time. Only the attempt taken names
+        // the session kept. None is sent again once the session is let go
+        // ([`McpHub::holds_remote`]). Nothing else is ever sent twice but on a
+        // `401`, below.
+        let discovering = mcp_request_id(message).is_some() && message.get("method").and_then(Value::as_str) == Some(crate::remote_mcp::DISCOVER);
         let listing = message.get("method").and_then(Value::as_str).is_some_and(|method| pill_proto::MCP_ANY_TIME_LISTS.contains(&method));
         let attempt_time = self.remote_list_attempt_timeout();
         let backoff = REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10);
@@ -4370,10 +4379,11 @@ impl McpHub {
         // A server opened its own way below has not failed: its refusal is
         // taken at once, never sent again.
         let error_of = |sent: &(Result<crate::remote_mcp::McpPosted, String>, Vec<String>)| sent.0.as_ref().err().filter(|why| !opening || !other_era(why)).cloned();
-        let may_send_again = || !elicited.load(Ordering::SeqCst);
+        let may_send_again = || !elicited.load(Ordering::SeqCst) && self.holds_remote(key);
+        let to_open = || Hedge::to_open(attempt_time, if opening { deadline } else { list_deadline });
         // What it came to, and how many times it was sent.
-        let ((mut posted, seen), mut sends) = if listing || opening {
-            let hedge = if opening { Hedge::to_open(attempt_time, deadline) } else { Hedge { attempt_time, backoff, deadline: list_deadline, most: 2 } };
+        let ((mut posted, seen), mut sends) = if listing || opening || discovering {
+            let hedge = if listing { Hedge { attempt_time, backoff, deadline: list_deadline, most: 2 } } else { to_open() };
             hedged(hedge, || post(bearer.clone(), secrets.clone()), error_of, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets.clone()), &failed, may_send_again).await
         } else {
             let sent = post(bearer.clone(), secrets.clone()).await;
@@ -4403,12 +4413,12 @@ impl McpHub {
                     }
                     if_stopped(&mut preflight, &mut outward_settle, Ended::Unknown);
                     let renewed = Some(fresh.access_token.clone());
-                    let (again, seen) = if opening {
+                    let (again, seen) = if opening || discovering {
                         // Opened under it as under the first: what fails in
                         // passing is sent again while its time lasts.
                         let before = sends;
                         let (sent, more) = hedged(
-                            Hedge::to_open(attempt_time, deadline),
+                            to_open(),
                             || post(renewed.clone(), secrets.clone()),
                             error_of,
                             || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets.clone()),
@@ -4442,9 +4452,13 @@ impl McpHub {
         let mut opened_as = McpEra::Legacy;
         if let (true, Err(why)) = (opening, &posted) {
             if other_era(why) {
+                // Disconnected meanwhile: not asked under its old sign-in.
+                if !self.holds_remote(key) {
+                    return Exchanged::Gone;
+                }
                 let named = crate::remote_mcp::failure::versions_named(why) == Some(crate::remote_mcp::VersionsNamed::Stateless);
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-                match Box::pin(self.discover_remote(plan, &transport, &client, forms, bearer, named, deadline)).await {
+                match Box::pin(self.discover_remote(key, plan, &transport, &client, forms, bearer, named, deadline)).await {
                     Ok((discovered, fresh)) => {
                         secrets.extend(fresh.iter().flat_map(RemoteMcpTokens::secrets));
                         opened_as = McpEra::Stateless2026;
@@ -4631,6 +4645,12 @@ impl McpHub {
                 self.state().remote.remove(key);
                 return Exchanged::Gone;
             }
+            // A list or a `server/discover` whose session was let go meanwhile
+            // (another of its messages was told the server no longer knows
+            // it): said gone, so its caller opens the session again and sends
+            // it again, which is safe of these alone; never once the server
+            // asked its owner something in it, who would be asked again.
+            Err(_) if (listing || discovering) && !elicited.load(Ordering::SeqCst) && !self.holds_remote(key) => return Exchanged::Gone,
             // It may have left: the guard keeps its outcome unknown.
             Err(_) => {
                 // It may have reached the server: said unconfirmed.
@@ -4809,11 +4829,12 @@ impl McpHub {
     /// (`server/discover`, 2026-07-28), under `bearer`, renewed once on a
     /// `401`: its result, and the sign-in where it was renewed. Sent again
     /// within `deadline` where it fails in passing, as the `initialize` is
-    /// ([`Hedge::to_open`]), each attempt under an id of its own. No result
+    /// ([`Hedge::to_open`]), each attempt under an id of its own, and never
+    /// once `key`'s session is let go ([`McpHub::holds_remote`]). No result
     /// where it does not answer that but `named` that revision already. One
     /// that does not speak it, or cannot be reached, is refused.
     #[allow(clippy::too_many_arguments)]
-    async fn discover_remote(&self, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool, deadline: Instant) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
+    async fn discover_remote(&self, key: &SessionKey, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool, deadline: Instant) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
         type Asked = (Result<crate::remote_mcp::McpPosted, String>, String);
         let started = Instant::now();
         // Only its method is logged ([`logged_method`]), never its id.
@@ -4827,7 +4848,7 @@ impl McpHub {
             };
             let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(before + attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
             let error = |sent: &Asked| sent.0.as_ref().err().cloned();
-            hedged(Hedge::to_open(self.remote_list_attempt_timeout(), deadline), send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || true).await
+            hedged(Hedge::to_open(self.remote_list_attempt_timeout(), deadline), send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key)).await
         };
         let ((mut posted, mut id), sends) = ask(bearer.as_deref(), 0).await;
         let mut renewed = None;
@@ -5586,14 +5607,18 @@ impl McpHub {
         let mut bytes = 0usize;
         let mut cursor: Option<Value> = None;
         for page in 0..HYDRATE_PAGES_MOST {
+            // Disconnected since the page before.
+            if !self.holds_remote(key) {
+                return Err(Hydrate::Gone);
+            }
             let params = cursor.as_ref().map_or_else(|| serde_json::json!({}), |cursor| serde_json::json!({ "cursor": cursor }));
-            let (mut posted, mut id) = self.hydrate_page(plan, transport, spoken, bearer.as_deref(), page, &params).await;
+            let (mut posted, mut id) = self.hydrate_page(key, plan, transport, spoken, bearer.as_deref(), page, &params).await;
             if renewed.is_none() && plan.auth.signs_in && matches!(&posted, Ok(posted) if posted.unauthorized()) {
                 let store = RemoteMcpTokenStore::new(self.keys.clone());
                 let fresh = self.fresh_tokens(&store, transport, plan, Some(bearer.as_deref().unwrap_or_default())).await.map_err(Hydrate::Refused)?;
                 bearer = Some(fresh.access_token.clone());
                 renewed = Some(fresh);
-                (posted, id) = self.hydrate_page(plan, transport, spoken, bearer.as_deref(), page, &params).await;
+                (posted, id) = self.hydrate_page(key, plan, transport, spoken, bearer.as_deref(), page, &params).await;
             }
             let posted = match posted {
                 Ok(posted) => posted,
@@ -5602,6 +5627,8 @@ impl McpHub {
                     self.state().remote.remove(key);
                     return Err(Hydrate::Gone);
                 }
+                // Let go meanwhile: the call it is listed for was never sent.
+                Err(_) if !self.holds_remote(key) => return Err(Hydrate::Gone),
                 Err(_) => return Err(Hydrate::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))),
             };
             if posted.unauthorized() {
@@ -5621,20 +5648,24 @@ impl McpHub {
             }
         }
         let kept = kept_tools(None, given);
-        if let Some(bound) = self.state().remote.get_mut(key) {
-            bound.tools = Some(kept.clone());
+        // Disconnected as it was listed: the call it was listed for never goes.
+        match self.state().remote.get_mut(key) {
+            Some(bound) => bound.tools = Some(kept.clone()),
+            None => return Err(Hydrate::Gone),
         }
         Ok((kept, renewed))
     }
 
     /// One page of a hosted server's tools the hub lists itself
     /// ([`McpHub::hydrate_remote`]), hedged within [`HYDRATE_PAGE_WAIT`]
-    /// ([`hedged`]): never an elicitation, so always sent again where
-    /// a list may be. Each attempt goes under a JSON-RPC id of its own
-    /// (`pill-hub-list-<page>-<n>`, [`McpHub::hub_list_attempts`]), never
-    /// one a sibling or an earlier listing in the session used; what it came
-    /// to, with the id of the attempt it is (empty: none answered in time).
-    async fn hydrate_page(&self, plan: &RemotePlan, transport: &SharedTransport, spoken: Spoken<'_>, bearer: Option<&str>, page: usize, params: &Value) -> (Result<crate::remote_mcp::McpPosted, String>, String) {
+    /// ([`hedged`]): never an elicitation, so sent again wherever a list may
+    /// be, while the session is held ([`McpHub::holds_remote`]). Each attempt
+    /// goes under a JSON-RPC id of its own (`pill-hub-list-<page>-<n>`,
+    /// [`McpHub::hub_list_attempts`]), never one a sibling or an earlier
+    /// listing in the session used; what it came to, with the id of the
+    /// attempt it is (empty: none answered in time).
+    #[allow(clippy::too_many_arguments)]
+    async fn hydrate_page(&self, key: &SessionKey, plan: &RemotePlan, transport: &SharedTransport, spoken: Spoken<'_>, bearer: Option<&str>, page: usize, params: &Value) -> (Result<crate::remote_mcp::McpPosted, String>, String) {
         let attempt_time = self.remote_list_attempt_timeout();
         let started = Instant::now();
         let hedge = Hedge { attempt_time, backoff: REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10), deadline: started + HYDRATE_PAGE_WAIT, most: 2 };
@@ -5647,7 +5678,7 @@ impl McpHub {
         let logged = serde_json::json!({ "method": "tools/list" });
         let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
         let error = |sent: &(Result<crate::remote_mcp::McpPosted, String>, String)| sent.0.as_ref().err().cloned();
-        let (posted, _sends) = hedged(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || true).await;
+        let (posted, _sends) = hedged(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || self.holds_remote(key)).await;
         posted
     }
 
@@ -5868,7 +5899,7 @@ impl McpHub {
     /// own. Never where the key store does not read: the one before may be
     /// kept still, and could end with it.
     fn revoke_unkept(&self, token_key: &str, renewed: &RemoteMcpTokens) {
-        use crate::integrations::{oauth_broker, oauth_pkce};
+        use crate::integrations::oauth_pkce;
         if !oauth_pkce::none_kept(&self.keys, token_key) {
             return;
         }
@@ -5877,7 +5908,7 @@ impl McpHub {
         match oauth_pkce::of_key(token_key) {
             Some((_, profile)) => oauth_pkce::revoke_or_leave(&way, &profile, gone),
             // A connection's own: no sign-in of it is ever left anything.
-            None => oauth_broker::spawn_revokes(&way, gone),
+            None => drop(crate::remote_mcp_oauth::revoke_past_removed(&way, gone, Default::default())),
         }
     }
 
@@ -6073,6 +6104,16 @@ impl McpHub {
             })
             .await;
         found.ok().flatten()
+    }
+
+    /// Whether the hub still holds `key`'s session with a hosted server: not
+    /// once its owner disconnected the account
+    /// ([`McpHub::forget_remote_sign_in`]), after which nothing more is sent
+    /// under the sign-in it was begun with. A harness's message is aborted
+    /// then; one in a session of the hub's own ([`McpHub::open_own_session`])
+    /// is stopped by this alone.
+    fn holds_remote(&self, key: &SessionKey) -> bool {
+        self.state().remote.contains_key(key)
     }
 
     /// How long a hosted server's call is given ([`MCP_PROXY_CALL_TIMEOUT_MS`];
@@ -6525,6 +6566,15 @@ fn list_window(attempt_time: Duration, backoff: Duration) -> Duration {
     (attempt_time * 5 / 2).max(attempt_time * 2 + backoff)
 }
 
+/// How long a hosted server's message is tried for within `budget`, the time
+/// its caller waits for it ([`McpHub::remote_budget`]): a little less
+/// ([`REMOTE_DEADLINE_MARGIN`], a 32nd of a shorter one), so what it came to
+/// and each attempt's failure are said before the caller gives up on it,
+/// never lost to which of the two ends first.
+fn within_budget(budget: Duration) -> Duration {
+    budget - REMOTE_DEADLINE_MARGIN.min(budget / 32)
+}
+
 /// How a message that may be sent again is ([`hedged`]): each attempt's
 /// time, the pause before a second sent after a failure, when it is all
 /// over, and how many times it may be sent.
@@ -6540,7 +6590,7 @@ impl Hedge {
     /// How a session's opening (`initialize`, `server/discover`) is sent
     /// within what is left to `deadline`: each attempt given a list's time,
     /// and never more than half of what is left, so one that stalls leaves
-    /// a second as long (7.5 s each of an `initialize`'s 15 s).
+    /// a second as long (about 7.4 s each of an `initialize`'s 15 s).
     fn to_open(list_attempt_time: Duration, deadline: Instant) -> Hedge {
         let attempt_time = list_attempt_time.min(deadline.saturating_duration_since(Instant::now()) / 2);
         Hedge { attempt_time, backoff: REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10), deadline, most: REMOTE_OPEN_ATTEMPTS_MOST }
@@ -6556,8 +6606,10 @@ impl Hedge {
 /// another goes beside it. The first answer is taken (the others dropped,
 /// their connections with them); all failing, the last's failure. Never more
 /// than `hedge.most`, nor another once one failed for good or
-/// `may_send_again` says no (the server asked its owner something:
-/// [`Elicitor::elicited`]), those under way then waited on to the deadline.
+/// `may_send_again` says no (the server asked its owner something,
+/// [`Elicitor::elicited`], or its session was let go,
+/// [`McpHub::holds_remote`]), those under way then waited on to the deadline;
+/// none under way, it is over at once.
 /// `error` reads what an attempt came to, `timed_out` is what one past the
 /// deadline comes to, and `failed` hears each failure (its attempt, whether
 /// it is sent again, why). What it came to and how many times it was sent.
@@ -6623,6 +6675,10 @@ where
                 due = more;
                 if due && under_way.contains(&sends) {
                     failed(sends, true, LIST_ATTEMPT_TIMED_OUT);
+                }
+                // Let go in the pause: nothing is under way to wait on.
+                if !due && under_way.is_empty() {
+                    return (last.unwrap_or_else(timed_out), sends);
                 }
             }
         }
@@ -7120,7 +7176,9 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// (`Thread::turn_in_vm`) is in the VM of the node calling, and so is what is
 /// left there of the last one until the next is placed
 /// ([`pill_record::left_in_vm`]), but where its row says that VM is another
-/// machine's (`Thread::turn_vm_host`); a helper run in the VM of the thread it
+/// machine's (`Thread::turn_vm_host`), read first for both as
+/// `Thread::placed_vm_host` reads it: work of its own in one VM keeps
+/// `turn_in_vm` through a task given it from another; a helper run in the VM of the thread it
 /// helps is in that one ([`pill_record::helps_in_vm`]). Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
 /// whose target is a sandbox or whose turn is in one, on no machine
@@ -7151,9 +7209,7 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
-    } else if row.turn_in_vm {
-        EffectiveRuntime::Vm { host_node: caller.clone() }
-    } else if pill_record::left_in_vm(row) {
+    } else if row.turn_in_vm || pill_record::left_in_vm(row) {
         match &row.turn_vm_host {
             Some(pill_proto::PlacedVmHost::On(host)) => EffectiveRuntime::Vm { host_node: host.clone() },
             Some(pill_proto::PlacedVmHost::Unknown) => return Ok(None),
@@ -9035,6 +9091,15 @@ mod tests {
                 assert_eq!(caller_runtime(&w.store, &row, &mac, None).unwrap(), vm, "it helps one in another machine's VM, set to {target:?}");
                 assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), vm, "the record's own reading: it helps one in another machine's VM, set to {target:?}");
             }
+            // Set to run in another machine's VM next, it is where it helps
+            // still, by every reading; and in none known where that is not.
+            for (parent, host) in [(&in_vm.id, Some(studio.clone())), (&gone, None)] {
+                let row = helps(parent, Some(ExecTarget::Vm { node: mac.clone() }));
+                let runtime = host.clone().map(|host_node| EffectiveRuntime::Vm { host_node });
+                assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), runtime, "helping {host:?}, set to another's VM");
+                assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), runtime, "helping {host:?}, set to another's VM, the record's own reading");
+                assert_eq!(crate::file_write::vm_host(&w.store, &row).unwrap(), host, "helping {host:?}, set to another's VM, where its files are");
+            }
         }
 
         /// A helper left in the VM of another machine than its row names is in
@@ -9060,9 +9125,11 @@ mod tests {
                 let row = left(host, &studio);
                 assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), runs, "{what}");
                 assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), runs, "{what}, the record's own reading");
-                // Its own turn in its caller's VM comes first.
-                let own = Thread { turn_in_vm: true, ..row };
-                assert_eq!(caller_runtime(&w.store, &own, &studio, None).unwrap(), vm(&studio), "{what}, its own turn in one");
+                // So too beside work of its own in its caller's VM: the task it
+                // was given since is where its row says.
+                let own = Thread { turn_in_vm: true, holds_work: true, ..row };
+                assert_eq!(caller_runtime(&w.store, &own, &studio, None).unwrap(), runs, "{what}, work of its own in one");
+                assert_eq!(access_policy::runtime_of(&w.store, &own).unwrap(), runs, "{what}, work of its own in one, the record's own reading");
             }
             // The machine its row says is weighed, not its caller's.
             let provider = provider_added(&mut w);
@@ -11286,6 +11353,57 @@ mod tests {
         }
     }
 
+    /// A connection's own sign-in let go as it renews is revoked though a
+    /// removed profile's, by the same client at the same server, is there still:
+    /// it is no one's again. A live profile's holds it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connections_sign_in_let_go_is_never_held_back_by_a_removed_profiles() {
+        use crate::remote_mcp_oauth::tests::{a_hub, another_profile, removed_alone};
+        const REVOKED_AT: &str = "https://auth.example.com/revoke";
+        for live in [false, true] {
+            let (dir, hub, me) = a_hub(&format!("mcp-renew-removed-{live}"), None).await;
+            let pill_proto::Actor::Member { member } = &me else { unreachable!() };
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            let (mid, vendor) = (Arc::new(SignInMidRenewal::default()), Arc::new(Script::default()));
+            servers.set_remote_transport(mid.clone());
+            hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            for _ in 0..2 {
+                vendor.on("POST", REVOKED_AT, 200, &[], String::new());
+            }
+            let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+            let by_it = |access: &str| RemoteMcpTokens { revocation_endpoint: Some(REVOKED_AT.into()), ..running_out(access) };
+            let removed = another_profile(&hub.way, member, "better-stack").await;
+            store.save(&removed, &by_it("at-removed"), now_ms()).unwrap();
+            removed_alone(&hub.way, member, &removed).await;
+            if live {
+                store.save(&another_profile(&hub.way, member, "intercom").await, &by_it("at-live"), now_ms()).unwrap();
+            }
+            let key = crate::remote_mcp::token_key("better-stack", None);
+            store.save(&key, &by_it("at-old"), now_ms()).unwrap();
+            mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-2", "token_type": "Bearer", "expires_in": 3600 }).to_string());
+            mid.arm({
+                let (store, key) = (store.clone(), key.clone());
+                move || assert!(store.remove(&key).unwrap())
+            });
+            let said = servers.renew_kept(&store, &transport, &key, &by_it("at-old"), "better-stack").await;
+            assert_eq!(said, Err(Renewal::SignedOut(NOT_SIGNED_IN.into())), "one live: {live}");
+
+            let expected: &[&str] = if live { &[] } else { &["token=rt-2", "token=at-new"] };
+            for _ in 0..500 {
+                if vendor.seen().len() >= expected.len() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let sent: Vec<String> = vendor.seen().into_iter().map(|request| String::from_utf8(request.body).unwrap().split('&').next().unwrap().to_owned()).collect();
+            assert_eq!(sent, expected, "one live: {live}");
+            assert!(store.holds(&removed), "its removal's to let go");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// A hosted server's sign-in let go, and revoked, as it renews, and its
     /// refresh token stays the same: what the renewal gave is let go too, and
     /// that token, which both have, is revoked once.
@@ -11309,7 +11427,7 @@ mod tests {
             let (store, key, old, way) = (store.clone(), key.clone(), old.clone(), hub.way.clone());
             move || {
                 assert!(store.remove(&key).unwrap());
-                crate::integrations::oauth_broker::spawn_revokes(&way, vec![old]);
+                crate::integrations::oauth_broker::spawn_revokes_past(&way, vec![old], Default::default());
             }
         });
         let said = servers.renew_kept(&store, &transport, &key, &old, "better-stack").await;
@@ -13168,7 +13286,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_opening_is_hedged_within_its_time() {
         // By default: half of an `initialize`'s 15 s each.
-        let within = Duration::from_millis(pill_proto::MCP_PROXY_INIT_TIMEOUT_MS);
+        let within = within_budget(Duration::from_millis(pill_proto::MCP_PROXY_INIT_TIMEOUT_MS));
         let hedge = Hedge::to_open(REMOTE_LIST_ATTEMPT_TIMEOUT, Instant::now() + within);
         assert!(hedge.attempt_time <= within / 2 && hedge.attempt_time > within / 2 - Duration::from_millis(500), "{hedge:?}");
         assert_eq!((hedge.backoff, hedge.most), (REMOTE_LIST_RETRY_BACKOFF, 3));
@@ -13206,9 +13324,10 @@ mod tests {
         assert_eq!(server.started("initialize").len(), 7);
         assert_eq!(kept_session(&hub, &key), a_session("srv-third"));
 
-        // Never answered: over at its own time.
+        // Never answered: over at its own time, sent at 0, 300 and 600 ms.
         fresh_session(&hub, &key, &plan, &node);
         hub.call_budget_ms.store(1_500, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_millis(300));
         for _ in 0..4 {
             server.then("initialize", Step::Hang);
         }
@@ -13217,8 +13336,93 @@ mod tests {
         let took = at.elapsed();
         assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
         assert!(took >= Duration::from_millis(1_400) && took < Duration::from_millis(3_000), "{took:?}");
-        assert!(server.started("initialize").len() <= 10, "never more than three");
+        assert_eq!(server.started("initialize").len(), 10, "three more, never a fourth");
         assert_eq!(kept_session(&hub, &key), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hosted server's message is over before its caller stops waiting for
+    /// it, by enough to be told apart: an opening nobody answers is always
+    /// said as a server away, never by chance as one too slow.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_opening_is_over_before_its_caller_stops_waiting() {
+        let whole = |ms: u64| Duration::from_millis(ms) - within_budget(Duration::from_millis(ms));
+        assert_eq!((whole(pill_proto::MCP_PROXY_INIT_TIMEOUT_MS), whole(MCP_PROXY_CALL_TIMEOUT_MS)), (REMOTE_DEADLINE_MARGIN, REMOTE_DEADLINE_MARGIN));
+        assert_eq!((whole(3_200), whole(0)), (Duration::from_millis(100), Duration::ZERO), "a 32nd of a shorter one");
+
+        let (dir, hub, server, plan, key, node, mut sent) = unopened("mcp-proxy-open-margin", false).await;
+        hub.call_budget_ms.store(3_200, Ordering::Relaxed);
+        for _ in 0..3 {
+            server.then("initialize", Step::Hang);
+        }
+        assert!(hub.forward_remote(&node, proxied("stalled", &key, open_with("2025-06-18")), plan.clone(), mark_now(&hub, &node, &key.0), None, None).is_ok());
+        let reply = reply_to(&mut sent, "stalled").await;
+        assert_eq!(reply.error.as_deref(), Some(REMOTE_AWAY));
+        assert_eq!(server.started("initialize").len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A harness's own `server/discover` is sent again as an opening is,
+    /// where it fails in passing or stalls, within a list's window; once
+    /// where it is refused for good; and on a `401` only under a renewed
+    /// token.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_harnesss_own_discovery_is_tried_again_as_an_opening_is() {
+        let status = |status: u16| Step::Answer(Duration::ZERO, status, String::new());
+        let discovered = || Step::Echo(serde_json::json!({ "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {} }, "resultType": "complete" }));
+        let discover = claimed(serde_json::json!({ "jsonrpc": "2.0", "id": "d", "method": "server/discover" }));
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-harness-discover", false).await;
+        for (n, (failures, answered, sends)) in [
+            (vec![status(503)], true, 2),
+            (vec![Step::Fail(BROKE_OFF), status(429)], true, 3),
+            (vec![Step::Hang], true, 2),
+            (vec![status(502), status(502), status(502)], false, 3),
+            (vec![status(403)], false, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            server.steps.lock().unwrap().clear();
+            fresh_session(&hub, &key, &plan, &node);
+            let before = server.started("server/discover").len();
+            for failure in failures {
+                server.then("server/discover", failure);
+            }
+            server.then("server/discover", discovered());
+            match hub.remote_exchange(&key, &plan, &discover, &node).await {
+                Exchanged::Answer(answer) if answered => assert_eq!((&answer["id"], &answer["result"]["supportedVersions"]), (&serde_json::json!("d"), &serde_json::json!(["2026-07-28"])), "{n}"),
+                Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY)) if !answered => {}
+                other => panic!("{n}: {other:?}"),
+            }
+            assert_eq!(server.started("server/discover").len() - before, sends, "{n}");
+        }
+
+        // Never answered: sent at 0, 1 and 2 s and over at a list's window
+        // (2.5 s), long before the call's own time.
+        server.steps.lock().unwrap().clear();
+        fresh_session(&hub, &key, &plan, &node);
+        hub.call_budget_ms.store(20_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(1));
+        let before = server.started("server/discover").len();
+        for _ in 0..4 {
+            server.then("server/discover", Step::Hang);
+        }
+        let at = Instant::now();
+        let got = hub.remote_exchange(&key, &plan, &discover, &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert!(at.elapsed() >= Duration::from_millis(2_400) && at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
+        assert_eq!(server.started("server/discover").len() - before, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-harness-discover-renewed", true).await;
+        server.then("server/discover", status(401));
+        server.then("", Step::Answer(Duration::ZERO, 200, serde_json::json!({ "access_token": "at-2-0123456789", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }).to_string()));
+        server.then("server/discover", status(503));
+        server.then("server/discover", discovered());
+        let got = hub.remote_exchange(&key, &plan, &discover, &node).await;
+        assert!(matches!(got, Exchanged::Answer(_)), "{got:?}");
+        assert_eq!(server.bearers("server/discover"), [1, 2, 2].map(|n| Some(format!("Bearer at-{n}-0123456789"))));
+        assert_eq!(server.started("").len(), 1, "renewed once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13230,10 +13434,12 @@ mod tests {
     async fn a_hedged_messages_failures_are_said_as_they_are() {
         type Said = Result<&'static str, String>;
         /// The attempts as they go (after how long, and what each comes to),
-        /// whether another may be sent: what it came to, and what was said.
-        async fn run(steps: Vec<(u64, Said)>, may: bool) -> (Said, u32, Vec<(u32, bool, &'static str)>) {
+        /// how many times another is said to be allowed: what it came to, and
+        /// what was said.
+        async fn run(steps: Vec<(u64, Said)>, may: u32) -> (Said, u32, Vec<(u32, bool, &'static str)>) {
             let steps = Mutex::new(VecDeque::from(steps));
             let said = Mutex::new(Vec::new());
+            let asked = std::sync::atomic::AtomicU32::new(0);
             let hedge = Hedge { attempt_time: Duration::from_millis(300), backoff: Duration::from_millis(20), deadline: Instant::now() + Duration::from_millis(1_500), most: 3 };
             let send = || {
                 let (after, sent) = steps.lock().unwrap().pop_front().expect("never sent more often");
@@ -13243,20 +13449,26 @@ mod tests {
                 }
             };
             let failed = |attempt: u32, retrying: bool, why: &str| said.lock().unwrap().push((attempt, retrying, crate::remote_mcp::PostFailure::of(why).kind()));
-            let (sent, sends) = hedged(hedge, send, |sent: &Said| sent.clone().err(), || Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), failed, || may).await;
+            let (sent, sends) = hedged(hedge, send, |sent: &Said| sent.clone().err(), || Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), failed, || asked.fetch_add(1, Ordering::SeqCst) < may).await;
             (sent, sends, said.into_inner().unwrap())
         }
         let status = |status: u16| Err(crate::remote_mcp::failure::answered("it", status));
         let never = 60_000;
 
-        assert_eq!(run(vec![(0, status(502)), (0, status(429)), (0, status(503))], true).await, (status(503), 3, vec![(1, true, "http_5xx"), (2, true, "http_4xx"), (3, false, "http_5xx")]));
-        assert_eq!(run(vec![(0, status(502)), (0, status(403))], true).await, (status(403), 2, vec![(1, true, "http_5xx"), (2, false, "http_4xx")]));
-        assert_eq!(run(vec![(never, Ok("late")), (0, status(503)), (0, Ok("third"))], true).await, (Ok("third"), 3, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
+        assert_eq!(run(vec![(0, status(502)), (0, status(429)), (0, status(503))], u32::MAX).await, (status(503), 3, vec![(1, true, "http_5xx"), (2, true, "http_4xx"), (3, false, "http_5xx")]));
+        assert_eq!(run(vec![(0, status(502)), (0, status(403))], u32::MAX).await, (status(403), 2, vec![(1, true, "http_5xx"), (2, false, "http_4xx")]));
+        assert_eq!(run(vec![(never, Ok("late")), (0, status(503)), (0, Ok("third"))], u32::MAX).await, (Ok("third"), 3, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
         // An older one's failure sends none beside the newest under way.
-        assert_eq!(run(vec![(400, status(503)), (200, Ok("second"))], true).await, (Ok("second"), 2, vec![(1, true, "timeout"), (1, false, "http_5xx")]));
+        assert_eq!(run(vec![(400, status(503)), (200, Ok("second"))], u32::MAX).await, (Ok("second"), 2, vec![(1, true, "timeout"), (1, false, "http_5xx")]));
         // Its owner may be being asked.
-        assert_eq!(run(vec![(0, status(503))], false).await, (status(503), 1, vec![(1, false, "http_5xx")]));
-        assert_eq!(run(vec![(600, Ok("first"))], false).await, (Ok("first"), 1, vec![]));
+        assert_eq!(run(vec![(0, status(503))], 0).await, (status(503), 1, vec![(1, false, "http_5xx")]));
+        assert_eq!(run(vec![(600, Ok("first"))], 0).await, (Ok("first"), 1, vec![]));
+        // Let go in the pause after a failure: over at once with none under
+        // way, never at the deadline (1.5 s); one still under way waited on.
+        let at = Instant::now();
+        assert_eq!(run(vec![(0, status(503))], 1).await, (status(503), 1, vec![(1, true, "http_5xx")]));
+        assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
+        assert_eq!(run(vec![(700, Ok("first")), (0, status(503))], 2).await, (Ok("first"), 2, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
     }
 
     /// m3: a list whose server asks its owner something (an elicitation) in
@@ -13719,6 +13931,135 @@ mod tests {
         let answer = within("gone", calling).await.unwrap();
         assert_eq!(answer.unwrap_err(), OWN_SESSION_GONE);
         assert_eq!((server.started("tools/list").len(), server.started("tools/call").len(), hub.remote_sessions()), (0, 0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits for the `n`th message of `method` to end, then a quarter of the
+    /// pause before it is sent again ([`REMOTE_LIST_RETRY_BACKOFF`]).
+    async fn in_the_pause_after(server: &Flaky, method: &str, n: usize) {
+        within("answered", async {
+            while server.ended(method).len() < n {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        tokio::time::sleep(REMOTE_LIST_RETRY_BACKOFF / 4).await;
+    }
+
+    /// A sign-in let go in the pause before a message of the hub's own is
+    /// sent again: it is over then, never waited on to its deadline (about
+    /// 15 s of an opening, 30 s of a page), and nothing more is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hubs_own_session_let_go_between_attempts_is_over_at_once() {
+        for (at, said) in [("initialize", REMOTE_AWAY), ("tools/list", OWN_SESSION_GONE)] {
+            let (dir, hub, server, plan, key, _node, _sent) = flaky(&format!("mcp-proxy-own-pause-{}", at.replace('/', "-"))).await;
+            hub.call_budget_ms.store(60_000, Ordering::Relaxed);
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            hub.state().remote.remove(&key);
+            if at == "tools/list" {
+                server.serves(&OPENING);
+            }
+            server.then(at, Step::Answer(Duration::ZERO, 503, String::new()));
+            // What another, were one sent, would be answered.
+            server.serves(&[at, "tools/call"]);
+            let calling = own_call(&hub, &key, &plan);
+            in_the_pause_after(&server, at, 1).await;
+            let let_go = Instant::now();
+            hub.forget_remote_sign_in(&plan.token_key);
+            let answer = within(at, calling).await.unwrap();
+            assert!(let_go.elapsed() < Duration::from_secs(5), "{at}: {:?}", let_go.elapsed());
+            assert_eq!(answer.unwrap_err(), said, "{at}");
+            assert_eq!((server.started(at).len(), server.started("tools/call").len(), hub.remote_sessions()), (1, 0, 0), "{at}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A session another of its messages found gone (a `404`) while a list,
+    /// or the hub's own list for a call, fails in passing: that one is said
+    /// gone too, at once, so its caller opens the session again and sends it
+    /// again; never as a server away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_whose_session_another_message_found_gone_is_gone_too() {
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-list-gone").await;
+        hub.call_budget_ms.store(60_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+        let other = serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/list" });
+        let mut lists = 0;
+        // Gone in the pause after the `503`, then just before it.
+        for (message, before) in [(list_of(1), false), (list_of(2), true), (call(3, "query"), false), (call(4, "query"), true)] {
+            let what = format!("{message}, before {before}");
+            server.steps.lock().unwrap().clear();
+            fresh_session(&hub, &key, &plan, &node);
+            hub.state().remote.get_mut(&key).unwrap().mcp_session = Some("srv-1".into());
+            server.then("tools/list", Step::Answer(Duration::from_millis(if before { 400 } else { 0 }), 503, String::new()));
+            // What another, were one sent, would be answered.
+            server.serves(&["tools/list", "tools/call"]);
+            let failing = {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            lists += 1;
+            if before {
+                within("sent", async {
+                    while server.started("tools/list").len() < lists {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+            } else {
+                in_the_pause_after(&server, "tools/list", lists).await;
+            }
+            // Past its steps, the server answers `404`.
+            assert!(matches!(hub.remote_exchange(&key, &plan, &other, &node).await, Exchanged::Gone), "{what}");
+            let gone = Instant::now();
+            let got = within("gone", failing).await.unwrap();
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert!(gone.elapsed() < Duration::from_secs(5), "{what}: {:?}", gone.elapsed());
+            assert_eq!((server.started("tools/list").len(), server.started("tools/call").len()), (lists, 0), "{what}");
+        }
+
+        // A harness's own `server/discover` the same.
+        server.steps.lock().unwrap().clear();
+        fresh_session(&hub, &key, &plan, &node);
+        server.then("server/discover", Step::Answer(Duration::ZERO, 503, String::new()));
+        let discover = claimed(serde_json::json!({ "jsonrpc": "2.0", "id": "d", "method": "server/discover" }));
+        let (got, ()) = tokio::join!(within("gone", hub.remote_exchange(&key, &plan, &discover, &node)), async {
+            in_the_pause_after(&server, "server/discover", 1).await;
+            hub.state().remote.remove(&key);
+        });
+        assert!(matches!(got, Exchanged::Gone), "{got:?}");
+        assert_eq!(server.started("server/discover").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One whose server asked its owner something is never said gone, though
+    /// its session is: its caller would send it again, and the owner be
+    /// asked again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_that_asked_its_owner_is_never_said_gone() {
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-list-asked-gone").await;
+        hub.call_budget_ms.store(2_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(2));
+        let asking = serde_json::json!({ "jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": { "message": "Share these logs?", "requestedSchema": { "type": "object", "properties": {} } } });
+        server.then("tools/list", Step::Stream(Duration::ZERO, format!("data: {asking}\n\n")));
+        // The owner never answers, and telling the server so never ends:
+        // the list fails at its time.
+        server.then("", Step::Hang);
+        let list = list_of(1);
+        let (got, asked) = tokio::join!(within("over", hub.remote_exchange(&key, &plan, &list, &node)), async {
+            for _ in 0..300 {
+                let thread = key.0.clone();
+                if !hub.record.read(move |store| store.open_asks_of_thread(&thread)).await.unwrap().is_empty() {
+                    hub.state().remote.remove(&key);
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            false
+        });
+        assert!(asked, "asked in Inbox");
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert_eq!(server.started("tools/list").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

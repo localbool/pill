@@ -435,7 +435,7 @@ const RACE = (stage) => `(() => {
   let rev = 0, status = null, hear = null, open = false, member = false, counting = false;
   const inCore = (s) => ({ ...s, caughtUp: false, first: false, sync: { ...s.sync, phase: 'core' } });
   const down = (s) => ({ ...s, line: 'dialling', caughtUp: false, first: false, sync: { ...s.sync, phase: 'reconnecting' } });
-  const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
+  const cut = (s) => (${J(stage)} === 'workspace' ? s : ${J(stage)} === 'disk' ? { ...s, whole: false, core: false } : ${J(stage)} === 'drop' && counting ? down(s) : inCore(s));
   const give = (data) => hear(new MessageEvent('message', { data }));
   const count = () => {
     got.frames++;
@@ -593,7 +593,7 @@ const LINE = `(() => {
   let rev = 0, status = null, hear = null, as = null, empty = false;
   const give = (data) => hear(new MessageEvent('message', { data }));
   const say = () => give({ op: 'status', status: as ? as(status) : status });
-  const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true } : {}), sync: { ...s.sync, phase } });
+  const at = (line, phase, resent) => (s) => ({ ...s, line, caughtUp: false, first: false, ...(resent ? { resent: true, core: false } : {}), sync: { ...s.sync, phase } });
   line.core = (resent) => {
     as = at('dialling', 'reconnecting', resent);
     say();
@@ -716,10 +716,10 @@ test("General waits whole: its list asked again the moment a line opens, its def
   assert.match(settings, /const GENERAL_WAIT_MS = 2500;/);
   // An older hub's refusal settles the defaults; a line that is down never does.
   assert.match(source("settings/workspaceDefaults.ts"), /\.catch\(\(e\) => \{\s*if \(!lineDown\(e\)\) setDefaultsSettled\(true\);/);
-  // Resources' list and rows are waited on too, from a copy read whole and past a catch-up's first part once (never
-  // `caughtUp`, which a slow copy holds back), unless it was emptied since to be sent again.
+  // Resources' list and rows are waited on too, from a copy that holds the core rows and came past a catch-up's first
+  // part once (never `caughtUp`, which a slow copy holds back), unless they were let go since to be sent again.
   assert.match(state, /new Set\(\["first", "history", "ready"\]\)/);
-  assert.match(state, /coreRows = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return !!s\?\.whole && \(PAST_CORE\.has\(s\.sync\?\.phase\) \|\| \(!!was && !s\.resent\)\);/);
+  assert.match(state, /coreRows = createMemo\(\(was\?: boolean\) => \{\s*const s = status\(\);\s*return copyWhole\(s\) && \(!!was \|\| PAST_CORE\.has\(s\?\.sync\?\.phase\)\);/);
   // Resources' session watch (Settings search's) held from the page, so it is warm when the page is opened again.
   assert.match(page, /\n  resourceNames\(\);\n  const resourceKeys = useListLoaded/);
   assert.match(page, /const resourceKeys = useListLoaded\(\(\) => \(\{ kind: "resource", order: \[\{ field: "name" \}\] \}\)\);/);

@@ -427,7 +427,7 @@ async fn an_access_token_past_its_time_is_refreshed_before_minting() {
     let runner = runner(&dir);
     let mock = serve("zz-refresh-1", Mock::default()).await;
     keep_session(&runner, "zz-refresh-1", -10, &[]);
-    runner.aws_sso_ready(&spec("zz-refresh-1"), 10_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-refresh-1"), 10_000, 0).await.unwrap();
     let mock = mock.lock().unwrap();
     assert_eq!((mock.refreshes, mock.roles), (1, 1));
     assert_eq!(mock.bearers, vec!["mock-access-token-0002".to_owned()], "minted with the refreshed token");
@@ -441,7 +441,7 @@ async fn a_token_the_portal_no_longer_takes_is_refreshed_once() {
     let runner = runner(&dir);
     let mock = serve("zz-unauth-1", Mock { role_unauthorized: 1, ..Mock::default() }).await;
     keep_session(&runner, "zz-unauth-1", 3600, &[]);
-    runner.aws_sso_ready(&spec("zz-unauth-1"), 10_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-unauth-1"), 10_000, 0).await.unwrap();
     let mock = mock.lock().unwrap();
     assert_eq!((mock.refreshes, mock.roles), (1, 2));
 }
@@ -472,11 +472,11 @@ async fn no_session_or_one_for_another_portal_asks_to_sign_in_again() {
     let dir = scratch("none");
     let runner = runner(&dir);
     let _mock = serve("zz-none-1", Mock::default()).await;
-    assert_eq!(runner.aws_sso_ready(&spec("zz-none-1"), 10_000).await.unwrap_err(), EXPIRED);
+    assert_eq!(runner.aws_sso_ready(&spec("zz-none-1"), 10_000, 0).await.unwrap_err(), EXPIRED);
     keep_session(&runner, "zz-none-1", 3600, &[]);
     let mut other = spec("zz-none-1");
     other.aws_sso.as_mut().unwrap().start_url = "https://d-0000000000.awsapps.com/start".into();
-    assert_eq!(runner.aws_sso_ready(&other, 10_000).await.unwrap_err(), EXPIRED);
+    assert_eq!(runner.aws_sso_ready(&other, 10_000, 0).await.unwrap_err(), EXPIRED);
     // A run never readied (its credentials missing) is refused by prepare too.
     assert_eq!(runner.prepare(&spec("zz-none-1"), &[], false, true).err().unwrap(), EXPIRED);
 }
@@ -511,12 +511,12 @@ async fn the_cli_never_runs_its_own_sso_steps_for_an_identity_center_profile() {
     // A bad parameter is refused before anything is called.
     let mut bad = spec("zz-steps-1");
     bad.aws_sso.as_mut().unwrap().start_url = "http://127.0.0.1/start".into();
-    assert!(runner.aws_sso_ready(&bad, 10_000).await.unwrap_err().contains("https"));
+    assert!(runner.aws_sso_ready(&bad, 10_000, 0).await.unwrap_err().contains("https"));
     // A GovCloud or China portal is refused plainly, never signed in to.
     for region in ["us-gov-west-1", "cn-north-1"] {
         let mut far = spec("zz-steps-1");
         far.aws_sso.as_mut().unwrap().sso_region = region.into();
-        assert!(runner.aws_sso_ready(&far, 10_000).await.unwrap_err().contains("GovCloud (US) or China"), "{region}");
+        assert!(runner.aws_sso_ready(&far, 10_000, 0).await.unwrap_err().contains("GovCloud (US) or China"), "{region}");
         match runner.answer(IntegrationOp::OwnerStepStart { session_id: format!("awssso_{}", uuid::Uuid::new_v4().simple()), run: far, step: OwnerStep::Login, timeout_ms: 10_000, stdin_pipe: false }).await {
             IntegrationResult::Refused { reason } => assert!(reason.contains("GovCloud (US) or China"), "{reason}"),
             other => panic!("{other:?}"),
@@ -551,13 +551,13 @@ async fn a_refreshed_session_is_kept_even_when_the_role_call_after_it_fails() {
     let runner = runner(&dir);
     let mock = serve("zz-rotate-1", Mock { rotate: true, role_broken: 1, ..Mock::default() }).await;
     keep_session(&runner, "zz-rotate-1", -10, &[]);
-    let why = runner.aws_sso_ready(&spec("zz-rotate-1"), 10_000).await.unwrap_err();
+    let why = runner.aws_sso_ready(&spec("zz-rotate-1"), 10_000, 0).await.unwrap_err();
     assert!(why.contains("http_500") && why != EXPIRED, "{why}");
     let session: Session = serde_json::from_str(&kept(&runner)[SESSION_KEY]).unwrap();
     assert_eq!((session.access_token.as_str(), session.refresh_token.as_deref()), ("mock-access-token-0002", Some(ROTATED)), "the turned-over token is kept");
     assert_eq!(session.role_expires_at, 0, "nothing minted with it yet");
     // The next run mints with the kept token, refreshing nothing.
-    runner.aws_sso_ready(&spec("zz-rotate-1"), 10_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-rotate-1"), 10_000, 0).await.unwrap();
     let mock = mock.lock().unwrap();
     assert_eq!((mock.refreshes, mock.roles), (1, 2));
     assert_eq!(mock.bearers, vec!["mock-access-token-0002".to_owned(), "mock-access-token-0002".to_owned()]);
@@ -575,15 +575,15 @@ async fn credentials_that_would_not_outlast_the_run_are_minted_again() {
     let mock = serve("zz-headroom-1", Mock::default()).await;
     // Seven minutes left and a run of up to ten: minted again.
     keep_minted(&runner, "zz-headroom-1", 7 * 60);
-    runner.aws_sso_ready(&spec("zz-headroom-1"), 600_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-headroom-1"), 600_000, 0).await.unwrap();
     assert_eq!(mock.lock().unwrap().roles, 1);
     assert_eq!(kept(&runner)["AWS_ACCESS_KEY_ID"], "ASIAMOCK0001");
     // Twenty minutes left: a ten-minute run keeps them, a longer one does not.
     keep_minted(&runner, "zz-headroom-1", 20 * 60);
-    runner.aws_sso_ready(&spec("zz-headroom-1"), 600_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-headroom-1"), 600_000, 0).await.unwrap();
     assert_eq!(mock.lock().unwrap().roles, 1);
     assert_eq!(kept(&runner)["AWS_ACCESS_KEY_ID"], "ASIAKEPT0000");
-    runner.aws_sso_ready(&spec("zz-headroom-1"), 1_200_000).await.unwrap();
+    runner.aws_sso_ready(&spec("zz-headroom-1"), 1_200_000, 0).await.unwrap();
     assert_eq!(mock.lock().unwrap().roles, 2);
 }
 
@@ -596,7 +596,7 @@ async fn two_runs_at_once_mint_once() {
     let mock = serve("zz-together-1", Mock { role_delay_ms: 500, ..Mock::default() }).await;
     keep_session(&runner, "zz-together-1", 3600, &[]);
     let (first, second) = (spec("zz-together-1"), spec("zz-together-1"));
-    let (one, two) = tokio::join!(runner.aws_sso_ready(&first, 10_000), runner.aws_sso_ready(&second, 10_000));
+    let (one, two) = tokio::join!(runner.aws_sso_ready(&first, 10_000, 0), runner.aws_sso_ready(&second, 10_000, 0));
     one.unwrap();
     two.unwrap();
     assert_eq!(mock.lock().unwrap().roles, 1);
@@ -873,6 +873,70 @@ async fn a_sign_in_that_runs_out_after_its_profiles_removal_reads_as_called_off(
     drop(turn);
     assert!(matches!(starting.await.unwrap(), IntegrationResult::Refused { reason } if reason == PROFILE_REMOVED));
     assert_eq!(mock.lock().unwrap().registers, 0);
+}
+
+/// A run whose order came before its profile's removal mints nothing for the
+/// profile added again under the same name, whether it saw the removal before
+/// its turn or in it. One still waiting for its turn is let go of as the
+/// removal looks for it, which never waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_from_before_a_removal_mints_nothing() {
+    let dir = scratch("overtaken");
+    let runner = runner(&dir);
+    let mock = serve("zz-overtaken-1", Mock::default()).await;
+    keep_session(&runner, "zz-overtaken-1", -10, &[]);
+    let (before, run) = (kept(&runner), spec("zz-overtaken-1"));
+    let lock = runner.profile_lock("aws", "work");
+    let exec = || IntegrationOp::Exec { run: run.clone(), timeout_ms: 10_000, max_output_bytes: 1024, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+    let check = || IntegrationOp::Probe { run: run.clone(), timeout_ms: 10_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() };
+    for op in [exec(), check()] {
+        let _turn = lock.clone().lock_owned().await;
+        let held = Arc::strong_count(&lock);
+        let waiting = tokio::spawn({
+            let runner = runner.clone();
+            async move { runner.answer(op).await }
+        });
+        in_line(&lock, held).await;
+        assert_eq!(owner_step::end_removed(&runner, "aws", "work").await, 0);
+        assert_eq!(waiting.await.unwrap(), IntegrationResult::Refused { reason: owner_step::REMOVED_BEFORE.into() });
+    }
+    // In its turn only: an owner's step, which waits for it unknown.
+    let turn = lock.clone().lock_owned().await;
+    let held = Arc::strong_count(&lock);
+    let waiting = tokio::spawn({
+        let (runner, run) = (runner.clone(), run.clone());
+        async move { runner.aws_sso_ready(&run, 10_000, 0).await }
+    });
+    in_line(&lock, held).await;
+    drop(super::super::local_import::note_wipe(&runner, "aws", "work"));
+    drop(turn);
+    assert_eq!(waiting.await.unwrap().unwrap_err(), owner_step::REMOVED_BEFORE);
+    // Before it: told at once.
+    let _turn = lock.clone().lock_owned().await;
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), runner.aws_sso_ready(&run, 10_000, 0)).await;
+    assert_eq!(told.expect("told without its turn").unwrap_err(), owner_step::REMOVED_BEFORE);
+    let mock = mock.lock().unwrap();
+    assert_eq!((mock.refreshes, mock.roles), (0, 0));
+    assert_eq!(kept(&runner), before);
+}
+
+/// A sign-in that waits behind a credential refresh AWS is slow to answer is
+/// refused while the hub still listens for its start, never started later
+/// with no screen to show its code.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_behind_a_slow_refresh_says_so_while_the_hub_waits() {
+    let dir = scratch("busy-start");
+    let runner = runner(&dir);
+    let _refreshing = runner.profile_lock("aws", "work").lock_owned().await;
+    let asked = tokio::time::Instant::now();
+    let id = format!("awssso_{}", uuid::Uuid::new_v4().simple());
+    let said = runner.answer(IntegrationOp::OwnerStepStart { session_id: id.clone(), run: spec("zz-busy-start-1"), step: OwnerStep::Login, timeout_ms: 60_000, stdin_pipe: false }).await;
+    assert_eq!(said, IntegrationResult::Refused { reason: super::START_BUSY.to_owned() });
+    // What the hub waits for a start: a step's time and a grace of 15 s.
+    let hub_waits = std::time::Duration::from_millis(pill_proto::integrations_exec::PAIR_STEP_MS) + std::time::Duration::from_secs(15);
+    assert!(asked.elapsed() + std::time::Duration::from_secs(5) < hub_waits, "{:?}", asked.elapsed());
+    let polled = runner.answer(IntegrationOp::OwnerStepPoll { session_id: id, after_seq: 0, wait_ms: 0 }).await;
+    assert!(matches!(polled, IntegrationResult::Refused { .. }), "no session was started: {polled:?}");
 }
 
 /// Review 1 m3: a device code said to last for ever is held to the live

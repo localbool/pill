@@ -4724,7 +4724,7 @@ impl Files {
     /// Whether it was by this. An error where it could not be: nothing of the
     /// profile may start, for it would start signed in as the one removed.
     pub(crate) async fn ensure_profile_clean(&self, key: &ProfileOnNode) -> Result<bool, IntegrationCallError> {
-        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, PAIR_STEP_MS};
+        use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
         self.wiped(key).await;
         if self.unwiped_since(key).is_none() {
             return Ok(false);
@@ -4735,7 +4735,7 @@ impl Files {
         let op = IntegrationOp::ProfileWipe { integration_id: integration.clone(), profile: profile.clone() };
         // Of whoever had that name there: a profile, or a connection's own use.
         let not_clean = |why: &str| IntegrationCallError::Other(format!("an earlier sign-in that was removed is still on {}, under the same name, and could not be cleared yet: {why}", self.name_of(node)));
-        match self.integration_asked(node, op, Duration::from_millis(PAIR_STEP_MS), false).await? {
+        match self.integration_asked(node, op, crate::integrations::WIPE_WAIT, false).await? {
             IntegrationResult::ProfileWiped { left, .. } => {
                 // Told first: the machine says it once, so it would be lost with
                 // a wipe that could not be kept as done.

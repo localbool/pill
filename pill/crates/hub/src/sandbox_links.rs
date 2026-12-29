@@ -858,6 +858,8 @@ pub struct SandboxLinks {
     /// and changed as the gateway says where it listens
     /// ([`SandboxLinks::set_tunnel`]).
     tunnel: Arc<std::sync::RwLock<Result<String, String>>>,
+    /// The hub's own gateway, where it keeps one. Set once as the hub starts.
+    kept_gateway: std::sync::OnceLock<std::sync::Weak<crate::gateway::Kept>>,
     /// Threads' sandboxes let go whose destroy failed: destroyed again by
     /// the reaper, never forgotten while billed.
     doomed: crate::sandboxes::Ledger,
@@ -1868,6 +1870,7 @@ impl SandboxLinks {
             warm,
             warm_swept: AtomicBool::new(false),
             tunnel: Arc::new(std::sync::RwLock::new(tunnel)),
+            kept_gateway: std::sync::OnceLock::new(),
             doomed: crate::sandboxes::Ledger::new(data.join("sandbox-threads-doomed.json")),
             creating,
             creates_looked: Default::default(),
@@ -1930,6 +1933,25 @@ impl SandboxLinks {
     /// its model requests too (`crate::agent_managed_nodes`).
     pub fn gateway_base(&self) -> Result<String, String> {
         self.tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Set once, as the hub starts: the gateway it keeps.
+    pub fn set_kept_gateway(&self, kept: &Arc<crate::gateway::Kept>) {
+        let _ = self.kept_gateway.set(Arc::downgrade(kept));
+    }
+
+    /// Whether the hub's own gateway is to be had on loopback
+    /// ([`crate::gateway::Kept::tunnel_expected`]): an error of
+    /// [`SandboxLinks::gateway_base`] is then only for now.
+    pub fn gateway_expected(&self) -> bool {
+        self.kept_gateway.get().and_then(std::sync::Weak::upgrade).is_some_and(|kept| kept.tunnel_expected())
+    }
+
+    /// Where on loopback the hub's own gateway takes requests, or is to
+    /// once it is up, as `127.0.0.1:<port>`
+    /// ([`crate::gateway::Kept::tunnel_address`]).
+    pub fn gateway_at(&self) -> Option<String> {
+        self.kept_gateway.get().and_then(std::sync::Weak::upgrade).and_then(|kept| kept.tunnel_address()).map(|at| at.to_string())
     }
 
     /// Where sandboxes' model requests go from now on, or why they cannot:

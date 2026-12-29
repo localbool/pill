@@ -79,6 +79,9 @@ pub struct WayIn {
     pub(crate) record: Record,
     pub(crate) transcripts: Transcripts,
     pub(crate) keys: Arc<Keys>,
+    /// Whether the start's own [`WayIn::vault_orphans_swept`] is done.
+    #[cfg(test)]
+    pub(crate) start_swept: tokio::sync::watch::Sender<bool>,
     pub(crate) tokens: Arc<Tokens>,
     pub(crate) outbox: Outbox,
     pub(crate) runner: mpsc::UnboundedSender<Msg>,
@@ -1693,16 +1696,13 @@ impl WayIn {
         // a narrower profile, never a refused change signing it out. A
         // thread's too: made at once on the member's direct word, it lets the
         // sign-in go as his own does; only asked of him, it touches nothing.
+        // Moved or renamed by the same update, it is settled there as well.
+        // Refused where the profile does not read.
         if let Command::IntegrationProfileUpdate(update) = &envelope.command {
             if update.capability_tier.is_some() {
-                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await;
+                let narrowed = built_on_heap(|| crate::remote_mcp_oauth::narrowing(self, update.profile.clone())).await?;
                 if let Some((profile, key)) = narrowed {
-                    let applied = built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key)).await?;
-                    // The same update may move it as well: whatever sign-in
-                    // it still has then (its level raised, or as it was) is
-                    // settled as any other moved.
-                    built_on_heap(|| crate::integrations::oauth_pkce::settle_changed(self, &applied, moving, renaming)).await;
-                    return Ok(Applying::Answered(Box::new(applied)));
+                    return built_on_heap(|| crate::remote_mcp_oauth::narrow(self, envelope, profile, key, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
                 }
             }
         }

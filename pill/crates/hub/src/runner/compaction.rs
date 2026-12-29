@@ -845,9 +845,10 @@ impl Runner {
     /// A mark of a compaction lost with its node, told after it was let go
     /// ([`Runner::close_lost_compaction`]): written as its node came back, just
     /// ahead of the mark of its cut, it is told as any turn's is. Its end is
-    /// accounted for and ends nothing, never the turn that waited behind it;
-    /// a newer turn's start says it is over. True when it was that one's.
-    pub(super) fn lost_compaction_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) -> bool {
+    /// accounted for and ends nothing, never the turn that waited behind it,
+    /// nor lets go of that turn's refusal; a newer turn's start says it is
+    /// over. True when it was that one's.
+    pub(super) async fn lost_compaction_mark(&mut self, thread: &ThreadId, seq: u64, mark: &TurnMark) -> bool {
         let Some(began) = self.lost_compactions.get(thread).copied().filter(|began| seq >= *began) else { return false };
         match mark {
             TurnMark::Started { .. } if seq == began => true,
@@ -855,10 +856,10 @@ impl Runner {
                 self.lost_compactions.remove(thread);
                 false
             }
-            TurnMark::Ended { .. } => {
+            TurnMark::Ended { turn_id, .. } => {
                 self.lost_compactions.remove(thread);
-                self.tokens.lift_refusal(thread, seq);
                 self.transcripts.set(thread, Meta::Told(seq));
+                Box::pin(self.lift_late_ends_refusal(thread, seq, turn_id.as_ref(), true)).await;
                 true
             }
         }

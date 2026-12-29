@@ -7,7 +7,7 @@ import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { SETTINGS_AREAS as ROUTE_AREAS, go, settingsAt, settingsOfTab } from "../route";
 import type { SettingsArea as RouteArea } from "../route";
-import { link, status, the } from "../sync";
+import { copyWhole, link, status, the } from "../sync";
 import { str } from "../ui";
 import { legacyItem, tabOf } from "./tabs";
 import { onDictationSetup } from "../dictation/VoiceButton";
@@ -65,10 +65,11 @@ function ask(wait = 500): void {
 }
 
 /**
- * Whether the copy holds the hub's core rows (Resources among them), so an empty list of them is empty: the device's
- * copy is read whole and a catch-up came past its first part (`core`). Once so it stays so through a drop and the
- * catch-up after it, whose phase is `core` again over a copy that holds them. Not when the copy was emptied to be sent
- * again (`resent`), until it is past that part anew. Watched for the session from `watchLine`, whatever page is open.
+ * Whether the copy holds the hub's core rows (Resources among them), so an empty list of them is empty: it holds them all
+ * (`copyWhole`) and a catch-up came past its first part (`core`). Once so it stays so for as long as it holds them:
+ * through a drop and the catch-up after it, whose phase is `core` again, and through a line cut while the tasks were on
+ * their way (`whole` is false then, with no hub to come back to). Not when they were let go to be sent again, until the
+ * catch-up is past that part anew. Watched for the session from `watchLine`, whatever page is open.
  */
 let coreRows: Accessor<boolean> = () => false;
 export const coreIn = (): boolean => coreRows();
@@ -83,7 +84,7 @@ function watchLine(): void {
       createEffect(link, () => ask());
       coreRows = createMemo((was?: boolean) => {
         const s = status();
-        return !!s?.whole && (PAST_CORE.has(s.sync?.phase) || (!!was && !s.resent));
+        return copyWhole(s) && (!!was || PAST_CORE.has(s?.sync?.phase));
       });
     }),
   );

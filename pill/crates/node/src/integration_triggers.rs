@@ -69,7 +69,7 @@ pub use pill_trigger_engine::*;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::{error_text, terminate_process_group_within, wait_stop, ChildEnd, Inner, LineReader, Redactor, Says, StopHow};
+use super::{end_leftovers, error_text, group_alive, signal_group, terminate_process_group_within, wait_stop, ChildEnd, Inner, LineReader, Redactor, Says, Signal, StopHow};
 use crate::integrations::{wacli, Clipboard, Runner, TriggerStream};
 use crate::mcp_host::McpHost;
 use crate::node::now_ms;
@@ -204,18 +204,15 @@ async fn stream_loop(
         let started = Instant::now();
         let error = match start_stream(&runner, &store, &key, &run).await {
             Err(error) => error,
-            Ok(mut stream) => {
+            Ok(stream) => {
                 let pid = stream.child.id();
                 pid_cell.store(pid.unwrap_or(0), Ordering::Release);
                 says.state(RoutineWatchReport::Running { node: node.clone(), started_at: now_ms() }, pid, false);
                 let group = pid.and_then(|p| i32::try_from(p).ok());
-                let end = read_stream(&inner, &spec, &run, &key, &store, &mut stream, group, &says, &mut stop, &mut seq).await;
+                let end = read_stream(&inner, &spec, &run, &key, &store, stream, group, &says, &mut stop, &mut seq).await;
                 pid_cell.store(0, Ordering::Release);
                 match end {
-                    ChildEnd::Stopped(how) => {
-                        terminate_process_group_within(&mut stream.child, group, inner.config.grace, inner.config.reap_wait).await;
-                        break how;
-                    }
+                    ChildEnd::Stopped(how) => break how,
                     ChildEnd::Failed(error) => error,
                 }
             }
@@ -251,8 +248,43 @@ async fn start_stream(runner: &Runner, store: &TriggerStore, key: &TriggerKey, r
     runner.spawn_stream_async(&spec).await.map_err(|why| runner.redact(&why))
 }
 
-/// One start of a stream, from its first line to its end or its stop:
-/// each line scrubbed, read as one JSON event, passed on once.
+/// A stream ended with its whole group, and reaped: asked to end first, up to
+/// the supervisor's grace, unless its profile is removed, or is meanwhile. It
+/// is killed there and then, well within the time the removal waits for it
+/// before it deletes the folder under it. One not seen to end after its kill
+/// is known to that removal until it does.
+async fn end_stream(inner: &Inner, mut stream: TriggerStream, group: Option<i32>) {
+    tokio::select! {
+        biased;
+        _ = stream.removed() => {
+            kill_leftovers(group);
+            let gone = async {
+                crate::tasks::kill_within(&mut stream.child, crate::tasks::REAP).await;
+                while group.is_some_and(group_alive) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            let _ = tokio::time::timeout(crate::tasks::REAP, gone).await;
+        }
+        () = terminate_process_group_within(&mut stream.child, group, inner.config.grace, inner.config.reap_wait) => {}
+    }
+    // Its id is let go of as it is reaped.
+    if stream.child.id().is_some() {
+        stream.unreaped();
+    }
+}
+
+/// What is left of a stream's group killed, where any of it is: once it is
+/// gone its id may be another's.
+fn kill_leftovers(group: Option<i32>) {
+    if let Some(group) = group.filter(|group| group_alive(*group)) {
+        signal_group(group, Signal::Kill);
+    }
+}
+
+/// One start of a stream, from its first line to its end or its stop, ended
+/// whole as this returns: each line scrubbed, read as one JSON event, passed
+/// on once.
 #[allow(clippy::too_many_arguments)]
 async fn read_stream(
     inner: &Inner,
@@ -260,7 +292,7 @@ async fn read_stream(
     run: &IntegrationTriggerRun,
     key: &TriggerKey,
     store: &TriggerStore,
-    stream: &mut TriggerStream,
+    mut stream: TriggerStream,
     group: Option<i32>,
     says: &Says,
     stop: &mut watch::Receiver<Option<StopHow>>,
@@ -272,12 +304,14 @@ async fn read_stream(
     let keep_err = super::STDERR_TAIL + redactor.slack();
     let stderr = stream.child.stderr.take().map(|err| AbortOnDrop::new(tokio::spawn(super::tail(err, keep_err, held_err.clone()))));
     let Some(stdout) = stream.child.stdout.take() else {
+        end_stream(inner, stream, group).await;
         return ChildEnd::Failed("the stream's output could not be read".into());
     };
     let mut lines = LineReader::new(stdout, STREAM_LINE_MAX);
     let mut batch = batch_of(inner, spec, run);
     let mut exited: Option<std::io::Result<std::process::ExitStatus>> = None;
     let mut drain_by: Option<Instant> = None;
+    let mut removed = std::pin::pin!(stream.removed());
     let failed = loop {
         let deadline = batch.deadline;
         tokio::select! {
@@ -287,8 +321,11 @@ async fn read_stream(
                 if let Some(out) = batch.flush(Instant::now()) {
                     send(says, seq, out);
                 }
+                end_stream(inner, stream, group).await;
                 return ChildEnd::Stopped(how);
             }
+            // Its profile's removal waits for it: ended, whole, at once.
+            why = &mut removed => break Some(why),
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 if let Some(out) = batch.flush(Instant::now()) {
                     send(says, seq, out);
@@ -337,21 +374,30 @@ async fn read_stream(
     if let Some(out) = batch.flush(Instant::now()) {
         send(says, seq, out);
     }
-    // Its state could not be kept: it is ended, whole, before it fails.
+    // Its state could not be kept, or its profile is gone: it is ended,
+    // whole, before it fails.
     if let Some(why) = failed {
-        terminate_process_group_within(&mut stream.child, group, inner.config.grace, inner.config.reap_wait).await;
+        end_stream(inner, stream, group).await;
         return ChildEnd::Failed(why);
     }
+    // Its output has ended: it is about to as well, or is ended.
     let ended = match exited {
         Some(status) => Ok(status),
         None => tokio::select! {
             biased;
-            how = wait_stop(stop) => return ChildEnd::Stopped(how),
+            how = wait_stop(stop) => {
+                end_stream(inner, stream, group).await;
+                return ChildEnd::Stopped(how);
+            }
+            why = &mut removed => {
+                end_stream(inner, stream, group).await;
+                return ChildEnd::Failed(why);
+            }
             status = tokio::time::timeout(inner.config.grace, stream.child.wait()) => status,
         },
     };
-    let what = match ended {
-        Ok(Ok(status)) => match (status.code(), exit_signal(&status)) {
+    let what = match &ended {
+        Ok(Ok(status)) => match (status.code(), exit_signal(status)) {
             (Some(code), _) => format!("the stream exited with code {code}"),
             (None, Some(signal)) => format!("the stream was ended by signal {signal}"),
             (None, None) => "the stream ended".to_owned(),
@@ -359,8 +405,21 @@ async fn read_stream(
         Ok(Err(err)) => format!("the node lost track of the stream: {err}"),
         Err(_) => "the stream closed its output and was ended".to_owned(),
     };
-    if let Some(group) = group {
-        super::end_leftovers(group, inner.config.grace).await;
+    if ended.is_err() {
+        end_stream(inner, stream, group).await;
+    } else {
+        // What it left running: never asked first once its profile is gone.
+        let leftovers = async {
+            if let Some(group) = group {
+                end_leftovers(group, inner.config.grace).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = &mut removed => kill_leftovers(group),
+            () = leftovers => {}
+        }
+        drop(stream);
     }
     if let Some(task) = stderr {
         task.finish(Duration::from_millis(500)).await;
@@ -985,6 +1044,11 @@ mod tests {
     /// own, the profile keeping [`SECRET`] as `EX_TOKEN`, and a supervisor
     /// with short timings.
     async fn node_with(name: &str, program: &str, script: &str) -> (PathBuf, RoutineSupervisor) {
+        node_waiting(name, program, script, Duration::from_millis(300)).await
+    }
+
+    /// [`node_with`], a stream asked to end given `grace` to.
+    async fn node_waiting(name: &str, program: &str, script: &str, grace: Duration) -> (PathBuf, RoutineSupervisor) {
         let data = scratch(name);
         let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
         std::fs::create_dir_all(runner.bin()).unwrap();
@@ -994,7 +1058,7 @@ mod tests {
         let saved = runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "example".into(), profile: "work".into(), secrets }).await;
         assert!(matches!(saved, IntegrationResult::SecretsSaved { .. }), "{saved:?}");
         let config = RoutineConfig {
-            grace: Duration::from_millis(300),
+            grace,
             backoff: Arc::new(|attempt| Duration::from_millis(50 * u64::from(attempt))),
             debounce_min: Duration::from_millis(10),
             pipe_grace: Duration::from_millis(300),
@@ -1181,6 +1245,74 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         // SAFETY: signal 0 only asks whether the process is there.
         assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A profile's removal ends its trigger's stream, whole, before the
+    /// profile's folder goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_streams_whole_group_ends_with_its_removed_profile() {
+        let (data, sup) = node_with("stream-removed", "ex-stream", STREAM).await;
+        let state = data.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut run = trigger_run("ex-stream", &["watch", "--after", "{cursor}"], TriggerRunKind::Stream);
+        run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        sup.sync(vec![spec_of(&routine, run)], frames.emit()).await;
+        let child: i32 = frames
+            .wait("the child's pid", |_| std::fs::read_to_string(state.join("child")).ok().and_then(|t| t.trim().parse().ok()))
+            .await;
+        let pid = sup.watcher_pid(&routine).await.expect("it runs");
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+        let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
+        assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{wiped:?}");
+        // As the removal returns, with nothing waited for here.
+        assert!(!crate::routines::group_alive(pid as i32), "its group is gone");
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
+        frames.wait("why it ended", |f| f.reports().iter().any(|r| matches!(r, RoutineWatchReport::Failed { error, .. } if error.contains("removed while it ran"))).then_some(())).await;
+        sup.sync(Vec::new(), frames.emit()).await;
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// One that would not end when asked, and may take longer to be given up on
+    /// than a removal waits, is killed at once by it: while it runs, once it
+    /// has closed its output, and once it has ended and left another running.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removal_kills_a_stream_that_will_not_end_when_asked() {
+        for (name, then) in [("runs", "wait"), ("closed", "exec >/dev/null 2>&1; echo > \"$EX_STATE/closed\"; wait"), ("left", "exit 0")] {
+            let script = format!("#!/bin/sh\n[ -e \"$EX_STATE/pids\" ] && exit 1\ntrap '' TERM\nsleep 60 >/dev/null 2>&1 &\necho \"$$ $!\" > \"$EX_STATE/new\"\nmv \"$EX_STATE/new\" \"$EX_STATE/pids\"\n{then}\n");
+            let (data, sup) = node_waiting(name, "ex-stream", &script, Duration::from_secs(20)).await;
+            let state = data.join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            let mut run = trigger_run("ex-stream", &["watch", "--after", "{cursor}"], TriggerRunKind::Stream);
+            run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+            let routine: RoutineId = IdGen::new().id(now_ms());
+            let frames = Frames::default();
+            sup.sync(vec![spec_of(&routine, run)], frames.emit()).await;
+            let pids: Vec<i32> = frames
+                .wait("its pids", |_| std::fs::read_to_string(state.join("pids")).ok().map(|said| said.split_whitespace().filter_map(|pid| pid.parse().ok()).collect()))
+                .await;
+            // Read up to there: its output's end, or its own.
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+            assert!(crate::routines::group_alive(pids[0]), "{name}: it runs, or what it left does");
+            let asked = Instant::now();
+            let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
+            assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{name}: {wiped:?}");
+            assert!(asked.elapsed() < Duration::from_millis(2_800), "{name}: given up on after {:?}", asked.elapsed());
+            for pid in pids {
+                // SAFETY: signal 0 only asks whether the process is there.
+                let there = || unsafe { libc::kill(pid, 0) } == 0 && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.contains(") Z "));
+                let by = Instant::now() + Duration::from_millis(200);
+                while there() && Instant::now() < by {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(!there(), "{name}: still running");
+            }
+            sup.sync(Vec::new(), frames.emit()).await;
+            let _ = std::fs::remove_dir_all(data);
+        }
     }
 
     #[tokio::test]

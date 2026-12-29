@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use pill_proto::integrations_exec::{ExtensionPairSpec, ExtensionPairStatus, IntegrationRunSpec, SHARED_DIR};
+use pill_proto::integrations_exec::{browser_list, ExtensionPairSpec, ExtensionPairStatus, IntegrationRunSpec, SHARED_DIR};
 use serde_json::Value;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
@@ -72,9 +72,9 @@ fn installed(runner: &Runner, run: &IntegrationRunSpec) -> Option<String> {
 }
 
 /// Whether the helper says no session is open: each browser it lists
-/// (`browsers --json`) counts none.
+/// (`browsers --json`, read as pairing reads it) counts none.
 fn no_session(browsers: &Value) -> bool {
-    browsers.as_array().is_some_and(|list| list.iter().all(|browser| browser.get("session_count").and_then(Value::as_u64) == Some(0)))
+    browser_list(browsers).is_some_and(|list| list.iter().all(|browser| browser.get("session_count").and_then(Value::as_u64) == Some(0)))
 }
 
 /// Writes `program` as [`KEPT`], moved into place in one step.
@@ -141,7 +141,8 @@ mod tests {
     use super::super::BIN;
     use super::*;
     use crate::integrations::Clipboard;
-    use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
+    use pill_proto::integrations_exec::{browsers_of, IntegrationOp, IntegrationResult};
+    use serde_json::json;
     use std::path::Path;
 
     /// A helper of one version: its service (`service`, the version it was
@@ -248,6 +249,40 @@ esac
             IntegrationResult::Ran(out) => out.stdout.trim().to_owned(),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// The list is read in every shape pairing reads it in, and a count left
+    /// unsaid, or an answer that is no list, is never taken for none open.
+    #[test]
+    fn sessions_are_counted_in_every_shape_browsers_are_listed_in() {
+        let second = |browser: serde_json::Value| json!([{ "instance_id": "b1", "browser_name": "chrome", "session_count": 0 }, browser]);
+        let none = second(json!({ "instance_id": "b2", "browser_name": "edge", "session_count": 0 }));
+        let one = second(json!({ "instance_id": "b2", "browser_name": "edge", "session_count": 1 }));
+        let unsaid = second(json!({ "instance_id": "b2", "browser_name": "edge" }));
+        assert!(no_session(&none) && !no_session(&one) && !no_session(&unsaid));
+        for key in ["browsers", "items", "data", "connected"] {
+            assert_eq!(browsers_of(&json!({ key: none })).len(), 2, "{key}: pairing reads it");
+            assert!(no_session(&json!({ key: none })), "{key}: none open");
+            assert!(!no_session(&json!({ key: one })), "{key}: one open");
+            assert!(!no_session(&json!({ key: unsaid })), "{key}: a count left unsaid");
+        }
+        for no_list in [json!({ "error": "not running" }), json!({ "browsers": 0 }), json!({ "devices": none }), json!(null)] {
+            assert!(!no_session(&no_list), "{no_list}");
+        }
+    }
+
+    /// A helper that wraps its list has its old service started again too.
+    #[tokio::test]
+    async fn a_helper_that_wraps_its_browsers_is_started_again() {
+        let machine = Machine::new("wrapped");
+        machine.install("0.7.1");
+        machine.write("service", "0.6.0");
+        machine.write("browsers", r#"{"browsers":[{"instance_id":"b1","browser_name":"chrome","session_count":1}]}"#);
+        machine.poll(&pair()).await;
+        assert_eq!(machine.service(), ("0.6.0".into(), 0), "an agent's session is never ended");
+        machine.write("browsers", r#"{"browsers":[{"instance_id":"b1","browser_name":"chrome","session_count":0}]}"#);
+        machine.poll(&pair()).await;
+        assert_eq!(machine.service(), ("0.7.1".into(), 1));
     }
 
     /// An update with a browser open: the old service stays while a session

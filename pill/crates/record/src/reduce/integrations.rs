@@ -1198,16 +1198,16 @@ pub(crate) fn vm_host<L: FindRow>(look: &L, thread: &Thread) -> Result<Option<No
 /// never takes that VM's scope before its next turn, as the hub's
 /// `hub_skills::turn_runtime` holds it too); else the Isolated VM its running
 /// turn was placed in (`Thread::turn_in_vm`), fixed the same, or its last one
-/// was, until the next is placed (`containment::left_in_vm`); else one on the
-/// node its target names, its own or the one it inherits ([`vm_host`]: never
-/// read as that node itself); else the node it is on (a sandbox's node is that
+/// was, until the next is placed (`containment::left_in_vm`); else, for a helper
+/// its parent's harness runs in that parent's, that one, whatever node its row
+/// names and whatever it is set to run in since (`containment::helps_in_vm`);
+/// else one on the node its target names, its own or the one it inherits
+/// ([`vm_host`]: never read as that node itself); else the node it is on (a sandbox's node is that
 /// sandbox, [`known_runtime`]); else the sandbox provider its target names,
 /// or the node. A turn the hub said runs on no machine
 /// (`containment::runs_off_machines`) is only ever in the provider's sandbox it
 /// was placed in: with none kept, no target it is set to since says where it
-/// runs. A helper its parent's harness runs in that parent's Isolated VM is in
-/// it, whatever node its row names (`containment::helps_in_vm`). One in a VM on
-/// no machine known has none. A thread on none of these (a sandbox not
+/// runs. One in a VM on no machine known has none. A thread on none of these (a sandbox not
 /// chosen yet among several, or no turn running in one) has no runtime: a no.
 /// The one copy:
 /// the hub's `access_policy::runtime_of` is this.
@@ -1247,9 +1247,9 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread, helped: bool) -> Result<Opt
     // helper's own row may name another machine than that VM's
     // (`Thread::turn_vm_host`).
     let in_vm = thread.turn_in_vm || super::containment::left_in_vm(thread);
-    let vm = vm_host(look, thread)?;
-    let vm = if in_vm { thread.placed_vm_host(vm) } else { vm };
-    if in_vm && vm.is_none() {
+    let set = vm_host(look, thread)?;
+    let placed = if in_vm { thread.placed_vm_host(set.clone()) } else { None };
+    if in_vm && placed.is_none() {
         return Ok(None);
     }
     // Nor is one the hub said runs on no machine, in a sandbox nothing it is
@@ -1258,13 +1258,16 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread, helped: bool) -> Result<Opt
     // names; nor in the sandbox its target names now, which may be another
     // provider's: which it runs in is not known, so it has no runtime.
     let off_machines = !in_vm && super::containment::runs_off_machines(thread);
-    let vm = match vm {
+    // Whom it helps says where it runs now before its target does: that one is
+    // its next turn's, and may be set to another machine's VM as this one runs.
+    let vm = match placed {
         None if helped && !off_machines && turn_sandbox.is_none() => match super::containment::helps_in_vm_by(look, thread)? {
-            HelpsInVm::No => None,
+            HelpsInVm::No => set,
             HelpsInVm::On(host) => Some(host),
             HelpsInVm::Unknown => return Ok(None),
         },
-        vm => vm,
+        None => set,
+        placed => placed,
     };
     let (vm, node) = if off_machines { (None, None) } else { (vm, thread.node.as_ref()) };
     let said = match (turn_sandbox, vm, node, &thread.target) {

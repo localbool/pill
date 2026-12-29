@@ -128,6 +128,9 @@ pub struct LinkView {
 /// The first wait before a connection is tried again, and the longest.
 const RETRY_FIRST: Duration = Duration::from_millis(20);
 const RETRY_MOST: Duration = Duration::from_secs(1);
+/// The ping sent right after the word that the gateway listens nowhere
+/// ([`GatewayLink::withdraw_listeners`]). The others count up from 1.
+const WITHDRAWN: u64 = u64::MAX;
 /// How many frames are kept that come before the hub's welcome.
 const EARLY_MOST: usize = 4096;
 /// How many tokens the hub does not know are remembered at once.
@@ -467,6 +470,9 @@ struct State {
     supports_listening: bool,
     /// The hub connected now said [`WAKE`] in its welcome.
     supports_wake: bool,
+    /// Whoever waits in [`GatewayLink::withdraw_listeners`]: told once the
+    /// hub answers [`WITHDRAWN`], let go of when the connection ends.
+    withdrawing: Option<std::sync::mpsc::Sender<()>>,
 }
 
 struct Shared {
@@ -543,6 +549,7 @@ impl GatewayLink {
                 listeners: None,
                 supports_listening: false,
                 supports_wake: false,
+                withdrawing: None,
             }),
             spool,
             out,
@@ -631,6 +638,41 @@ impl GatewayLink {
                 failed_optional: bound.failed_optional,
             }));
         }
+    }
+
+    /// Says that the gateway listens nowhere any more, to the hub now and
+    /// to any that welcomes it later, and waits until the hub has heard it,
+    /// for at most this long. Called before a listener is let go of: once
+    /// its port is free another program may take it, and a hub that has not
+    /// heard would still send requests there. True when there is nobody
+    /// left to tell: the hub heard, it is one that is never told where the
+    /// gateway listens, or no hub is connected.
+    ///
+    /// The hub takes the frames of a connection in order, and closes what
+    /// it must as it takes this one: so its answer to a ping sent right
+    /// after says that it has. It answers whatever else it is behind with
+    /// (records it has not taken yet, say).
+    pub fn withdraw_listeners(&self, within: Duration) -> bool {
+        let (heard, hears) = std::sync::mpsc::channel();
+        {
+            let mut state = self.shared.lock();
+            state.listeners = Some(BoundListeners::default());
+            if !self.shared.is_up() || !state.supports_listening {
+                return true;
+            }
+            state.withdrawing = Some(heard);
+            let _ = self.shared.out.send(Out::Frame(ToHub::Listening {
+                addrs: Vec::new(),
+                failed_optional: Vec::new(),
+            }));
+            let _ = self.shared.out.send(Out::Frame(ToHub::Ping { id: WITHDRAWN }));
+        }
+        // Let go of without an answer, the connection ended: the hub takes
+        // a gateway whose connection ended to listen nowhere.
+        !matches!(
+            hears.recv_timeout(within),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        )
     }
 
     /// Waits until the hub has taken everything held, for at most this
@@ -1173,6 +1215,7 @@ impl Shared {
         let mut state = self.lock();
         state.supports_listening = false;
         state.supports_wake = false;
+        state.withdrawing = None;
         let waiting: Vec<Waiter> = state.waiting.drain().map(|(_, w)| w).collect();
         drop(state);
         drop(waiting);
@@ -1444,6 +1487,11 @@ fn take(shared: &Arc<Shared>, line: &[u8]) -> Option<ToHub> {
             shared.again(&mut state, &thread);
         }
         ToGateway::Ping { id } => return Some(ToHub::Pong { id }),
+        ToGateway::Pong { id: WITHDRAWN } => {
+            if let Some(waiting) = shared.lock().withdrawing.take() {
+                let _ = waiting.send(());
+            }
+        }
         ToGateway::Pong { .. } | ToGateway::Welcome { .. } | ToGateway::Refused { .. } => {}
         ToGateway::NotKnown { .. } => {}
         ToGateway::Other => {

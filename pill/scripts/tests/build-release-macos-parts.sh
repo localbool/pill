@@ -339,6 +339,14 @@ checked "another team's in PillNode.app" aarch64 "$in_app/Frameworks/libkrun.1.d
 checked "no secure timestamp in PillNode.app" x86_64 "$in_app/Helpers/cua-driver has no secure timestamp" codesign --options runtime --sign "$devid" "$in_app/Helpers/cua-driver"
 checked "no entitlement in PillNode.app" aarch64 "$in_app/MacOS/pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" "$in_app/MacOS/pill-vm-krun"
 checked "a helper added to PillNode.app, never signed" aarch64 "$in_app/Helpers/new-helper does not verify" macho "$in_app/Helpers/new-helper" "a new helper"
+# An app that verifies, its main program a script: nothing in it to check.
+no_code() {
+  rm -rf "$in_app/MacOS" "$in_app/Helpers" "$in_app/Frameworks"
+  mkdir "$in_app/MacOS" && printf '#!/bin/sh\n' >"$in_app/MacOS/pill-node" && chmod 755 "$in_app/MacOS/pill-node"
+  codesign --options runtime --timestamp --sign "$devid" PillNode.app
+}
+checked "no program or library in PillNode.app" aarch64 "holds no program in PillNode.app" no_code
+is "  ... and nothing else wrong" "$(grep -c '^check-macos-signatures.sh: ' "$tmp/err")" 1
 checked "no PillNode.app" aarch64 "has no PillNode.app" rm -rf PillNode.app
 exits "check-macos-signatures.sh: an ad hoc build's tarball" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/o-whole/dist/pill-v$version-macos-aarch64.tar.gz"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with a Developer ID"

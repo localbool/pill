@@ -428,24 +428,23 @@ pub(crate) fn placed_at(store: &pill_record::SqliteStore, row: &Thread) -> Resul
 }
 
 /// The machine whose Isolated VM `row` is in, if it is in one: the one its
-/// running turn, or its last, is on, for a turn placed in a VM; else the one it
-/// is set to run in; else that of the thread it helps. A helper its parent's
-/// harness runs in another machine's VM is in that one (`Thread::turn_vm_host`).
-/// None too where it is in one on no machine known.
+/// running turn, or its last, is on, for a turn placed in a VM; else that of the
+/// thread it helps; else the one it is set to run in, which is its next turn's.
+/// A helper its parent's harness runs in another machine's VM is in that one
+/// (`Thread::turn_vm_host`). None too where it is in one on no machine known.
+/// In step with [`crate::access_policy::runtime_of`].
 pub(crate) fn vm_host(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<NodeId>, pill_record::StoreError> {
+    let set = match placed_at(store, row)? {
+        Some(pill_proto::targets::ExecTarget::Vm { node }) => Some(node),
+        _ => None,
+    };
     if row.turn_in_vm || pill_record::left_in_vm(row) {
-        let host = row.placed_vm_host(None);
-        // Said to be on none known, it is not where it is set to run either.
-        if host.is_some() || (row.turn_vm_host.is_some() && !row.turn_in_vm) {
-            return Ok(host);
-        }
-    }
-    if let Some(pill_proto::targets::ExecTarget::Vm { node }) = placed_at(store, row)? {
-        return Ok(Some(node));
+        return Ok(row.placed_vm_host(set));
     }
     Ok(match pill_record::helps_in_vm(store, row)? {
         pill_record::HelpsInVm::On(node) => Some(node),
-        pill_record::HelpsInVm::No | pill_record::HelpsInVm::Unknown => None,
+        pill_record::HelpsInVm::Unknown => None,
+        pill_record::HelpsInVm::No => set,
     })
 }
 
@@ -2581,9 +2580,12 @@ mod tests {
                 assert_eq!((isolated_kind(&store, &unknown).unwrap(), vm_host(&store, &unknown).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known");
                 let nowhere = Thread { node: None, ..unknown.clone() };
                 assert_eq!((isolated_kind(&store, &nowhere).unwrap(), vm_host(&store, &nowhere).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known, its row naming none");
-                // Its own turn placed in its node's says where that one is.
-                let own = Thread { turn_in_vm: true, ..across };
-                assert_eq!(vm_host(&store, &own).unwrap(), direct.node, "{what}, set to {target:?}: its own turn in one");
+                // So too where work of its own keeps it in its node's: the task it
+                // was given since runs in the one its row says.
+                for (row, host) in [(across, Some(other.clone())), (unknown, None)] {
+                    let own = Thread { turn_in_vm: true, holds_work: true, ..row };
+                    assert_eq!(vm_host(&store, &own).unwrap(), host, "{what}, set to {target:?}: work of its own in one");
+                }
             }
         }
         assert!(opens_in_vm(&store, &Thread { state: ThreadState::Running, turn_in_vm: true, ..direct.clone() }).unwrap(), "a turn placed there already");

@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { deflateRawSync } from "node:zlib";
-import { load } from "./ts.mjs";
+import { loadMany } from "./ts.mjs";
 
 // Node resolves solid-js to its server build, which runs no effects: these tests need the browser's.
 const require = createRequire(import.meta.url);
@@ -22,11 +22,18 @@ const { createEffect, createRoot, flush } = await import(solidUrl);
 const source = readFileSync(new URL("../src/sync.ts", import.meta.url), "utf8");
 const solidImport = source.match(/import\s*\{([^}]*)\}\s*from\s*"solid-js";/);
 assert.ok(solidImport, "sync.ts imports from solid-js");
+/** What `settings/state.ts` takes from solid-js, beside what `sync.ts` does. */
+const STATE_USES = ["createEffect", "createMemo", "createRoot", "createSignal", "runWithOwner", "untrack"];
 // The sync package as built (`npm run build` in client/sync): the app's own name for it is its bundler's alias.
 const built = (path) => new URL(`../../sync/dist/src/${path}`, import.meta.url).href;
-const sync = await load("sync", {
+// Settings' own word on the core rows (`coreIn`), over the same copy of `sync.ts`.
+const [sync, settings] = await loadMany(["sync", "settings/state"], {
   "@pill/sync": `import { Pill, ROOT_DEPTH, directRoute, isE2eKey, isHubKey, kindOfFeed, rankOf, reachingOf, relayRoute, wayOf } from "${built("index.js")}";`,
-  "solid-js": `import {${solidImport[1]}} from "${solidUrl}";`,
+  "solid-js": `import {${[...new Set([...solidImport[1].split(","), ...STATE_USES].map((n) => n.trim()).filter(Boolean))].join(", ")}} from "${solidUrl}";`,
+  "../route": "const SETTINGS_AREAS = [], go = () => {}, settingsAt = () => '', settingsOfTab = () => '';",
+  "../ui": "const str = (v) => (typeof v === 'string' ? v : '');",
+  "./tabs": "const legacyItem = () => null, tabOf = () => null;",
+  "../dictation/VoiceButton": "const onDictationSetup = () => {};",
 });
 const { Engine, NoDisk } = await import(built("index.js"));
 
@@ -47,6 +54,7 @@ const DEVICES = ["dev_1", "dev_2"].map((id) => ({ id, member: "mem_1", rev: 5 })
 /** The app's sync started on `disk` (`release` lets go of a read it holds up), its engine's line to a hub the test speaks for; and two screens' use of the lists. `offline`: no line is dialled. */
 async function open(t, disk, release = () => {}, offline = false) {
   let socket = null;
+  let away = false;
   class HubSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -56,6 +64,10 @@ async function open(t, disk, release = () => {}, offline = false) {
     bufferedAmount = 0;
     hello = false;
     constructor() {
+      if (away) {
+        setTimeout(() => this.drop(), 0);
+        return;
+      }
       socket = this;
       setTimeout(() => {
         this.readyState = 1;
@@ -67,6 +79,15 @@ async function open(t, disk, release = () => {}, offline = false) {
     }
     close() {
       this.readyState = 3;
+    }
+    drop() {
+      this.readyState = 3;
+      this.onclose?.({ type: "close", code: 1006, reason: "" });
+    }
+    /** The line goes, and the hub with it: every dial from here on fails. */
+    gone() {
+      away = true;
+      this.drop();
     }
     say(...frames) {
       for (const frame of frames) this.onmessage?.({ data: new Uint8Array([1, 1, ...deflateRawSync(Buffer.from(JSON.stringify(frame)))]).buffer });
@@ -90,7 +111,7 @@ async function open(t, disk, release = () => {}, offline = false) {
   globalThis.Worker = function () {
     port1.onmessage = ({ data }) => {
       if (data.op !== "init") return engine.handle(data);
-      engine = new Engine({ url: data.url, token: data.token, workingSet: data.workingSet, disk, post: (m) => port1.postMessage(m), socket: HubSocket, locks: null, healthz: null, saveEvery: 600_000, checkpointAfter: 600_000, offline });
+      engine = new Engine({ url: data.url, token: data.token, workingSet: data.workingSet, disk, post: (m) => port1.postMessage(m), socket: HubSocket, locks: null, healthz: null, saveEvery: 600_000, checkpointAfter: 600_000, owedGrace: 50, offline });
       started = engine.start();
     };
     return port2;
@@ -300,4 +321,74 @@ test("an account deleted as the list comes holds nothing up", async (t) => {
   await until(() => (flush(), catalogue.at(-1) === ALL), "the accounts in");
   socket.say(welcome(6), { t: "caught_up", rev: 6 }, { t: "rows", from: 6, to: 7, changes: [{ change: "gone", row: { kind: "account", id: "OpenAI" } }] });
   await until(() => (flush(), catalogue.at(-1) === "Anthropic,OpenRouter"), "one gone, the rest all in");
+});
+
+// ---- `coreIn`: what Settings > General waits on for Resources ------------------------------------------------------------
+
+/** What `coreIn` says from here on, each value once it changes; and every `whole` the page was told. */
+function watchCore(t, pill) {
+  const said = { core: [], whole: [] };
+  pill.settings = async () => ({ settings: [] });
+  settings.useSettings();
+  createRoot((d) => {
+    t.after(d);
+    createEffect(() => [settings.coreIn(), sync.status()?.whole], ([core, whole]) => {
+      if (said.core.at(-1) !== core) said.core.push(core);
+      if (said.whole.at(-1) !== whole) said.whole.push(whole);
+    });
+  });
+  flush();
+  return said;
+}
+/** A catch-up of everything to where its tasks have begun to come: the core rows and the first screen are in. */
+const toOpen = [
+  { t: "rows", reset: ["core"], changes: ACCOUNTS.map((r) => put("account", r)) },
+  { t: "caught_up", rev: 6, part: "core" },
+  { t: "rows", reset: ["threads"], changes: [] },
+  { t: "rows", reset: ["open"], changes: [] },
+  { t: "caught_up", rev: 6, part: "first" },
+];
+
+test("coreIn: a grown copy cut while its tasks come, with no hub to come back to, holds the core rows still, while its rest is read and after", async (t) => {
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let reads = 0;
+  const disk = keptDisk(undefined, { rows: [], wsJobsBounded: true, wsSeedJobs: 1, jobsKept: 1_000_000 });
+  disk.loadRest = async () => {
+    reads++;
+    await gate;
+    return { rows: [] };
+  };
+  const { socket, pill } = await open(t, disk, release);
+  const said = watchCore(t, pill);
+  socket.say(welcome(6), ...toOpen);
+  await until(() => (flush(), said.core.at(-1) && said.whole.at(-1)), "past its core rows");
+  socket.gone();
+  await until(() => (flush(), reads === 1 && pill.status.whole === false), "its rest being read");
+  // Long enough for a dial or two more to fail, each of them said.
+  await wait(600);
+  flush();
+  assert.deepEqual([pill.status.whole, settings.coreIn()], [false, true], "while it is read");
+  release();
+  await until(() => (flush(), said.whole.at(-1) === true), "its rest read");
+  assert.notEqual(pill.status.line, "open");
+  assert.deepEqual(said, { core: [false, true], whole: [false, true, false, true] });
+});
+
+test("coreIn: the tasks sent whole again to a copy that had caught up, and cut, take nothing from it; the core rows sent again do, until they are in", async (t) => {
+  const { socket, pill } = await open(t, keptDisk());
+  const said = watchCore(t, pill);
+  socket.say(welcome(6), { t: "caught_up", rev: 6 });
+  await until(() => (flush(), said.core.at(-1)), "caught up");
+  socket.say({ t: "behind" }, { t: "rows", reset: ["open"], changes: [] });
+  await until(() => (flush(), pill.status.resent), "the tasks sent again");
+  assert.equal(settings.coreIn(), true);
+  socket.say({ t: "rows", reset: ["core"], changes: [] });
+  await until(() => (flush(), !settings.coreIn()), "the core rows sent again");
+  socket.say({ t: "rows", changes: ACCOUNTS.map((r) => put("account", r)) }, { t: "caught_up", rev: 7, part: "core" });
+  await until(() => (flush(), settings.coreIn()), "in again");
+  socket.gone();
+  await wait(50);
+  flush();
+  assert.deepEqual([pill.status.caughtUp, said.core], [false, [false, true, false, true]]);
 });

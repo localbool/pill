@@ -11,7 +11,12 @@
 //! 1. A routine's event that finds no room for an item's own worker
 //!    (`scoped_dispatch`) marks the project for a check-in of the hub's own
 //!    instead of falling back to the project's check-in; that check-in, and
-//!    every thread its turn starts, is no routine's.
+//!    every thread its turn starts, is no routine's. Only where the routine
+//!    may delegate, as in 6: for one in test (or turned off from there),
+//!    only proposed or gone the project is never marked. The item's own
+//!    marked worker opens past the Hive's room
+//!    (`ROUTINE_SCOPED_OVERFLOW`), and past that the project's check-in
+//!    hears it in a turn of that run's apart.
 //! 2. A routine's line told into a waiting check-in waits in a message of
 //!    its own, with its own standing line, never joined into the clean one
 //!    (nor a clean line into it): each turn runs as what it carries.
@@ -31,6 +36,12 @@
 //!    test (or turned off from there), only proposed or gone keeps its
 //!    run's marked item worker. So does an item that check-in would not
 //!    take: its project paused, or the role it is held for full.
+//! 7. An item held for its project's own Hive and let go of wakes Hive
+//!    whatever room Hive has.
+//! 8. A worker started with its item (`thread.create` with `claim_item`)
+//!    makes the item its starter's doing: a clean start of an item a run
+//!    filed ends that run's mark on it, so a later lapse or failure is told
+//!    as nobody's run's; a run's start marks it.
 //!
 //! Run with `cargo test -p pill-record --test check_in_sight routine_check_in_isolation::`.
 
@@ -1504,6 +1515,59 @@ fn world_on_disk() -> (World, std::path::PathBuf, Scratch) {
     (World::with(SqliteStore::open(&db).unwrap()), db, Scratch(dir))
 }
 
+/// Where a routine stands that may not leave the placing of its run's work
+/// to the project's own check-in.
+#[derive(Debug, Clone, Copy)]
+enum Routines {
+    InTest,
+    /// Never live: in test, then off.
+    TestThenOff,
+    /// It ran live, was put in test, then turned off.
+    LiveThenTestThenOff,
+    Proposed,
+    Gone,
+}
+
+const NEVER_DELEGATES: [Routines; 5] = [Routines::InTest, Routines::TestThenOff, Routines::LiveThenTestThenOff, Routines::Proposed, Routines::Gone];
+
+/// Puts the run's routine where `state` says, its worker still at work.
+fn now_stands(w: &mut World, db: &std::path::Path, run: &Run, state: Routines, what: &str) {
+    let raw = |sql: &str| {
+        let raw = rusqlite::Connection::open(db).unwrap();
+        assert_eq!(raw.execute(sql, [run.routine.as_str()]).unwrap(), 1, "{sql}");
+    };
+    let row = |w: &World| w.store.find::<Routine>(run.routine.as_str()).unwrap().map(|r| r.state);
+    match state {
+        Routines::InTest => {
+            w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
+            assert_eq!(row(w), Some(RoutineState::Test), "{what}: the premise");
+        }
+        Routines::TestThenOff => {
+            // As a routine made and put straight in test stands: a
+            // test run counts none.
+            raw("UPDATE r_routine SET body = json_set(body, '$.state', 'test', '$.runs', 0, '$.since_on', 0) WHERE id = ?1");
+            assert_eq!(row(w), Some(RoutineState::Test), "{what}: the premise");
+            w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
+            assert_eq!(row(w), Some(RoutineState::Off), "{what}: the premise");
+        }
+        Routines::LiveThenTestThenOff => {
+            let live = w.store.find::<Routine>(run.routine.as_str()).unwrap().unwrap();
+            assert!(live.state == RoutineState::On && live.since_on > 0, "{what}: the premise: it ran live: {live:?}");
+            w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
+            w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
+            assert_eq!(row(w), Some(RoutineState::Off), "{what}: the premise");
+        }
+        Routines::Proposed => {
+            raw("UPDATE r_routine SET body = json_set(body, '$.state', 'proposed') WHERE id = ?1");
+            assert_eq!(row(w), Some(RoutineState::Proposed), "{what}: the premise");
+        }
+        Routines::Gone => {
+            raw("DELETE FROM r_routine WHERE id = ?1");
+            assert_eq!(row(w), None, "{what}: the premise");
+        }
+    }
+}
+
 /// Fail closed: a routine in test, turned off from there (whether or not it
 /// ran live before the test), only proposed, or whose row is gone never
 /// reaches the project's own check-in this way. Whichever way its
@@ -1511,55 +1575,12 @@ fn world_on_disk() -> (World, std::path::PathBuf, Scratch) {
 /// that run's (its turn stays capped), and the project is not marked.
 #[test]
 fn a_routine_in_test_proposed_or_gone_never_delegates_what_it_lets_go_of() {
-    #[derive(Debug, Clone, Copy)]
-    enum Routines {
-        InTest,
-        /// Never live: in test, then off.
-        TestThenOff,
-        /// It ran live, was put in test, then turned off.
-        LiveThenTestThenOff,
-        Proposed,
-        Gone,
-    }
-    for state in [Routines::InTest, Routines::TestThenOff, Routines::LiveThenTestThenOff, Routines::Proposed, Routines::Gone] {
+    for state in NEVER_DELEGATES {
         for way in EVERY_WAY {
             let what = format!("{state:?}, {way:?}");
             let (mut w, db, _scratch) = world_on_disk();
             let run = a_routines_worker(&mut w);
-            let raw = |sql: &str| {
-                let raw = rusqlite::Connection::open(&db).unwrap();
-                assert_eq!(raw.execute(sql, [run.routine.as_str()]).unwrap(), 1, "{sql}");
-            };
-            let row = |w: &World| w.store.find::<Routine>(run.routine.as_str()).unwrap().map(|r| r.state);
-            match state {
-                Routines::InTest => {
-                    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
-                    assert_eq!(row(&w), Some(RoutineState::Test), "{what}: the premise");
-                }
-                Routines::TestThenOff => {
-                    // As a routine made and put straight in test stands: a
-                    // test run counts none.
-                    raw("UPDATE r_routine SET body = json_set(body, '$.state', 'test', '$.runs', 0, '$.since_on', 0) WHERE id = ?1");
-                    assert_eq!(row(&w), Some(RoutineState::Test), "{what}: the premise");
-                    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
-                    assert_eq!(row(&w), Some(RoutineState::Off), "{what}: the premise");
-                }
-                Routines::LiveThenTestThenOff => {
-                    let live = w.store.find::<Routine>(run.routine.as_str()).unwrap().unwrap();
-                    assert!(live.state == RoutineState::On && live.since_on > 0, "{what}: the premise: it ran live: {live:?}");
-                    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
-                    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
-                    assert_eq!(row(&w), Some(RoutineState::Off), "{what}: the premise");
-                }
-                Routines::Proposed => {
-                    raw("UPDATE r_routine SET body = json_set(body, '$.state', 'proposed') WHERE id = ?1");
-                    assert_eq!(row(&w), Some(RoutineState::Proposed), "{what}: the premise");
-                }
-                Routines::Gone => {
-                    raw("DELETE FROM r_routine WHERE id = ?1");
-                    assert_eq!(row(&w), None, "{what}: the premise");
-                }
-            }
+            now_stands(&mut w, &db, &run, state, &what);
 
             let applied = lets_go(&mut w, &run, way);
             let worker = told_in_the_runs_own_worker(&w, &run, &applied, &what);
@@ -1691,4 +1712,308 @@ fn a_plain_workers_hand_back_still_wakes_hive_in_the_items_worker() {
     assert!(!project_row(&w, &pill.project).dispatch_pending, "nothing waits for the project's check-in");
     let running = start(&mut w, &hives.id);
     assert!(running.turn_routine.is_none(), "{running:?}");
+}
+
+// ------------------- 1b. no room side by side, and a routine that may not delegate
+
+/// The run's worker files an item nobody holds.
+fn files(w: &mut World, run: &Run, title: &str) -> (ItemId, Applied) {
+    let applied = w.ok(World::agent(&run.worker), Command::ItemFile(for_nobody(&run.pill.outcome, title)));
+    (filed(&applied), applied)
+}
+
+/// With the Hive's room for workers side by side full, what the run of a
+/// routine in test (or turned off from there), only proposed or gone lets
+/// go of or files never marks the project: its next clean check-in would
+/// place it as nobody's run's. The item's own worker opens in the run's room
+/// past the Hive's, marked the run's, and the item is that worker's to
+/// place.
+#[test]
+fn a_routine_that_may_not_delegate_never_marks_a_project_with_no_room() {
+    for state in NEVER_DELEGATES {
+        for way in [Some(LetGo::HandedBack(Some(false))), Some(LetGo::HandedBack(None)), Some(LetGo::Released), None] {
+            let what = format!("{state:?}, {}", way.map_or("filed".to_owned(), |way| format!("{way:?}")));
+            let (mut w, db, _scratch) = world_on_disk();
+            let mut run = a_routines_worker(&mut w);
+            fill_the_room(&mut w, &run.pill.project, &run.pill.outcome, &run.pill.workhorse);
+            now_stands(&mut w, &db, &run, state, &what);
+            let applied = match way {
+                Some(way) => lets_go(&mut w, &run, way),
+                None => {
+                    let (item, applied) = files(&mut w, &run, "A bug the sweep found");
+                    run.item = item;
+                    applied
+                }
+            };
+            let worker = told_in_the_runs_own_worker(&w, &run, &applied, &what);
+            assert_eq!(w.item(&run.item).placing.as_ref(), Some(&worker), "{what}: that worker's to place");
+
+            // No clean check-in takes it up later.
+            w.pass(10 * MINUTE);
+            w.tick();
+            let project = project_row(&w, &run.pill.project);
+            assert!(!project.dispatch_pending && project.check_in.is_none(), "{what}: no check-in of the hub's own follows: {project:?}");
+            let running = start(&mut w, &worker);
+            assert_eq!(running.turn_routine.as_ref(), Some(&run.routine), "{what}: its turn stays that run's");
+        }
+    }
+}
+
+/// The control: a live routine's, with no room, still marks the project and
+/// leaves its check-in clean, opening no worker.
+#[test]
+fn a_live_routine_still_marks_a_project_with_no_room() {
+    let mut w = World::new();
+    let run = a_routines_worker(&mut w);
+    fill_the_room(&mut w, &run.pill.project, &run.pill.outcome, &run.pill.workhorse);
+    let (item, applied) = files(&mut w, &run, "A bug the sweep found");
+    let run = Run { item, ..run };
+    left_to_the_check_in(&w, &run, &applied, "filed");
+    w.pass(10 * MINUTE);
+    w.tick();
+    a_clean_check_in_names_it(&mut w, &run, "filed");
+}
+
+/// `hive.told` said the project's check-in heard it, in `applied`: the
+/// thread, and whether it opened for it.
+fn told_the_check_in(w: &World, run: &Run, applied: &Applied, what: &str) -> (ThreadId, bool) {
+    let said = events_of(&applied.events, EventKind::HiveTold);
+    assert_eq!(said.len(), 1, "{what}: told once: {:?}", applied.events);
+    let scope: ReactionScope = serde_json::from_value(said[0].detail["scope"].clone()).unwrap();
+    assert_eq!(scope, ReactionScope::Project { project: run.pill.project.clone() }, "{what}: said as the project's check-in's");
+    let thread: ThreadId = said[0].detail["thread"].as_str().unwrap().parse().unwrap();
+    assert_eq!(check_in_of(w, &run.pill.project), thread, "{what}: the project's check-in");
+    (thread, said[0].detail["opened"].as_bool().unwrap())
+}
+
+/// Past the run's own room too, a routine in test's word goes to the
+/// project's check-in in a turn of that run's apart: told into the one that
+/// waits, whose clean message is untouched, or into one opened for it. Never
+/// a mark, and nothing dropped: with that check-in full of lines, a fresh
+/// one opens.
+#[test]
+fn past_a_test_routines_own_room_the_check_in_hears_it_in_a_turn_apart() {
+    for waiting in [true, false] {
+        let what = format!("a clean check-in waits: {waiting}");
+        let (mut w, db, _scratch) = world_on_disk();
+        let run = a_routines_worker(&mut w);
+        fill_the_room(&mut w, &run.pill.project, &run.pill.outcome, &run.pill.workhorse);
+        if waiting {
+            w.file(w.member(), held_for(&run.pill.outcome, "The member's own", &run.pill.workhorse));
+            check_in_clean(&w, &run.pill.project, &what);
+        }
+        let before = project_row(&w, &run.pill.project).check_in;
+        assert_eq!(before.is_some(), waiting, "{what}: the premise");
+        let clean = before.as_ref().map(|t| marked(&thread_row(&w, t), None).text.clone());
+        now_stands(&mut w, &db, &run, Routines::InTest, &what);
+        for n in 1..=ROUTINE_SCOPED_OVERFLOW {
+            let (item, _) = files(&mut w, &run, &format!("Overflow {n}"));
+            assert!(item_worker(&w, &run.pill.project, &item).is_some(), "{what}: the premise: a worker of its own in the run's room");
+        }
+        assert_eq!(project_row(&w, &run.pill.project).check_in, before, "{what}: the premise: the check-in not told yet");
+
+        // The first past that room.
+        let (first, applied) = files(&mut w, &run, "Past the room 0");
+        let (check_in, opened) = told_the_check_in(&w, &run, &applied, &what);
+        assert_eq!(opened, !waiting, "{what}");
+        assert!(before.is_none_or(|t| t == check_in), "{what}: the one that waits hears it");
+        assert!(item_worker(&w, &run.pill.project, &first).is_none() && w.item(&first).placing.is_none(), "{what}: no worker of its own");
+        let row = thread_row(&w, &check_in);
+        let theirs = marked(&row, Some(&run.routine));
+        assert!(theirs.text.contains(first.as_str()), "{what}: {}", theirs.text);
+        a_routines_turn_line(theirs);
+        if let Some(clean) = &clean {
+            assert_eq!(&marked(&row, None).text, clean, "{what}: the clean message is untouched");
+        }
+
+        // Many more: every one named to a turn of the run's, none dropped,
+        // a fresh check-in opened once the first is full.
+        let mut all = vec![first];
+        let mut opened_more = 0;
+        for n in 1..=30 {
+            let (item, applied) = files(&mut w, &run, &format!("Past the room {n}"));
+            opened_more += usize::from(told_the_check_in(&w, &run, &applied, &format!("{what}, {n}")).1);
+            assert!(!project_row(&w, &run.pill.project).dispatch_pending, "{what}, {n}: never marked");
+            all.push(item);
+        }
+        assert_eq!(opened_more, 1, "{what}: one more, once the first was full");
+        let check_ins: Vec<Thread> = workers(&w, &run.pill.project).into_iter().filter(|t| matches!(t.origin.hub_scope(), Some(ReactionScope::Project { .. }))).collect();
+        assert_eq!(check_ins.len(), 2, "{what}: {check_ins:?}");
+        for check_in in &check_ins {
+            let theirs = marked(check_in, Some(&run.routine));
+            a_routines_turn_line(theirs);
+            assert_eq!(theirs.text.matches(ROUTINE_REACT_LINE).count(), 1, "{what}: said once: {}", theirs.text);
+        }
+        for item in &all {
+            let naming: Vec<&QueuedMessage> = check_ins.iter().flat_map(|t| told(t)).filter(|m| m.text.contains(item.as_str())).collect();
+            assert_eq!(naming.len(), 1, "{what}: {item} is named once: {naming:?}");
+            assert_eq!(naming[0].from_routine.as_ref(), Some(&run.routine), "{what}: in the run's turn");
+        }
+        if let Some(clean) = &clean {
+            assert_eq!(&marked(&check_ins[0], None).text, clean, "{what}: the clean message is untouched still");
+        }
+        let turns = if waiting { vec![None, Some(run.routine.clone())] } else { vec![Some(run.routine.clone())] };
+        assert_eq!(next_turns(&mut w, &check_in, turns.len()), turns, "{what}: each turn runs as what it carries");
+    }
+}
+
+// ----------------------------------- 7. Hive's own item, let go of while Hive is full
+
+/// Hive's role may run one thread at a time, and a discussion of its takes
+/// that room holding an item of Hive's own. The member lets the item go:
+/// Hive is woken for it at once, never dropped for want of Hive's room.
+#[test]
+fn hives_own_item_let_go_of_while_hive_is_full_wakes_hive() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    no_heartbeat(&mut w, &pill.project);
+    let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+    let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": hive_role, "at_once": 1 } })).unwrap();
+    w.ok(w.member(), one);
+    let busy = w.discussion(&pill.project, "Weekly tidy");
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started, "the premise: a discussion takes Hive's one room");
+    let item = w.file(World::agent(&busy), held_for(&pill.outcome, "Settle the scope", &hive_role)).0;
+    w.claim(&busy, &item, HOUR).unwrap();
+    assert!(item_worker(&w, &pill.project, &item).is_none(), "the premise: Hive not told of it yet");
+
+    let applied = w.ok(w.member(), Command::ItemRelease(ItemRelease { item: item.clone(), note: None }));
+    let row = w.item(&item);
+    assert!(row.claim.is_none() && row.holder == Holder::Agent { role: Some(hive_role.clone()) }, "the premise: let go of, Hive's still: {row:?}");
+    let said = events_of(&applied.events, EventKind::HiveTold);
+    assert_eq!(said.len(), 1, "Hive is woken once: {:?}", applied.events);
+    let hives = item_worker(&w, &pill.project, &item).expect("the item's own worker opened");
+    assert_eq!(said[0].detail["thread"], serde_json::json!(hives.id));
+    assert!(told(&hives).iter().any(|m| m.text.contains(item.as_str())), "{:?}", hives.queued);
+    let wanted = w.hub(wants(&hives.id)).unwrap();
+    assert!(matches!(wanted.output, Output::Queued { .. }), "the premise: Hive's room was full all along: {:?}", wanted.output);
+}
+
+// ------------------------------ 8. a worker started with its item (`claim_item`)
+
+/// `starter` starts a thread in `role` (none: a discussion with Hive, as
+/// the member does) with `item`: the thread.
+fn starts_with(w: &mut World, starter: Actor, project: &ProjectId, role: Option<&RoleId>, item: &ItemId) -> Thread {
+    let mut create = new_thread(Some(project), "Fixer");
+    create.role = role.cloned();
+    create.claim_item = Some(item.clone());
+    create.claim_lease_ms = Some(HOUR);
+    let worker: ThreadId = made(&w.ok(starter, Command::ThreadCreate(create)));
+    assert_eq!(claimer(w, item), worker, "the premise: it holds the claim");
+    thread_row(w, &worker)
+}
+
+/// What Hive was told, `why` it starts with, is nobody's run's: each event
+/// that says so, and the message that waits with it.
+fn told_as_nobodys(w: &World, project: &ProjectId, events: &[Event], why: &str, what: &str) {
+    let said: Vec<&Event> = events_of(events, EventKind::HiveTold).into_iter().filter(|e| e.detail["why"].as_str().is_some_and(|said| said.starts_with(why))).collect();
+    assert_eq!(said.len(), 1, "{what}: Hive is told once: {events:?}");
+    assert!(said[0].detail.get("routine").is_none(), "{what}: on nobody's behalf: {:?}", said[0]);
+    let thread: ThreadId = said[0].detail["thread"].as_str().unwrap().parse().unwrap();
+    let row = thread_row(w, &thread);
+    assert_eq!(row.project.as_ref(), Some(project), "{what}");
+    let waiting: Vec<&QueuedMessage> = told(&row).into_iter().filter(|m| m.text.contains(why)).collect();
+    assert_eq!(waiting.len(), 1, "{what}: {:?}", row.queued);
+    assert!(waiting[0].from_routine.is_none(), "{what}: never the old run's turn: {:?}", waiting[0]);
+}
+
+/// The project's clean check-in, or the member, starts a worker with an item
+/// a routine's run filed and let go of: the item is that run's no more, as
+/// the worker is none's. So neither its lease lapsing nor its turn failing
+/// is told Hive as that run's.
+#[test]
+fn a_clean_start_with_a_routines_item_ends_the_runs_mark_on_it() {
+    // What the member starts is a discussion with Hive, whose failed turn is
+    // never told Hive as a worker's is: its lapse alone.
+    for (by_member, lapses) in [(false, true), (false, false), (true, true)] {
+        let what = format!("by the member: {by_member}, lapses: {lapses}");
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        let applied = lets_go(&mut w, &run, if by_member { LetGo::HandedBack(Some(false)) } else { LetGo::Released });
+        left_to_the_check_in(&w, &run, &applied, &what);
+        w.pass(10 * MINUTE);
+        w.tick();
+        let check_in = a_clean_check_in_names_it(&mut w, &run, &what);
+        assert_eq!(w.item(&run.item).from_routine.as_ref(), Some(&run.routine), "{what}: the premise: the run's until it is placed");
+        let (starter, role) = if by_member {
+            end(&mut w, &check_in);
+            (w.member(), None)
+        } else {
+            (World::agent(&check_in), Some(&run.pill.workhorse))
+        };
+        let worker = starts_with(&mut w, starter, &run.pill.project, role, &run.item);
+        assert_eq!(w.item(&run.item).from_routine, None, "{what}: the run's no more");
+        assert!(worker.from_routine_turn.is_none(), "{what}: nor is its worker: {worker:?}");
+        if !by_member {
+            end(&mut w, &check_in);
+        }
+
+        if lapses {
+            w.pass(HOUR + MINUTE);
+            let ticked = w.tick();
+            let lapsed: Vec<&Event> = events_of(&ticked, EventKind::ItemLeaseLapsed).into_iter().filter(|e| e.row.id == run.item.as_str()).collect();
+            assert_eq!(lapsed.len(), 1, "{what}: the premise: its lease lapsed: {ticked:?}");
+            assert!(lapsed[0].detail.get("routine").is_none(), "{what}: {:?}", lapsed[0]);
+            told_as_nobodys(&w, &run.pill.project, &ticked, "A lease lapsed: ", &what);
+        } else {
+            w.ok(w.member(), Command::ThreadSend(ThreadText { thread: worker.id.clone(), text: "Go on.".into(), mentions: Vec::new(), execution_target: None, draft: None }));
+            start(&mut w, &worker.id);
+            let turn = thread_row(&w, &worker.id).turn;
+            let failed = w.hub(Command::HubTurnEnd(TurnEnd { thread: worker.id.clone(), turn, how: HowEnded::Failed, reason: Some("the provider is down".into()) })).unwrap();
+            told_as_nobodys(&w, &run.pill.project, &failed.events, "A worker failed holding its claim", &what);
+        }
+    }
+}
+
+/// Invariant 9 stands: a routine's run's worker that starts one with a clean
+/// item makes the item that run's, as the worker is; and a clean thread that
+/// claims a run's item for itself leaves it the run's.
+#[test]
+fn a_routines_start_marks_a_clean_item_and_a_plain_claim_launders_none() {
+    let mut w = World::new();
+    let run = a_routines_worker(&mut w);
+    let hive = w.hive(&run.pill.project);
+    let clean = w.file(World::agent(&hive), held_for(&run.pill.outcome, "Print the invites", &run.pill.workhorse)).0;
+    assert_eq!(w.item(&clean).from_routine, None, "the premise: nobody's run's");
+    let worker = starts_with(&mut w, World::agent(&run.worker), &run.pill.project, Some(&run.pill.workhorse), &clean);
+    assert_eq!(w.item(&clean).from_routine.as_ref(), Some(&run.routine), "the run's now");
+    assert_eq!(worker.from_routine_turn.as_ref(), Some(&run.routine), "as its worker is");
+
+    let applied = lets_go(&mut w, &run, LetGo::Released);
+    left_to_the_check_in(&w, &run, &applied, "released");
+    let plain = w.thread_in(&run.pill.project, &run.pill.workhorse, "Plain worker");
+    w.claim(&plain, &run.item, HOUR).unwrap();
+    assert_eq!(w.item(&run.item).from_routine.as_ref(), Some(&run.routine), "claimed for itself, it stays the run's");
+}
+
+/// A routine's run's lease lapses and frees the room a clean item waited
+/// for: the hub starts that one as nobody's run's.
+#[test]
+fn a_clean_item_started_as_a_routines_lease_lapses_stays_clean() {
+    let mut w = World::new();
+    let run = a_routines_worker(&mut w);
+    // The thread that filed it is done: the run's worker alone takes the
+    // role's one room.
+    let filer = w.store.all::<Thread>().unwrap().into_iter().find(|t| t.title == "Marked worker").expect("its filer").id;
+    end(&mut w, &filer);
+    let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": run.pill.workhorse, "at_once": 1 } })).unwrap();
+    w.ok(w.member(), one);
+    let mut file = held_for(&run.pill.outcome, "Print the invites", &run.pill.workhorse);
+    file.auto_dispatch = Some(true);
+    let clean = w.file(w.member(), file).0;
+    let row = w.item(&clean);
+    assert!(row.claim.is_none() && row.auto_dispatch && row.from_routine.is_none(), "the premise: it waits for room, nobody's: {row:?}");
+
+    let until = w.item(&run.item).claim.expect("claimed").lease_until;
+    w.now = until + MINUTE;
+    let ticked = w.tick();
+    let lapsed = events_of(&ticked, EventKind::ItemLeaseLapsed);
+    assert_eq!(lapsed.len(), 1, "the premise: {ticked:?}");
+    assert_eq!(lapsed[0].detail["routine"], serde_json::json!(run.routine), "the premise: told as the run's");
+    let started: Vec<&Event> = events_of(&ticked, EventKind::ItemDispatched).into_iter().filter(|e| e.row.id == clean.as_str()).collect();
+    assert_eq!(started.len(), 1, "the premise: the room it freed starts the clean one: {ticked:?}");
+    assert!(started[0].detail.get("routine").is_none(), "{:?}", started[0]);
+    assert_eq!(w.item(&clean).from_routine, None, "nobody's run's still");
+    let next = thread_row(&w, &claimer(&w, &clean));
+    assert!(next.from_routine_turn.is_none(), "nor is its worker: {next:?}");
+    assert!(next.queued.iter().all(|m| m.from_routine.is_none()), "{:?}", next.queued);
 }

@@ -234,7 +234,9 @@ if [ "$os" = macos ]; then
     echo "build-release.sh: PILL_VM_SIGN_TIMESTAMP=none leaves the Isolated VM's helpers without the secure timestamp PILL_MACOS_SIGN_TIMESTAMP=1 gives the rest: unset one of them" >&2; exit 2
   fi
   # The helpers' own builds sign ad hoc; macos-sign.sh --vm-helpers then signs
-  # them as the rest, asking for a timestamp only when the rest has one.
+  # the loose ones as the rest, with a timestamp when PILL_MACOS_SIGN_TIMESTAMP=1
+  # asks for one on everything, or PILL_VM_SIGN_TIMESTAMP=1 on these alone (the
+  # check lets them have one PillNode.app lacks, never the reverse).
   unset PILL_VM_SIGN_IDENTITY
 fi
 # The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
@@ -1103,8 +1105,8 @@ fi
 
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
-  # What is shipped, not what was signed: no program left ad hoc beside a
-  # PillNode.app signed with a Developer ID.
+  # What is shipped, not what was signed: with a Developer ID, no program or
+  # library left ad hoc or another's, beside PillNode.app or inside it.
   if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
     bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
   fi

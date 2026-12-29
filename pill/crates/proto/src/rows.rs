@@ -6828,16 +6828,18 @@ pub struct Thread {
     /// `node` does not say it: a helper its parent's harness runs in that
     /// parent's VM, on another machine than the one its own row names, or on
     /// none known. None where `node` is that machine, and on a row written before
-    /// it was kept.
-    /// Read with that mark alone, past `turn_in_vm`, and gone with it
-    /// ([`Thread::placed_vm_host`]).
+    /// it was kept. Read before `node`, whatever `turn_in_vm` says: one in a VM by
+    /// a turn before, or by work it holds there yet (`holds_work`), that is given a
+    /// task from another machine's may be in either, so on none known, until the
+    /// hub places its next turn. Gone with that mark ([`Thread::placed_vm_host`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_vm_host: Option<PlacedVmHost>,
     /// Whether `turn_placed_in_vm` was written of a helper known to run in an
     /// Isolated VM, as the thread it helps stopped saying so for it: a word of
     /// the hub's that it placed that very turn on a machine, come only since,
-    /// does not take it out. Never of one marked as it was given its task alone,
-    /// whose parent may only be set to run in a VM next. Gone with that mark.
+    /// does not take it out. Or of one a turn before left in one, given a task by
+    /// a parent in one. Never of one marked as it was given its task alone, whose
+    /// parent may only be set to run in a VM next. Gone with that mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_vm_marked: bool,
     /// The node the hub said it placed the turn running now, or the last
@@ -7051,13 +7053,15 @@ impl ThreadVersion {
 impl Thread {
     /// The machine of the Isolated VM it is in, of one whose running turn, or
     /// its last, was placed in one (`turn_in_vm`, `turn_placed_in_vm`): what
-    /// `turn_vm_host` says past `turn_in_vm`, none where that is not known;
-    /// else the one it is on, or `set`, the one it is set to run in.
+    /// `turn_vm_host` says, none where that is not known; else the one it is on,
+    /// or `set`, the one it is set to run in. Each turn the hub places writes
+    /// `turn_vm_host` anew, so one said beside `turn_in_vm` is of what came since,
+    /// or of a VM it may be in besides.
     pub fn placed_vm_host(&self, set: Option<NodeId>) -> Option<NodeId> {
         match &self.turn_vm_host {
-            Some(PlacedVmHost::On(host)) if !self.turn_in_vm => Some(host.clone()),
-            Some(PlacedVmHost::Unknown) if !self.turn_in_vm => None,
-            _ => self.node.clone().or(set),
+            Some(PlacedVmHost::On(host)) => Some(host.clone()),
+            Some(PlacedVmHost::Unknown) => None,
+            None => self.node.clone().or(set),
         }
     }
 
@@ -8144,7 +8148,10 @@ pub struct Routine {
     /// `failures`: kept so a day of them tells the member once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infra_failing: Option<RoutineInfraFailing>,
-    /// Runs since it was last turned on, for its checkpoint.
+    /// Live runs ended since it was last turned on or put in test (either
+    /// starts it over; a test run never counts): for its checkpoint, and,
+    /// once it is turned off, for whether placing what its run lets go of
+    /// may still be left to the project's own check-in.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub since_on: u32,
     /// When it last reached its wakes for the day, so the run log says so

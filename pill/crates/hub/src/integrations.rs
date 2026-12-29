@@ -203,6 +203,12 @@ pub const CATALOG_NARROW_MOST: usize = 3;
 pub const SUGGEST_MOST: usize = 5;
 /// How long past a run's own timeout the hub waits for its machine.
 pub const ANSWER_GRACE: Duration = Duration::from_secs(15);
+/// How long a machine has to wipe a removed profile
+/// ([`IntegrationOp::ProfileWipe`]). Before anything is deleted it may wait
+/// 20 s for WhatsApp's sync to stop, 3 s more for what else runs of the
+/// profile, and first for a run of it still being prepared (10 s): one that
+/// takes all of them is not said to have failed while it goes on.
+pub(crate) const WIPE_WAIT: Duration = Duration::from_millis(PAIR_STEP_MS).saturating_add(ANSWER_GRACE);
 /// How long a machine has to give back one piece of a large output.
 const PIECE_WAIT: Duration = Duration::from_secs(30);
 /// How long a machine has to keep one piece of a run's files.
@@ -9582,7 +9588,7 @@ async fn wipe_profiles(files: std::sync::Arc<crate::files::Files>, record: crate
     let places = places.into_values().map(|wipes| async move {
         let wipes = wipes.into_iter().map(|(wipe, removal)| async move {
             let node = &wipe.target.node;
-            let ended = wipe_one(files, record, &wipe, removal, &WIPE_BACKOFF, move |op| async move { files.integration(node, op, Duration::from_millis(PAIR_STEP_MS)).await }).await;
+            let ended = wipe_one(files, record, &wipe, removal, &WIPE_BACKOFF, move |op| async move { files.integration(node, op, WIPE_WAIT).await }).await;
             ended.err().map(|why| (wipe, why))
         });
         let failed: Vec<(Wipe, NotWiped)> = futures_util::future::join_all(wipes).await.into_iter().flatten().collect();
@@ -16526,6 +16532,49 @@ pub(crate) mod tests {
 
     fn wiped_answer(hub: &crate::Hub, node: &NodeId, id: String, result: IntegrationResult) {
         hub.way.files().unwrap().answered(node, pill_proto::wire::NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id, result }));
+    }
+
+    /// A machine that takes its time to wipe (WhatsApp's sync slow to stop,
+    /// then what else ran of the profile) is waited for, by a removal and by a
+    /// first use of the slug after it: asked once, and nobody told it failed.
+    #[tokio::test]
+    async fn a_machine_slow_to_wipe_is_waited_for() {
+        const LONG: Duration = Duration::from_secs(20);
+        let (dir, hub, actor, node, row) = wiped_hub("wipe-slow").await;
+        let mut sent = wiped_machine(&hub, &node);
+        let wipe = removed_wiped(&hub, &actor, &row).await;
+        let (files, key) = (hub.way.files().unwrap().clone(), wipe.target.key());
+        for first_use in [false, true] {
+            let removal = removal_of(&hub, &wipe).await.unwrap();
+            let again = Wipe { target: wipe.target.clone(), said: wipe.said.clone() };
+            let wiping = tokio::spawn({
+                let (files, record, key) = (files.clone(), hub.record.clone(), key.clone());
+                async move {
+                    if first_use {
+                        drop(removal);
+                        assert_eq!(files.ensure_profile_clean(&key).await.ok(), Some(true));
+                    } else {
+                        wipe_profiles(files, record, vec![(again, Some(removal))]).await;
+                    }
+                }
+            });
+            let order = wiped_order(&mut sent, LONG).await.expect("the wipe");
+            assert!(matches!(order.op, IntegrationOp::ProfileWipe { .. }));
+            tokio::time::pause();
+            // 20 s, 3 s and 10 s: all it may wait for.
+            tokio::time::advance(Duration::from_secs(33)).await;
+            tokio::time::resume();
+            // One that waits no longer gives up here: with its answer in the
+            // same turn it would take that, however late.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            wiped_answer(&hub, &node, order.id, WIPED);
+            tokio::time::timeout(LONG, wiping).await.expect("its answer is taken").unwrap();
+            assert!(wiped_order(&mut sent, Duration::from_millis(300)).await.is_none(), "asked once (first use: {first_use})");
+            assert!(!files.wipes_pending_of(&node, "github"), "first use: {first_use}");
+        }
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A wipe about to be sent, as a profile of the

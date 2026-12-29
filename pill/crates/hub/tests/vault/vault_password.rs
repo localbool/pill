@@ -2257,6 +2257,40 @@ async fn a_locked_logins_change_keeps_its_notes_and_totp_key() {
     h.hub.stop().await;
 }
 
+/// A login written over while what is noted of it cannot be read is
+/// refused as failed, never taken for one with nothing to carry over: its
+/// value, notes and TOTP key stay as they were, and the same save sent
+/// again once it reads keeps them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_whose_kind_cannot_be_read_is_never_written_over() {
+    let h = start_hub("vp-save-unread").await;
+    let totp = format!("otpauth://totp/Bank:me?secret={SEED}&issuer=Bank");
+    let save = |password: &str, extra: Value| {
+        let mut value = json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": value.to_string(), "replace": true })
+    };
+    h.send("secret.save", save("first-0123", json!({ "totp_uri": totp, "notes": "PIN hint: the old house" }))).await.expect("kept");
+    let first = h.hub.keys.test_secret("BANK").unwrap();
+
+    // Its value still reads; what is noted of it does not.
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let noted: String = db.query_row("SELECT meta_json FROM secret_meta WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = x'00' WHERE name = 'BANK'", []).unwrap(), 1);
+    let second = save("second-0123", json!({ "totp_uri": "", "notes": "" }));
+    let refused = h.send("secret.save", second.clone()).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("keys.db")), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), first, "nothing was written, its version included");
+
+    // Read again, the same save is taken, with what it was never shown.
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]).unwrap(), 1);
+    h.output("secret.save", second).await;
+    let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("BANK").unwrap().0).unwrap();
+    assert_eq!((kept["password"].as_str(), kept["totp_uri"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some(totp.as_str()), Some("PIN hint: the old house")));
+    h.hub.stop().await;
+}
+
 /// Gap 3, P2-8: a spend raised outside any thread is its project's: any of
 /// its threads pays with it by naming the ask, and no other project's. One
 /// nothing could use is told so before a password is asked for.

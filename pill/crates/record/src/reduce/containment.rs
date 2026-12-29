@@ -139,18 +139,26 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// (`run::helper_wanted`, `run::helper_again`): that parent's harness runs it
 /// there, and goes on though the parent's next turn is placed elsewhere
 /// meanwhile. Marked with the parent's turn as it is made, with its own as its
-/// first run ends or once a later task gives it one, with each its own harness
+/// first run ends or once a later task gives it one (but one a turn before left
+/// there keeps that turn's mark, its parent only set to run in one), with each its own harness
 /// begins by itself (`run::run_begun`), and with any other as it ends, where the
 /// hub said nowhere it placed it (`run::unplaced_vm_turn_over`).
 ///
 /// Or whether it was held by a turn of its parent's in one ([`runs_in_vm_of`])
-/// that says so no more while it runs on: that parent, in the VM still, is
-/// marked with another turn, by any of those or as the hub places its next there
-/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`); or,
-/// placed by the hub on the VM's host and so in it by whom it helps alone, is
-/// over itself: ended, archived or parked as its project is stopped
-/// (`run::unmarked_running_in_vm`). That parent is not marked: it is on the
-/// machine from there.
+/// that says so no more while it runs on: that parent is marked with another
+/// turn, by any of those or as the hub places its next there, or with none, its
+/// next placed or begun outside the VM, or a task given it, idle, by its own
+/// parent on the machine (`run::marked_anew`, `run::helper_again`); or gives it
+/// another task from a turn after that one; or waits on it by name
+/// (`run::thread_wait_helpers`); or, placed by the hub on the VM's host and so in
+/// it by whom it helps alone, is over itself: ended, archived or parked as its
+/// project is stopped (`run::unmarked_running_in_vm`). That parent is not marked:
+/// it is on the machine from there.
+///
+/// So a helper started from a VM is in it to the end of its own turn at least,
+/// wherever its parent goes meanwhile, onto that same machine too: a parent
+/// leaving takes no running helper out with it. What lets go of one is its own
+/// next turn, placed outside, or, idle, a task from a parent on the machine.
 pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
@@ -180,6 +188,11 @@ pub enum HelpsInVm {
 /// nest ([`ROOT_DEPTH`]): this holds what a thread may start at all, so a line
 /// that is only long is looked through, never taken for one in a VM.
 ///
+/// On the machine of the nearest one that is in a VM. Where one is only set to
+/// run is its next turn's, so it is read last, of the furthest up: whoever is
+/// between runs where that one's harness does, as this one does, whatever VM it
+/// is set to run in itself.
+///
 /// An Isolated VM alone, never an Agent-Managed server, which
 /// [`kept_with_helped`] holds as strictly: what runs on one still runs
 /// commands there.
@@ -189,19 +202,35 @@ pub fn helps_in_vm(store: &crate::SqliteStore, row: &Thread) -> Result<HelpsInVm
 
 /// [`helps_in_vm`], over any [`FindRow`].
 pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<HelpsInVm, L::Error> {
+    line_in_vm(look, row, true)
+}
+
+/// [`helps_in_vm_by`], but by where the threads it helps are alone: never by
+/// where one is only set to run, which says nothing of where it is now. Not
+/// known where they are not all there, as there.
+pub(crate) fn helps_one_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<HelpsInVm, L::Error> {
+    line_in_vm(look, row, false)
+}
+
+/// Both of those: where one is only set to run counts where `sets`.
+fn line_in_vm<L: FindRow>(look: &L, row: &Thread, sets: bool) -> Result<HelpsInVm, L::Error> {
     if helped(row).is_none() {
         return Ok(HelpsInVm::No);
     }
     let (line, whole) = helped_line(look, row, ROOT_DEPTH, |at| placed_on_its_node(at) || runs_off_machines(at))?;
+    let mut last_set = None;
     for up in &line[1..] {
         // Off every machine, where it is set to run is its next turn's.
         let set = if runs_off_machines(up) { None } else { super::integrations::vm_host(look, up)? };
-        if up.turn_in_vm || left_in_vm(up) || set.is_some() {
-            let on = if up.turn_in_vm || left_in_vm(up) { up.placed_vm_host(set) } else { set };
-            return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
+        if up.turn_in_vm || left_in_vm(up) {
+            return Ok(up.placed_vm_host(set).map_or(HelpsInVm::Unknown, HelpsInVm::On));
         }
+        last_set = set.filter(|_| sets).or(last_set);
     }
-    Ok(if whole { HelpsInVm::No } else { HelpsInVm::Unknown })
+    if !whole {
+        return Ok(HelpsInVm::Unknown);
+    }
+    Ok(last_set.map_or(HelpsInVm::No, HelpsInVm::On))
 }
 
 /// Whether the caller is a thread [`left_in_vm`]. One the record does not

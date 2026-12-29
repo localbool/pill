@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use pill_proto::api::PILL_ROUTER_SECRET_NAME;
+use pill_proto::vault::VaultProvider;
 use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, Rejected, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -246,6 +247,9 @@ pub struct Keys {
     /// Whether the hub is being moved, as its record says it
     /// ([`Keys::moves_with`]). None: a file no running hub holds.
     moving: std::sync::OnceLock<crate::record::Moving>,
+    /// Each password manager's lock on the names of its items
+    /// ([`crate::vault_sync::names_held`]).
+    pub(crate) provider_names: Mutex<HashMap<VaultProvider, Arc<tokio::sync::Mutex<()>>>>,
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
@@ -756,6 +760,7 @@ impl Keys {
             vault_rekey: tokio::sync::RwLock::default(),
             copying: AtomicBool::new(false),
             moving: std::sync::OnceLock::new(),
+            provider_names: Mutex::default(),
             unlocks: crate::vault_unlock::Unlocks::default(),
         })
     }

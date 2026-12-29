@@ -248,6 +248,21 @@ pub fn wire_fingerprint(settings: &Settings, harness: &HarnessSettings, thread_m
     format!("pill-gateway-format:{}", canonical_format(format_of(settings, model.as_deref())))
 }
 
+/// What a run of `harness` through the gateway for a thread on
+/// `thread_model` is told of it at its start, and holds to until it ends:
+/// the gateway's address, as runs here reach it (`settings` as
+/// [`crate::node::Shared::settings`] gives them), and for Pi its model's
+/// wire ([`wire_fingerprint`]). Another once the gateway is at another
+/// address: a process parked with the old one would send every request
+/// where no gateway is.
+pub fn gateway_fingerprint(settings: &Settings, harness: &HarnessSettings, thread_model: Option<&str>) -> String {
+    let address = settings.address.as_deref().unwrap_or_default();
+    match pill_proto::api::harness_id(&harness.harness).as_str() {
+        "pi" => format!("pill-gateway:{address} {}", wire_fingerprint(settings, harness, thread_model)),
+        _ => format!("pill-gateway:{address}"),
+    }
+}
+
 /// A gateway format by one name for each wire, however the hub writes it
 /// (as Pi's extension takes them, `apiFor()`): `anthropic` is `messages`,
 /// `openai` is `responses`, `chat_completions` is `chat` and `google` is
