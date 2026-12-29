@@ -3,6 +3,120 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.4",
+      "released_at": "2026-12-29T12:15:00Z",
+      "title": "Pill on Windows Preview, Redesigned Asks & Notices, and Automatic Antigravity Recovery",
+      "summary": "Brings Pill to Windows in its first internal Redpill preview with the native Desktop installer, Isolated VMs, Your Browser, Vault, and Windows UI control; rolls out the redesigned Asks and Notices built around decisions, money, and files; and adds automatic Antigravity session recovery alongside cleaner macOS Stop behavior. Also auto-renews active cloud sandboxes, speeds up the first screen, stabilizes mobile and PWA pickers, and strengthens Vault sync, Isolated VM restores, and member-only approval enforcement.",
+      "highlights": [
+        {
+          "id": "pill-on-windows-internal-preview",
+          "title": "Pill on Windows (internal preview)",
+          "description": "Debuts the first internal Windows release of Pill, including the native Windows Desktop installer, Windows CLI and Machine node, Isolated VMs via Windows Hypervisor Platform with automatic guest-image downloads and two-way shared folders, Your Browser pairing, Windows Credential Vault support, and native Windows screen and UI control. Preview note: this internal Windows installer is currently unsigned while code signing completes, so Windows SmartScreen will display a warning prompt on first launch."
+        },
+        {
+          "id": "asks-and-notices-redesign",
+          "title": "Redesigned Asks and Notices around decisions, money, and files",
+          "description": "Multi-question asks now lead with a summary of your answers so far, putting key figures and amounts up front with a Send button that states what it sends, while single-question asks use one clean answer bar. Attached files now open one at a time in tabs — and appear side by side beside the decision when expanded — instead of stacking vertically. In threads, ask cards stay concise with spend amounts shown immediately and settle into a tidy two-line receipt once answered, every notice includes a ready-to-type reply line, and compact phone screens keep the header in one row with Send visible right away."
+        },
+        {
+          "id": "antigravity-auto-recovery-and-macos-stop",
+          "title": "Automatic Antigravity recovery and smoother Stop on macOS",
+          "description": "When Antigravity loses its connection or harness process mid-turn, Pill now automatically retries your message or steer once on a fresh process — resuming the session from disk or carrying the conversation forward — instead of displaying the crash error as a reply or dropping your message. Stopping a turn on macOS now also keeps the underlying harness alive instead of ending it, so your next message picks up immediately without a cold restart."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-mobile-and-terminal",
+          "title": "Interface, Mobile & Terminal",
+          "items": [
+            {
+              "id": "faster-first-screen-theme-and-dialogs",
+              "title": "Faster first screen, instant theme persistence, and fixed Setup Guide dialogs",
+              "description": "Loads the Attach window and Settings overlays on demand instead of upfront so Pill's initial screen opens faster. Reloading right after changing your theme now keeps the new choice cleanly, Setup Guide and Settings dialogs no longer nest inside themselves or open blank when launched from Settings, keyboard focus moves predictably when a button or chip disappears inside a sheet, and failed project board sync reads retry automatically so missed updates are never left behind."
+            },
+            {
+              "id": "mobile-pwa-model-picker-and-mentions",
+              "title": "Smoother Mobile and PWA Model Picker and steady @ mentions",
+              "description": "Keeps the Model Picker aligned smoothly with the on-screen keyboard in iOS home-screen web apps and native mobile apps so it never jumps behind the keyboard or slips out of view as keys dismiss, and keeps drags inside the model list from pulling the whole sheet down. Also keeps the @ mention list open while thread suggestions finish rendering after pasting or dictating into a freshly opened composer."
+            },
+            {
+              "id": "cleaner-terminals-and-project-shell-reuse",
+              "title": "Cleaner Terminal cleanup and Project menu shell reuse",
+              "description": "Releases closed Terminal resources immediately even if a background program stays alive, caps queued replay memory, reports which signal ended a shell, and updates the Hub as a Terminal's folder or title changes. Opening Terminal from a Project menu now reuses your existing session even after you navigate into a subfolder inside that project instead of starting a second shell."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-sandboxes-and-vms",
+          "title": "Harnesses, Cloud Sandboxes & Isolated VMs",
+          "items": [
+            {
+              "id": "active-cloud-sandbox-ttl-renewal",
+              "title": "Automatic cloud sandbox keepalive during active work",
+              "description": "Automatically renews cloud sandbox lifetimes while a Terminal or agent turn is actively running so long-running sessions stay alive instead of timing out mid-task."
+            },
+            {
+              "id": "isolated-vm-restore-and-session-safety",
+              "title": "Safer Isolated VM restores, shared-folder checks, and session rescue",
+              "description": "Restores Linux fallback Isolated VMs with shared folders cleanly on compatible hypervisors while checking that shared files were not moved or replaced during sleep, avoiding two-minute wake hangs on older setups and passing explicit raw disk formats at boot. Also verifies guest image checksums before restoring saved states so updated images boot fresh, shuts down closed VM network bridges cleanly, and hardens VM session rescue across restarts."
+            },
+            {
+              "id": "claude-keychain-resilience-and-harness-versions",
+              "title": "Resilient Claude Code Keychain switches and rapid harness version changes",
+              "description": "Handles unreadable, truncated, non-ASCII, or other users' macOS Keychain entries without blocking Claude Code account switches or sign-outs, carries over existing MCP logins cleanly, refuses to overwrite a saved login with an empty one, and cancels timed-out Keychain prompts so a late click never overwrites a newer sign-in. Switching a harness version and quickly reverting it while an install is running now finishes on your latest selection."
+            },
+            {
+              "id": "sparse-submodule-git-and-sandbox-packing",
+              "title": "Sparse Git submodule and remote ignore-rule support",
+              "description": "Supports Git submodules using sparse checkouts, honors remote-scoped ignore rules when packing repositories for cloud sandboxes, and handles unusual folder names safely while rejecting unreadable repository configs."
+            }
+          ]
+        },
+        {
+          "id": "vault-integrations-and-asks",
+          "title": "Vault, Integrations & Approvals",
+          "items": [
+            {
+              "id": "member-only-sensitive-approvals-and-typed-notes",
+              "title": "Member-only approval enforcement and safer ask submissions",
+              "description": "Restricts pre-flight approvals (payments, ledger entries, and Git forge changes), outward email and calendar drafts, secret leases, and Vault unlocks strictly to your own direct approval so an agent or personal assistant can never lift those gates. Submitting a secret or standalone control alongside typed notes now checks the latest ask state from the Hub first so your typed words are never left behind if another device just updated the ask."
+            },
+            {
+              "id": "safer-vault-sync-and-conflict-resolution",
+              "title": "Safer Vault password-manager sync and conflict resolution",
+              "description": "Refuses to modify or drop synced Vault items when source metadata cannot be read, shields synced items from accidental overwrite through local Vault commands, and resolves deleted-item or undone-edit conflicts by pushing only complete fields that Pill holds so authenticator codes, notes, and upstream fields stay intact."
+            },
+            {
+              "id": "cleaner-your-browser-and-integration-sign-ins",
+              "title": "Cleaner Your Browser switching and integration sign-in hygiene",
+              "description": "Clears stale Retry prompts when switching browsers inside the Your Browser setup sheet and cleanly pairs the newly chosen browser while releasing the previous one. Keeps newly completed integration sign-ins intact before their first connection, avoids revoking tokens when another active sign-in to the same service exists, reports interrupted one-shot sign-ins clearly instead of blaming credentials, and blocks Vault secret leases on read-only CLI runs that rely on their sign-in alone."
+            }
+          ]
+        },
+        {
+          "id": "hub-agents-and-security",
+          "title": "Hub, Agents & Security",
+          "items": [
+            {
+              "id": "mount-alias-protection-and-machine-privacy",
+              "title": "Stronger mount-alias file protection and Machine-visibility privacy",
+              "description": "Recognizes mounted folders, overlays, and network shares across every alias path so protected system directories, Pill data, and Machine keys stay shielded from writes or moves regardless of how they are mounted. Threads can now reference only Machines and Isolated VMs within their permitted project scope, rejecting out-of-scope requests up front and again at approval time without exposing Machine names or settings across sealed projects."
+            },
+            {
+              "id": "reliable-helper-handoffs-and-memory-rules",
+              "title": "Reliable helper handoffs, routine replies, and Memory rules",
+              "description": "Prevents late refusals from stopped or replaced runs from disrupting newer turns, honors cancellations arriving right behind hosted MCP requests, and blocks Machines a thread has left from starting helpers or reclaiming it. Reports remaining open asks clearly when helpers finish, wakes waiting parents when a helper pauses on an ask between turns, routes routine ask answers back to the routine's coordinator without duplicate workers, keeps standing rules from being dropped when Memory summaries hit length limits, and loads outlines first on long wiki pages with compact agent usage summaries."
+            },
+            {
+              "id": "cleaner-hub-shutdown-gateway-and-rollbacks",
+              "title": "Cleaner Hub shutdowns, gateway port recovery, secret scrubbing, and rollbacks",
+              "description": "Releases Hub databases, threads, and open files cleanly on stop, recovers automatically when a local gateway loopback port is claimed at runtime, and binds gateway ports exclusively on Windows. Also clears stale thread tokens on startup, catches script-built integration calls during retention sweeps, strips partial secrets even when truncated across log edges, reports only rollback snapshots still present on disk, and preserves rollback boundaries across restarts."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.3",
       "released_at": "2026-12-29T08:38:00Z",
       "title": "Owner-Only Machine Security, Faster Isolated VMs, and Safer Integration Controls",
