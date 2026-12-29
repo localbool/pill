@@ -1665,7 +1665,7 @@ test("Once the hub's row holds a message the queue here never drew, the thread s
 
 test("A message with nothing in it, which the hub refuses, moves nothing", () => {
   const nothing = { text: " \n", notes: [], refs: [], events: [], attachments: [], files: [] };
-  for (const args of [{ thread: T }, { thread: T, text: "" }, { thread: T, ...nothing }]) {
+  for (const args of [{ thread: T }, { thread: T, text: "" }, { thread: T, ...nothing }] as Row[]) {
     for (const steer of [false, true]) assert.equal(fold(bumpable(), [cmd("thread.send_attached", { ...args, steer })]).size, 0, J({ ...args, steer }));
   }
   // Any one of them is something.
