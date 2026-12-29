@@ -3,6 +3,100 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.5",
+      "released_at": "2026-12-29T18:35:00Z",
+      "title": "Simplified & Traditional Chinese, Near-Instant Thread Switching, and Safer Vault Edits",
+      "summary": "Adds Simplified and Traditional Chinese across Pill with synced language selection, pre-pairing language detection, and a localized Windows installer; makes switching between threads and discussions near-instant through warm Hub caching and background thread panes; and protects Vault login edits, KeePassXC URLs, and unreadable-entry clarity. Also refines spreadsheet selections and popovers, stabilizes Whisper dictation and hosted MCP cooldowns, hardens Stripe Link payments and Isolated VM containment, and improves check-in and rollback reliability.",
+      "highlights": [
+        {
+          "id": "chinese-localization-simplified-and-traditional",
+          "title": "Simplified and Traditional Chinese across Pill",
+          "description": "Use Pill in Simplified Chinese (简体中文) or Traditional Chinese (繁體中文) across Home, threads, discussions, Inbox, Deliverables, Files, Vault, Integrations, Terminal, the Setup Guide, and Settings. Pick System, English, 简体中文, or 繁體中文 in Settings > General to switch in place without reloading and sync your language across devices. Sign-in and pairing screens automatically match your device's language before pairing (resetting cleanly if you cancel connecting to another Hub), the Windows Redpill installer is localized in Chinese, and Chinese typography, relative dates, and IME composition handling ensure pressing Enter while choosing characters never sends a message or submits a form early."
+        },
+        {
+          "id": "near-instant-thread-and-discussion-switching",
+          "title": "Near-instant thread and discussion switching",
+          "description": "Switching between threads, discussions, and project channels is now dramatically faster with no blank loading flashes. The Hub proactively keeps the latest screenful of your most active conversations warm in memory — including threads with open asks, project coordinators, threads you opened in the last day on any device, and the busiest threads in your current project. Pill also pre-warms discussions on hover or keyboard focus, keeps recently visited thread panes alive in the background (up to 6 on Desktop and iPad, and 3 on Phone) while cleanly pausing off-screen timers, focus, dictation, and sheets, and caches recent deliverables and history so jumping back restores your exact place right away."
+        },
+        {
+          "id": "safer-vault-login-edits-and-sync-clarity",
+          "title": "Safer Vault login edits, KeePassXC sync preservation, and clearer sync status",
+          "description": "Answering an Inbox login ask that updates an existing Vault login now preserves its notes and authenticator key instead of wiping them, and refuses cleanly with a clear explanation when a Vault password locks the entry. Password-manager sync preserves KeePassXC URLs Pill never modified, avoids unnecessary label rewrites when titles already match, and clears stale writeback entries automatically. In Settings > Vault, logins whose synced data cannot be read now show Can't be read alongside their password manager icon, disable editing, warn when deleting local copies that the password manager keeps the original, and wrap long agent-requested names cleanly at slashes."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-spreadsheets-and-voice",
+          "title": "Interface, Spreadsheets & Voice",
+          "items": [
+            {
+              "id": "spreadsheet-selection-rings-and-popovers",
+              "title": "Crisper spreadsheet selection rings, frozen borders, and mobile menus",
+              "description": "Selected spreadsheet ranges now draw one continuous outline with a crisp inner rim across merged cells, hidden rows, copied ranges, and frozen panes, with even borders along scrolled frozen rows and columns. Cell dropdown buttons and menus now sit clear of the selection ring, take priority over the fill handle on touchscreens, and render with proper opaque rounded surfaces on older iOS browsers without native popover support."
+            },
+            {
+              "id": "whisper-stability-safari-pairing-and-secret-asks",
+              "title": "Steadier Whisper dictation, Safari pairing focus, and secret ask preservation",
+              "description": "Keeps the local Whisper speech-to-text server alive on a dedicated background thread so it no longer shuts down unexpectedly when a runtime worker retires. Clicking Copy link during pairing in Safari now keeps keyboard focus on the active step instead of handing the next press to the app-store button, and half-typed secrets on Inbox asks stay on New value when saved Vault names finish loading afterward."
+            }
+          ]
+        },
+        {
+          "id": "integrations-mcp-and-payments",
+          "title": "Integrations, Hosted MCP & Payments",
+          "items": [
+            {
+              "id": "steadier-integration-permission-pickers",
+              "title": "Steadier integration permission pickers and cleaner setup guidance",
+              "description": "Keeps the permission-level control anchored in place while switching between Read-only, Standard, and Admin during integration setup (including Dia and Your Browser), explains clearly what each level allows across API-key, code, and QR sign-ins, and accurately distinguishes actions held for Inbox approval from actions agents are instructed to ask about first. Also removes redundant setup lines and duplicate API-key instructions across built-in integrations."
+            },
+            {
+              "id": "hosted-mcp-cooldowns-and-isolated-profile-cleanup",
+              "title": "Faster recovery from failing hosted MCP servers and isolated profile cleanup",
+              "description": "Places signed-out or unreachable hosted MCP integrations on an automatic cooldown so they stop breaking new turns, clears the cooldown immediately when re-signed in or back online, closes active sessions as soon as a sign-in ends, re-checks token endpoints as soon as their retry window opens, and warns when a stopped call may have already reached the server. Moving, renaming, disconnecting, or clearing an integration now reads only that integration's own rows so an unrelated corrupted row never blocks changes or triggers unintended wipes, checks for sibling sign-ins before revoking brokered logins, and blocks separate Hugging Face token overrides during Read-only runs."
+            },
+            {
+              "id": "member-only-mcp-confirmations-and-stripe-link-isolation",
+              "title": "Member-only hosted MCP confirmations and stricter Stripe Link payment isolation",
+              "description": "Restricts hosted MCP confirmation prompts strictly to your own direct approval so an agent or personal assistant can never approve a send, share, or delete action on your behalf, and enforces member-only approval on active secret leases. Hardens Stripe Link payment tracking so each payment stays bound to its originating thread, project, account, card, and merchant, parses only complete JSON responses for the exact payment request, retries unsettled final payment statuses reliably, and prevents other threads or accounts from altering an existing payment."
+            }
+          ]
+        },
+        {
+          "id": "harnesses-vms-and-gateways",
+          "title": "Harnesses, Isolated VMs & Gateways",
+          "items": [
+            {
+              "id": "retried-turns-claude-switches-and-vm-containment",
+              "title": "Reliable retried turns, safer Claude Code switches, and Isolated VM containment",
+              "description": "Ensures messages retried after a dropped start, stopped turn, or Machine restart run cleanly on the new turn without being dropped by a late refusal or prior Stop, and stops late refusals from stopped turns from displaying spurious failed turns. Protects Claude Code account switching by refusing empty slots, preserving an active credentials-file login before switching beside another user's Keychain entry, never overwriting one account's slot with another's token, and reporting clearly when a failed rollback leaves Claude Code signed out. Also enforces single-harness egress-proxy ownership and full process teardown inside Isolated VMs, cold-boots legacy saved states lacking image checksums, and keeps helper threads inside their parent's Isolated VM and project walls when moving threads."
+            },
+            {
+              "id": "on-demand-gateway-loopback-and-tunnel-reconnects",
+              "title": "On-demand gateway loopback recovery and faster server tunnel reconnects",
+              "description": "Restarts single-IP gateways for their local loopback listener only when a cloud sandbox or Agent-Managed server actually needs it — avoiding unnecessary mid-turn interruptions on Windows — waits longer for Windows exclusive ports to release, explains on-demand loopback recovery in model-access notices, and reopens Agent-Managed server tunnels as soon as the gateway starts listening."
+            }
+          ]
+        },
+        {
+          "id": "hub-agents-and-reliability",
+          "title": "Hub, Agents & Reliability",
+          "items": [
+            {
+              "id": "event-driven-waits-smarter-checkins-and-privacy",
+              "title": "Event-driven integration waits, quieter check-ins, and stronger privacy walls",
+              "description": "Guides agents with event-capable integrations to subscribe to live events instead of polling, automatically excludes the agent's own messages when waiting for replies, and shows complete event filters. Stops empty project check-ins and premature idle-claim sweeps while a task or thread is waiting on your Inbox answer, routes unplaced routine items cleanly to the project coordinator, and prevents gated tasks from waiting on asks that cannot lift their gate. Also keeps Isolated VM stops and routine Machine targets inside each thread's visibility, fixes an assistant privacy check that could mistake your own In-app messages for external sends, and stops rescanning unchanged threads for redactions."
+            },
+            {
+              "id": "faster-call-recovery-rollback-status-and-tool-checks",
+              "title": "Faster stalled-call recovery, accurate rollback warnings, and cleaner tool validation",
+              "description": "Delivers pending consultation and peer-question results promptly to idle threads when a Machine reconnects, a cloud sandbox disappears, or background work finishes, and protects queued steers and kept sandboxes across Hub restarts and compactions. Keeps rollback warnings accurate when an update swap fails partially or lacks a snapshot, finds backup snapshots after moving a Hub data folder, avoids repeated full client resyncs on unreadable backup records, and guards shutdown paths against acting on a stopped Hub. Also rejects unrecognized keys on task-filing and handoff calls with concise error hints, and lets sandbox Git fetches pull an exact commit directly from origin."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.4-redpill.4",
       "released_at": "2026-12-29T12:15:00Z",
       "title": "Pill on Windows Preview, Redesigned Asks & Notices, and Automatic Antigravity Recovery",
