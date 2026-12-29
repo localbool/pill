@@ -1799,6 +1799,10 @@ fn why_refused_at(manifest: &IntegrationManifest, tier: CapabilityTier, argv: &[
         .map(|err| err.to_string())
 }
 
+/// A command, a flag, its shortest spelling, a value that runs, and values
+/// that do not.
+type FlagValueCase<'a> = (&'a [&'a str], &'a str, &'a str, &'a str, &'a [&'a str]);
+
 /// `itm_01MAHTPYF76BHNARA749RRZGB3`: azure-cli 2.94.1 writes some values into
 /// the address it calls as typed. At Read-only none of them, on a listed
 /// command, reaches another resource; at every level none sends the member's
@@ -1813,8 +1817,7 @@ fn azures_values_never_aim_a_call_elsewhere() {
     let deallocate = format!("{vm}/deallocate?api-version=2024-07-01&x=/y");
     let states = "/subscriptions/s/resourceGroups/rg1/providers/Microsoft.PolicyInsights/policyStates/latest/queryResults?$expand=PolicyEvaluationDetails&x=/y";
     let body = format!("{vm}?api-version=2024-07-01&x=");
-    // (command, flag, its shortest spelling, a value that runs, values that do not)
-    let read_only: &[(&[&str], &str, &str, &str, &[&str])] = &[
+    let read_only: &[FlagValueCase<'_>] = &[
         (&["ad", "user", "show"], "--id", "--i", "ada_example.com#EXT#@t.onmicrosoft.com", &["../applications/a?$select=key%43redentials", "u/manager", "u%2fmanager", ".."]),
         (&["role", "assignment", "list"], "--scope", "--sc", vm, &[&body, "/subscriptions/s/resourceGroups/rg1#", "/subscriptions/s/%2e%2e/x"]),
         (&["role", "assignment", "list"], "--resource-group", "--re", "rg", &["rg/providers/Microsoft.Web/sites/x?x=", "rg/../x"]),
@@ -1887,7 +1890,7 @@ fn azures_values_never_aim_a_call_elsewhere() {
     // The member's token goes to Azure's hosts alone, whatever the level.
     let name = ["evil.example?", "evil.example#", "evil.example/", "evil.example:443/", r"evil%2eexample\", r"evil.example\", "evil.example\t/"];
     let address = ["https://evil.example/a/b", "evil.example", "HTTPS://evil.example", "http://evil.example", "https://x.vault.azure.net@evil.example", r"https://evil.example\.vault.azure.net", "https://evil.example?.core.windows.net", "https://evil.example#.batch.azure.com", "https://evil.example/.azconfig.io"];
-    let everywhere: &[(&[&str], &str, &str, &str, &[&str])] = &[
+    let everywhere: &[FlagValueCase<'_>] = &[
         (&["keyvault", "secret", "list"], "--vault-name", "--va", "my-vault", &name),
         (&["keyvault", "certificate", "show", "-n", "c"], "--vault-name", "--va", "my-vault", &name),
         (&["keyvault", "key", "list"], "--hsm-name", "--hs", "my-hsm", &name),
