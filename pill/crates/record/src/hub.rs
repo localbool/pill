@@ -11976,6 +11976,12 @@ fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> 
 /// work). Never one in test or only proposed, one turned off from there, nor
 /// one whose row is gone: what those do stays their run's. One turned on and
 /// off again before a run of it ends is read so too.
+///
+/// A live run still going as its routine is put in test and then turned off
+/// counts by where the routine stands as that run ends: ended while in test,
+/// it adds nothing; ended once off, it adds one, and the routine may
+/// delegate again. That is safe: the run was live, no test run goes beside
+/// it (a routine runs once at a time), and a test run never adds one.
 fn may_delegate_routine_placement(ctx: &Ctx, routine: &RoutineId) -> R<bool> {
     Ok(ctx.get::<Routine>(routine.as_str())?.is_some_and(|row| match row.state {
         RoutineState::On => true,
@@ -12429,6 +12435,17 @@ fn open_periodic_thread(ctx: &mut Ctx, project: &Project, opened: &crate::check_
 /// [`MAX_FOLDED_LINES`] lines, running or not), else a fresh worker opens
 /// for the scope, told where it stands. A worker blocked on an ask or taken
 /// over by a member never stalls it: a fresh one opens (HM-1 R4).
+///
+/// With no room for one more side by side ([`scoped_room`]), nobody's run's
+/// goes to the project's check-in. A routine's run's never joins that
+/// check-in's own turn: where its routine may delegate
+/// ([`may_delegate_routine_placement`]) the project is marked, for a
+/// check-in of the hub's own. Where it may not (in test, turned off from
+/// there, only proposed or gone) the project is never marked, as that
+/// check-in would place the item as nobody's run's: the scope's own worker
+/// opens within the run's room past the Hive's ([`ROUTINE_SCOPED_OVERFLOW`]),
+/// and past that too the project's check-in hears it in a turn of that
+/// run's apart, as [`tell_hive_lines_in`] has it.
 fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, lines: &[&str]) -> R<Dispatched> {
     let why = lines.first().copied().unwrap_or_default();
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
@@ -12465,14 +12482,31 @@ fn scoped_dispatch(ctx: &mut Ctx, project: &Project, scope: &ReactionScope, line
     // Past the Hive's room for side-by-side workers: the project's check-in
     // takes it, as any work for the project. A routine's run's never does
     // (as [`dispatch_with`]): the project is marked for a check-in of the
-    // hub's own.
+    // hub's own, where its routine may delegate to one.
     if !scoped_room(ctx, &project.id)? {
-        if mark.is_some() {
+        let whole = ReactionScope::Project { project: project.id.clone() };
+        let Some(routine) = &mark else {
+            return dispatch(ctx, project, &whole, lines, false);
+        };
+        if may_delegate_routine_placement(ctx, routine)? {
             mark_pending(ctx, &project.id)?;
             return Ok(Dispatched::Passed("routine scoped room"));
         }
-        let whole = ReactionScope::Project { project: project.id.clone() };
-        return dispatch(ctx, project, &whole, lines, false);
+        // One that may not: a worker of the scope's own, that run's, while
+        // the run has room past the Hive's; else a turn of that run's apart
+        // on the project's check-in, or on a fresh one when that is full.
+        if !scoped_room_for(ctx, &project.id, mark.as_ref())? {
+            if let Some(thread) = scope_worker(ctx, &project.id, &whole, why)? {
+                match fold_into(ctx, &thread, lines, ROUTINE_REACT_LINE, mark.as_ref())? {
+                    Folded::Added { .. } => return Ok(Dispatched::Told(thread.id)),
+                    Folded::AlreadyWaiting => return Ok(Dispatched::Coalesced(thread.state.as_str(), Some(thread.id))),
+                    Folded::Full => {}
+                }
+            }
+            let mut told: Vec<&str> = lines.to_vec();
+            told.push(ROUTINE_REACT_LINE);
+            return Ok(Dispatched::Opened(open_check_in_for(ctx, project, whole, &told)?));
+        }
     }
     let focus = scope_focus(ctx, &project.id, scope, mark.as_ref())?;
     let mut told: Vec<&str> = lines.to_vec();
@@ -12534,8 +12568,11 @@ fn wake_dispatch_lines_with(ctx: &mut Ctx, project: &ProjectId, about: RowRef, l
         }
         // An item's or an outcome's worker told the line says so, as a
         // worker told of what happened does: which one heard of what. One
-        // full, or waiting on that line already, heard nothing new.
+        // full, or waiting on that line already, heard nothing new. The
+        // scope is that worker's, as above: the project's check-in may have
+        // been told in its place.
         Dispatched::Told(thread) => {
+            let scope = ctx.get::<Thread>(thread.as_str())?.as_ref().and_then(worker_scope).unwrap_or(scope);
             ctx.emit(
                 EventKind::HiveTold,
                 about,
@@ -12668,10 +12705,11 @@ pub(crate) fn role_used(ctx: &Ctx, role: &Role) -> R<i64> {
 }
 
 /// An item Hive can place now: open, nobody has claimed it, it waits on
-/// nothing and is not stuck, it is held for an agent (of a role with room)
-/// or no one, its outcome and each above it open ([`outcome_open`]), and
-/// no open ask the project's work sees holds it back (a
-/// blocking one about it, or, gated, any one about it:
+/// nothing and is not stuck, it is held for an agent (of a role with room,
+/// or of its project's own Hive role whatever its room, as [`ready_now`] and
+/// [`item_held`] have it) or no one, its outcome and each above it open
+/// ([`outcome_open`]), and no open ask the project's work sees holds it back
+/// (a blocking one about it, or, gated, any one about it:
 /// [`item_has_blocking_ask`]). `ungated`: and it takes no gated action, so
 /// an item waiting on the owner's yes never wakes Hive again and again.
 pub(crate) fn is_ready_for_dispatch(ctx: &Ctx, item: &Item, ungated: bool) -> R<bool> {
@@ -12689,8 +12727,16 @@ fn ready_for_dispatch_with(ctx: &Ctx, item: &Item, ungated: bool, room: &mut Rol
     if !outcome_open(ctx, item)? {
         return Ok(false);
     }
+    // One held for its own project's Hive is Hive's to place whatever room
+    // Hive has; another project's Hive role is weighed as any role.
     let room = match &item.holder {
-        Holder::Agent { role: Some(role) } => room.has(ctx, role)?,
+        Holder::Agent { role: Some(role) } => {
+            room.has(ctx, role)?
+                || match &item.project {
+                    Some(project) => may::project_role(ctx, project, ProjectRole::Hive)?.is_some_and(|hive| hive.id == *role),
+                    None => false,
+                }
+        }
         _ => true,
     };
     // One that waits on an open blocking ask about it (or, gated, on any
@@ -12804,7 +12850,8 @@ fn not_ask_blocked(ctx: &Ctx, project: &ProjectId, include_gated_nonblocking: bo
 
 /// [`is_ready_for_dispatch`] (gates weighed, not refused) against asks read
 /// once for the project ([`project_ask_blocked`]): no ask read per item,
-/// and each role's room once, into `room`.
+/// and each role's room once, into `room` (the project's own Hive's as any
+/// role's, here).
 fn ready_beside(ctx: &Ctx, item: &Item, blocked: &AskBlocked, room: &mut RolesWithRoom) -> R<bool> {
     if !placeable(item, false) || blocked.blocks(item, true) {
         return Ok(false);
@@ -14821,8 +14868,9 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
     if row.state != ProjectState::Active || held(&row) || ledger_holds || !outcome_open(ctx, &item)? {
         return Ok(());
     }
-    // Ready to place, whatever room Hive has: never `is_ready_for_dispatch`,
-    // whose room is that of the role it is held for, here Hive's own.
+    // Ready to place, whatever room Hive has, as `is_ready_for_dispatch`
+    // reads one held for its project's own Hive. Its outcome is weighed
+    // above, and its role is Hive's: only the rest is read here.
     if !placeable(&item, false) || item_has_blocking_ask(ctx, &item, true, &mut None)? || !seen_by_project_work(ctx, &project, &item, &mut None)? {
         return Ok(());
     }
@@ -16871,10 +16919,10 @@ pub(crate) fn try_start_worker(ctx: &mut Ctx, item: &Item, role: &Role, trigger:
     // Only the work's own mark: an item started as another change settles
     // (`WorkerStart::Hub`) is not that change's doing.
     let local_key_was = std::mem::replace(&mut ctx.local_key, local_key);
-    let acting_for = match routine {
-        Some(routine) => ctx.acting_for.replace(routine),
-        None => ctx.acting_for.clone(),
-    };
+    // Its routine's mark too: a clean item is started as nobody's run's,
+    // whatever run the change around it acts for (its claim would mark the
+    // item that run's: `item::claim_core`).
+    let acting_for = std::mem::replace(&mut ctx.acting_for, routine);
     let by = std::mem::replace(&mut ctx.actor, Actor::Hub);
     let made = start_as_hub(ctx, &create, &text, by_hub, placed_by).inspect(|thread| {
         if by_hub {
@@ -20975,6 +21023,77 @@ mod unblock_flush_tests {
                 assert!(rest[0].text.contains("One word") && rest[0].text.contains("Another word") && !rest[0].text.contains(item.as_str()), "{case}: {:?}", rest[0]);
             }
         }
+    }
+
+    /// The hub starting a clean item while the change around it acts for a
+    /// routine's run ([`super::with_acting_for`]) starts it as nobody's: the
+    /// item, its worker, what that is told and what the start says carry no
+    /// mark, and the run still acts once it is over. A run's own item is
+    /// started as that run's.
+    #[test]
+    fn the_hub_starts_a_clean_item_as_nobodys_whatever_run_acts() {
+        let mut s = Scene::new();
+        let routine = s.routine();
+        let item = s.ready("Print the invites");
+        let project = s.project.clone();
+        for marked in [false, true] {
+            let mark = marked.then(|| routine.clone());
+            s.store
+                .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                    let mut row: Item = ctx.need(item.as_str())?;
+                    row.auto_dispatch = true;
+                    row.placing = None;
+                    row.from_routine = mark.clone();
+                    ctx.put_item(&mut row)?;
+                    let at = ctx.events.len();
+                    // Another run's when the item is a run's: never that one.
+                    let around: RoutineId = "rtn_01JD00000000000000000000ZZ".parse().unwrap();
+                    let swept = super::with_acting_for(ctx, Some(around.clone()), |ctx| {
+                        let swept = super::auto_dispatch(ctx, &project, "test")?;
+                        assert_eq!(ctx.acting_for.as_ref(), Some(&around), "marked {marked}: put back");
+                        Ok(swept)
+                    })?;
+                    assert!(swept.has(&item), "marked {marked}: the premise: started");
+                    let row: Item = ctx.need(item.as_str())?;
+                    assert_eq!(row.from_routine, mark, "marked {marked}: the item");
+                    let worker: Thread = ctx.need(row.claim.expect("claimed").thread.as_str())?;
+                    assert_eq!(worker.from_routine_turn, mark, "marked {marked}: its worker");
+                    assert!(!worker.queued.is_empty() && worker.queued.iter().all(|m| m.from_routine == mark), "marked {marked}: {:?}", worker.queued);
+                    for event in &ctx.events[at..] {
+                        assert_eq!(super::event_routine(event), mark, "marked {marked}: {event:?}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    /// An item held for its own project's Hive is ready whatever room Hive
+    /// has; one held for a full worker role, or for another project's full
+    /// Hive, is not.
+    #[test]
+    fn only_a_projects_own_hive_role_is_ready_past_its_room() {
+        let mut s = Scene::new();
+        let item = s.ready("Settle the scope");
+        let project = s.project.clone();
+        let workhorse = s.workhorse.clone();
+        let other: ProjectId = s.made(None, "project.create", json!({ "name": "Elsewhere" })).parse().unwrap();
+        s.store
+            .with_ctx(Actor::Hub, NOW + HOUR, |ctx| {
+                let hive_of = |ctx: &Ctx, project: &ProjectId| -> crate::ctx::R<RoleId> { Ok(super::may::project_role(ctx, project, ProjectRole::Hive)?.expect("its Hive").id) };
+                let (own, theirs) = (hive_of(ctx, &project)?, hive_of(ctx, &other)?);
+                for (role, ready) in [(own, true), (workhorse.clone(), false), (theirs, false)] {
+                    let mut row: Role = ctx.need(role.as_str())?;
+                    row.at_once = Some(0);
+                    ctx.put(&mut row)?;
+                    assert!(!super::role_has_room(ctx, &role)?, "the premise: {} is full", row.name);
+                    let mut it: Item = ctx.need(item.as_str())?;
+                    it.holder = Holder::Agent { role: Some(role.clone()) };
+                    assert_eq!(super::is_ready_for_dispatch(ctx, &it, true)?, ready, "held for {} of {:?}", row.name, row.scope);
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// Every way an item stops being Hive's to place between its wake and

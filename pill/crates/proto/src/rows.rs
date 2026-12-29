@@ -8148,7 +8148,10 @@ pub struct Routine {
     /// `failures`: kept so a day of them tells the member once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub infra_failing: Option<RoutineInfraFailing>,
-    /// Runs since it was last turned on, for its checkpoint.
+    /// Live runs ended since it was last turned on or put in test (either
+    /// starts it over; a test run never counts): for its checkpoint, and,
+    /// once it is turned off, for whether placing what its run lets go of
+    /// may still be left to the project's own check-in.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub since_on: u32,
     /// When it last reached its wakes for the day, so the run log says so

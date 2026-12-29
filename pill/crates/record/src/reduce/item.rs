@@ -2001,6 +2001,14 @@ fn claim_core(
     // The note it was handed on with is its claimer's now (told in its
     // first message): no longer what holds it back.
     item.held_note = None;
+    // Whose doing the worker started on it is: whoever starts it now, a
+    // routine's run's or none (invariant 9), as `item.batch` says it, so a
+    // lapse or a failure of a clean worker is never told as an old run's.
+    // A thread claiming for itself leaves it: that never launders what a
+    // run filed.
+    if by == ClaimBy::Starter {
+        item.from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?;
+    }
     ctx.put_item(&mut item)?;
     ctx.emit(
         EventKind::ItemClaimed,

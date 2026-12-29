@@ -3983,7 +3983,10 @@ fn end_run(ctx: &mut Ctx, a: &RunEnd, outcome: Option<RoutineRunOutcome>, counts
         _ => {}
     }
     // One started live that ends once its routine is in test never counts:
-    // the test began it over ([`set_state`]).
+    // the test began it over ([`set_state`]). Turned off from test before
+    // that run ends, it does: the run was live, none in test goes beside it,
+    // and a test run's result (`RunResult::Test`) never counts
+    // (`hub::may_delegate_routine_placement`).
     if matches!(result, RunResult::Ok | RunResult::Failed) && !infra && row.state != RoutineState::Test {
         row.since_on += 1;
     }
