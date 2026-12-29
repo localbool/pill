@@ -22,7 +22,7 @@ export function onMac(nav: { platform?: string; maxTouchPoints?: number } | unde
 export interface MacFacts {
   /** The hub offers the rebuilt guide and this step. */
   offered: boolean | undefined;
-  /** This page is the hub's own computer's (`inDesktop`), and that computer's browser says it is a Mac (`onMac`). */
+  /** This page is the hub's own computer's (`hubIsThisComputer`), and that computer's browser says it is a Mac (`onMac`). */
   here: boolean;
   mac: boolean;
   /** The hub's own machine (`local_node`), "" for none, and its row, null for none. */

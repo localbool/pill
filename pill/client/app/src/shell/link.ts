@@ -919,7 +919,8 @@ export const cutOff = (): boolean => globalThis.navigator?.onLine === false && !
 
 /**
  * Whether this page stands on the computer its hub runs on, so an address or a command of that computer's own works from
- * here: as `hubIsThisComputer`, by any loopback address.
+ * here: as `hubIsThisComputer`, but by any loopback address and over https too, so it also takes the Android app's own
+ * `https://localhost`.
  */
 export function onHubsComputer(origin: string = globalThis.location?.origin ?? "", w: object = globalThis, kept: unknown = keptHere()): boolean {
   try {

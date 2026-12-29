@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_programs::{again_in_mount, in_mount, open_to_write, own_libraries, plant_libc, plant_program, write_program};
 use std::os::unix::fs::symlink;
+use std::sync::atomic::AtomicU32;
 
 /// A person's home in a folder of the test's own, gone with it: Pill's
 /// AppImage somewhere in it, and nothing added.
@@ -8,7 +9,10 @@ struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Home {
-        let dir = std::env::temp_dir().join(format!("pill-appimage-{name}-{}", std::process::id()));
+        // Numbered, so two tests that run at once and chose one name never share a folder.
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let n = MADE.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("pill-appimage-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home/Downloads")).unwrap();
         std::fs::create_dir_all(dir.join("data")).unwrap();
@@ -124,7 +128,7 @@ fn mode_of(path: &Path) -> u32 {
 /// What [`settled`] waits for is what keeps a program from running.
 #[test]
 fn a_program_open_to_write_is_known_and_cannot_run() {
-    let home = Home::new("busy");
+    let home = Home::new("open-to-write");
     let program = home.image("home/program", "ran");
     assert!(!open_to_write(&program));
     let writer = std::fs::OpenOptions::new().append(true).open(&program).unwrap();
