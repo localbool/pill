@@ -460,12 +460,12 @@ async fn a_node_not_reading_input_as_args_is_run_it_only_where_it_does_no_harm()
     let tid = thread_id(&thread);
     opened(&mut w, &thread).await;
 
-    // The shapes it reads: run, a long poll and commands included.
+    // The shapes it reads: run, a nested command and a long poll included.
+    let post = |body: &str| json!({ "name": "board_post", "args": { "channel": "chores/todo", "body": body } });
+    call(&mut w, "args-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "args": post("nested") })).await.expect("a nested command runs");
     let long = json!({ "channel": "chores/todo", "wait": 1 });
     call(&mut w, "arguments-long", &tid, TOOL_RUN, json!({ "name": "mcp__pill__board_read", "arguments": long })).await.expect("a long poll in another shape runs");
     call(&mut w, "text-long", &tid, TOOL_RUN, json!({ "name": "board_read", "args": long.to_string() })).await.expect("a long poll with text args runs");
-    let post = |body: &str| json!({ "name": "board_post", "args": { "channel": "chores/todo", "body": body } });
-    call(&mut w, "args-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "args": post("nested") })).await.expect("a nested command runs");
     // `input` for a call it waits no longer for: run with what it was given.
     let read = call(&mut w, "input-read", &tid, TOOL_RUN, json!({ "name": "board_read", "input": { "channel": "chores/todo" } })).await.expect("a short read with `input` runs");
     assert_eq!(read["channel"]["path"], "chores/todo", "{read}");
