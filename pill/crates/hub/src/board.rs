@@ -971,7 +971,7 @@ async fn provider_items(places: &crate::places::Places, provider: &pill_proto::S
 /// `member`'s live list of `provider`, before it is merged: its own items,
 /// whether they were cut at their most, and what the hub knows beside them.
 async fn member_live(record: &Record, places: &crate::places::Places, member: &pill_proto::MemberId, provider: &pill_proto::SandboxProvider, within: Option<std::time::Duration>) -> Result<(Vec<Value>, bool, crate::sandboxes::MemberBindings), String> {
-    let links = places.sandbox_links();
+    let links = places.sandbox_links()?;
     let ledger = crate::sandboxes::Ledger::new(places.config.data.join("sandbox-jobs.json"));
     let (items, capped) = provider_items(places, provider, within).await?;
     let bindings = member_bindings(record, member, links.as_deref(), &ledger, &provider.id, &items).await?;
@@ -1046,7 +1046,7 @@ async fn list_several(record: &Record, places: &crate::places::Places, actor: &A
         (Actor::Member { member }, None) => {
             // One that lists nothing now may still hold threads' sandboxes
             // from when it ran them: shown, as when it is named.
-            let links = places.sandbox_links();
+            let links = places.sandbox_links_here();
             let holds = |p: &pill_proto::SandboxProvider| links.as_ref().is_some_and(|links| !links.list_bindings(&p.id).is_empty());
             if !reached.iter().any(|p| p.fields.live_sandboxes || p.supports_threads() || holds(p)) {
                 return None;
@@ -2323,7 +2323,7 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
             // sandbox now (`running` alone, as its row says it):
             // counts alone, as its jobs are. One read of them for
             // both; none said when it fails, never a zero.
-            if let Some(counts) = with.places.and_then(|p| p.sandbox_links()).and_then(|links| links.thread_vm_counts()) {
+            if let Some(counts) = with.places.and_then(|p| p.sandbox_links_here()).and_then(|links| links.thread_vm_counts()) {
                 crate::placement::with_thread_vms_status(&mut status, counts.iter().map(|(id, c)| (id, c.live, c.sleeping)));
                 annotate_threads_running(&mut status, &counts);
             }
@@ -2426,7 +2426,7 @@ async fn answer_sandbox_preview(record: &Record, with: &crate::registry::ReadWit
         let endpoint = places.sandboxes.private_endpoint(&provider, sandbox, asked.port, places.config.sandbox_loopback_endpoints).await?;
         return Ok(kept_preview(&endpoint, asked.port, sandbox, &job, provider.effective_capabilities().endpoint_revoke));
     }
-    let links = with.places.and_then(|p| p.sandbox_links()).ok_or("this hub runs no thread in a cloud sandbox")?;
+    let links = with.places.map(|p| p.sandbox_links()).transpose()?.flatten().ok_or("this hub runs no thread in a cloud sandbox")?;
     // A thread asks for its own sandbox's alone; the member names one.
     let thread = match (actor, &asked.thread) {
         (Actor::Thread { thread }, Some(named)) if named != thread => return Err("a thread previews its own sandbox alone".into()),
@@ -2457,13 +2457,13 @@ async fn answer_sandbox_preview_revoke(record: &Record, with: &crate::registry::
         // A thread's own cloud sandbox is never reached so, even one
         // a job's id were to name: this path does not know its
         // server's port, whose link the hub runs the thread over.
-        if places.sandbox_links().and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
+        if places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, sandbox)).is_some() {
             return Err(format!("`{sandbox}` is a thread's own cloud sandbox: name its `thread`, not `sandbox`"));
         }
         let done = places.sandboxes.revoke_private_endpoint(&provider, sandbox, asked.port).await?;
         return Ok(json!({ "port": done.port, "public": done.public, "sandbox": sandbox, "job": job.id, "revoked": done.revoked, "was_open": done.was_open }));
     }
-    let links = with.places.and_then(|p| p.sandbox_links()).ok_or("this hub runs no thread in a cloud sandbox")?;
+    let links = with.places.map(|p| p.sandbox_links()).transpose()?.flatten().ok_or("this hub runs no thread in a cloud sandbox")?;
     // A thread revokes its own sandbox's; its project's Hive another
     // thread's of the project too, so a link a worker leaked is
     // ended at once; the member names one.
@@ -2498,7 +2498,7 @@ async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWit
     };
     // A thread's own cloud sandbox is never a job's to destroy, even
     // one a job's id were to name.
-    if places.sandbox_links().and_then(|links| links.bound_thread(&provider.id, &asked.sandbox)).is_some() {
+    if places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, &asked.sandbox)).is_some() {
         return Err(format!("`{}` is a thread's own cloud sandbox: it is never destroyed here", asked.sandbox));
     }
     // Never pulled out from under a job running in it, nor from
@@ -2860,7 +2860,7 @@ async fn destroy_orphan(record: &Record, places: &crate::places::Places, actor: 
     // list was: the jobs asking for one first, then the ledger, which holds
     // a sandbox before its job stops asking.
     let jobs = places.jobs.get();
-    let bound = places.sandbox_links().and_then(|links| links.bound_thread(&provider.id, &sandbox));
+    let bound = places.sandbox_links()?.and_then(|links| links.bound_thread(&provider.id, &sandbox));
     let (who, on, id) = (actor.clone(), provider.id.clone(), sandbox.clone());
     let asking = {
         let (jobs, on) = (jobs.cloned(), provider.id.clone());

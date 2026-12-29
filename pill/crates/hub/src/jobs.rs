@@ -1386,16 +1386,24 @@ pub struct JobsLane {
 }
 
 /// Tasks that end with the [`Jobs`] that set them going: each holds the
-/// record (and the sandboxes' setup), and would hold it for ever. What one
-/// was in the middle of destroying is in the ledger still, for the next
-/// start.
+/// record (and the sandboxes' setup), and would hold it for ever. A sandbox
+/// one was in the middle of destroying is in the ledger
+/// (`sandbox-jobs.json`) still, for the next start. One already destroyed
+/// left the ledger as its provider said so, but the row of the job that
+/// kept it is told only once the whole pass is over
+/// ([`said_kept_destroyed`]): ended between the two, the row goes on saying
+/// the job keeps a sandbox that is gone.
 #[derive(Default)]
 struct EndsWithJobs(Mutex<Vec<tokio::task::AbortHandle>>);
 
 impl EndsWithJobs {
     fn run(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
         let task = tokio::spawn(work).abort_handle();
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(task);
+        let mut tasks = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Those that ended are let go, so tasks set going again and again
+        // never pile up.
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
     }
 }
 
@@ -2891,7 +2899,7 @@ pub struct Jobs {
     reads: OnceLock<std::sync::Weak<dyn NodeReads>>,
     /// The hub's cloud sandbox threads' links: where a thread at no folder
     /// works in its sandbox, for the files a pull brings back there.
-    sandbox_links: OnceLock<std::sync::Weak<crate::sandbox_links::SandboxLinks>>,
+    sandbox_links: crate::sandbox_links::HeldLinks,
     /// In tests: where a thread works in the sandbox over a link, in place
     /// of the hub's links.
     #[cfg(test)]
@@ -3023,7 +3031,7 @@ impl Jobs {
             sends: AtomicU64::new(1),
             sandboxes: OnceLock::new(),
             reads: OnceLock::new(),
-            sandbox_links: OnceLock::new(),
+            sandbox_links: crate::sandbox_links::HeldLinks::default(),
             #[cfg(test)]
             workspace_seam: OnceLock::new(),
             #[cfg(test)]
@@ -3471,7 +3479,7 @@ impl Jobs {
         }
         // Threads' own sandboxes beside the jobs: a provider that takes no
         // heavy jobs may be full of them.
-        if let Some(counts) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade).and_then(|links| links.thread_vm_counts()) {
+        if let Some(counts) = self.sandbox_links.here().and_then(|links| links.thread_vm_counts()) {
             digest = digest.with_thread_vms(counts.iter().map(|(id, c)| (id, c.live, c.sleeping)));
         }
         Some(digest)
@@ -3486,7 +3494,7 @@ impl Jobs {
     /// ([`crate::sandbox_links::SandboxLinks::workspace_at`]): made after
     /// the jobs, so set late and held weakly.
     pub fn use_sandbox_links(&self, links: &Arc<crate::sandbox_links::SandboxLinks>) {
-        let _ = self.sandbox_links.set(Arc::downgrade(links));
+        self.sandbox_links.set(links);
         // Threads' sandboxes are counted with the jobs, held to the limits
         // on both.
         if let Some(setup) = self.sandboxes.get() {
@@ -3503,7 +3511,7 @@ impl Jobs {
         if let Some(seam) = self.workspace_seam.get() {
             return seam(thread, node).and_then(|w| pill_proto::sandbox_workspace_ok(&w));
         }
-        let links = self.sandbox_links.get()?.upgrade()?;
+        let links = self.sandbox_links.here()?;
         let workspace = links.workspace_at(thread, node)?;
         pill_proto::sandbox_workspace_ok(&workspace)
     }
@@ -3560,13 +3568,14 @@ impl Jobs {
     /// thread runs in now, over its link; that one gone (let go, destroyed,
     /// or never there), [`crate::sandbox_links::TRANSFER_SANDBOX_GONE`] at
     /// once, never waited for as a machine away. With no links (a hub that
-    /// runs no cloud sandboxes), every one is a machine.
+    /// runs no cloud sandboxes), every one is a machine; the hub that ran
+    /// them gone, none is ([`crate::sandbox_links::LinksGone`], passing).
     async fn link_route(&self, thread: &ThreadId, node: &NodeId) -> Result<LinkRoute, String> {
         #[cfg(test)]
         if self.link_seam.get().is_some() {
             return Ok(LinkRoute::Sandbox(node.clone()));
         }
-        let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) else { return Ok(LinkRoute::Machine) };
+        let Some(links) = self.sandbox_links.now()? else { return Ok(LinkRoute::Machine) };
         if !self.sandbox_link_of(&links, thread, node) && self.is_node(node).await.unwrap_or(false) {
             return Ok(LinkRoute::Machine);
         }
@@ -3614,7 +3623,7 @@ impl Jobs {
         if self.link_seam.get().is_some() {
             return Ok(LinkRoute::Sandbox(node.clone()));
         }
-        let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) else { return Ok(LinkRoute::Machine) };
+        let Some(links) = self.sandbox_links.now()? else { return Ok(LinkRoute::Machine) };
         if self.sandbox_link_of(&links, thread, node) {
             return Ok(LinkRoute::SandboxOrNext);
         }
@@ -3635,7 +3644,7 @@ impl Jobs {
 
     /// The link of the cloud sandbox `thread` runs in now, if it has one.
     fn sandbox_link_now(&self, thread: &ThreadId) -> Option<NodeId> {
-        let links = self.sandbox_links.get()?.upgrade()?;
+        let links = self.sandbox_links.here()?;
         links.thread_link(thread).map(|at| at.link)
     }
 
@@ -3644,7 +3653,7 @@ impl Jobs {
     /// ([`crate::sandbox_links::SandboxLinks::ensure_connected_or_replaced_for_pull`]),
     /// not yet begun. `None`: no links to do so.
     fn sandbox_or_next(&self, thread: &ThreadId) -> Option<LinkWaking> {
-        let links = self.sandbox_links.get()?.upgrade()?;
+        let links = self.sandbox_links.here()?;
         let thread = thread.clone();
         Some(Box::pin(async move { links.ensure_connected_or_replaced_for_pull(&thread).await.map(|(link, pin)| Some((link, Some(pin)))) }))
     }
@@ -3658,7 +3667,7 @@ impl Jobs {
         if let Some(seam) = self.link_seam.get() {
             return seam(thread, link);
         }
-        let links = self.sandbox_links.get()?.upgrade()?;
+        let links = self.sandbox_links.here()?;
         let (thread, link) = (thread.clone(), link.clone());
         Some(Box::pin(async move {
             match links.ensure_connected_for_thread(&thread, Some(&link)).await {
@@ -3692,6 +3701,10 @@ impl Jobs {
         // the Agent-Managed server it was on since.
         if crate::runner::server_refuses(&self.record, &row.thread, link).await {
             return Err(Some(ON_NO_MACHINE.into()));
+        }
+        // A sandbox's is never sent to unwoken as the hub goes.
+        if *route != LinkRoute::Machine {
+            self.sandbox_links.now().map_err(|gone| Some(gone.into()))?;
         }
         // The sandbox it is asked of now, and its wake.
         let (at, waking) = match route {
@@ -4634,7 +4647,7 @@ impl Jobs {
     /// awake, never put to sleep in the moment between. A node's job and a
     /// sandbox job alike ([`crate::sandbox_links::SandboxLinks::touch_for_thread`]).
     async fn touch_job_sandbox(&self, job: &JobId) {
-        let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) else { return };
+        let Some(links) = self.sandbox_links.here() else { return };
         let id = job.clone();
         let Ok(Some(row)) = self.record.read(move |store| store.find::<Job>(id.as_str())).await else { return };
         links.touch_for_thread(&row.thread);
@@ -4649,7 +4662,7 @@ impl Jobs {
     /// alone, so its end's wake finds it. None: `thread` runs in no cloud
     /// sandbox.
     fn pin_sandbox_job(&self, thread: &ThreadId) -> Option<crate::sandbox_links::JobGuard> {
-        self.sandbox_links.get().and_then(std::sync::Weak::upgrade)?.pin_active_job(thread)
+        self.sandbox_links.here()?.pin_active_job(thread)
     }
 
     /// Where a sandbox job's reads go ([`Jobs::read_to`]).
@@ -5574,7 +5587,7 @@ impl Jobs {
                 }
             }
             // Its cloud sandbox noted used first, so the wake finds it awake.
-            if let Some(links) = self.sandbox_links.get().and_then(std::sync::Weak::upgrade) {
+            if let Some(links) = self.sandbox_links.here() {
                 links.touch_for_thread(&target);
             }
             let say = Command::ThreadSend(pill_proto::command::ThreadText { thread: target.clone(), text, mentions: Vec::new(), execution_target: None, draft: None });
@@ -5708,7 +5721,7 @@ impl Jobs {
         if skip.contains(&pair) || setup.made().contains(&pair) || setup.ledger.all().iter().any(|l| l.provider == provider.id.as_str() && l.sandbox == sandbox) {
             return Some(false);
         }
-        if self.sandbox_links.get().and_then(std::sync::Weak::upgrade).is_some_and(|links| links.bound_thread(&provider.id, sandbox).is_some()) {
+        if self.sandbox_links.now().ok()?.is_some_and(|links| links.bound_thread(&provider.id, sandbox).is_some()) {
             return Some(false);
         }
         let (of, on) = (sandbox.to_owned(), provider.id.clone());
@@ -7799,9 +7812,11 @@ impl Jobs {
     /// ([`crate::sandbox_links::SandboxLinks::owner_thread`]), or by a job
     /// still noted there in the ledger. In the same words for each,
     /// which say nothing of whose it is; so too where the record cannot be
-    /// read (fail closed).
+    /// read, or the hub that ran the threads' sandboxes is gone (fail
+    /// closed).
     async fn sandbox_walled_off(&self, row: &Job, setup: &SandboxSetup, provider: &pill_proto::SandboxProviderId, sandbox: &str) -> Option<String> {
-        let bound = self.sandbox_links.get().and_then(std::sync::Weak::upgrade).and_then(|links| links.owner_thread(provider, sandbox));
+        let Ok(links) = self.sandbox_links.now() else { return Some(pill_record::kept_across_refusal(sandbox)) };
+        let bound = links.and_then(|links| links.owner_thread(provider, sandbox));
         let noted: Vec<String> = setup.ledger.all().into_iter().filter(|l| l.provider == provider.as_str() && l.sandbox == sandbox).map(|l| l.job).collect();
         let (job, provider, id) = (row.clone(), provider.clone(), sandbox.to_owned());
         match self.record.read(move |store| store.taken_sandbox_refusal(&job, &provider, &id, bound.as_ref(), &noted)).await {
@@ -13243,6 +13258,107 @@ esac
         let across = w.sandbox_job_as(&hive, &hive, "echo ran > doomed.txt", json!({ "sandbox": "sb-held", "provider": provider, "upload": false })).await;
         ledger.doom(provider.as_str(), "sb-held");
         turned_away(&w, &jobs, &plugin, &across, "sb-held").await;
+    }
+
+    #[cfg(unix)]
+    /// The hub that ran the threads' cloud sandboxes gone, whose a sandbox is
+    /// is not known: none is run in, or taken for one left being made, and
+    /// what a job sends or brings back never goes to a machine in a
+    /// sandbox's stead. Where the hub runs none, all of it goes on.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn once_the_sandbox_links_are_gone_no_sandbox_is_taken_for_no_threads() {
+        let mut w = World::new("sandbox-links-gone").await;
+        let (jobs, plugin, _) = w.sandboxed().await;
+        let setup = jobs.sandboxes.get().unwrap().clone();
+        let provider = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers.remove(0))).await.unwrap();
+        let (thread, node) = (w.thread_on_the_node().await, w.node.clone());
+        let sandbox = plugin.join("boxes/sb-other");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let asks = json!({ "sandbox": "sb-other", "provider": provider.id, "upload": false });
+
+        // Never set: this hub runs no thread in a cloud sandbox.
+        assert_eq!(jobs.link_route(&thread, &node).await, Ok(LinkRoute::Machine));
+        assert_eq!(jobs.pull_route(&thread, &node).await, Ok(LinkRoute::Machine));
+        assert_eq!(jobs.left_being_made(&setup, &provider, "job-of-none", "sb-other", &HashSet::new()).await, Some(true));
+        let runs = w.sandbox_job_of(&thread, "echo ran > never-set.txt", asks.clone()).await;
+        jobs.start(runs.clone()).await;
+        assert_eq!(w.ended(&runs).await.state, JobState::Done, "{}", all_text(&jobs, &runs));
+        assert!(sandbox.join("never-set.txt").exists());
+
+        // Set, and gone with their hub.
+        let refused = w.sandbox_job_of(&thread, "echo ran > gone.txt", asks).await;
+        jobs.sandbox_links.lost_for_tests();
+        let gone = String::from(crate::sandbox_links::LinksGone);
+        assert_eq!(jobs.link_route(&thread, &node).await, Err(gone.clone()));
+        assert_eq!(jobs.pull_route(&thread, &node).await, Err(gone.clone()));
+        assert!(delivery_waits_out(&gone, false), "what a job brought back waits for the hub that comes back");
+        let (_keep, mut stop) = watch::channel(false);
+        let row = w.row(&refused).await;
+        let ready = jobs.ensure_delivery_link(&row, &node, &LinkRoute::Sandbox(node.clone()), "", "", true, &mut stop).await;
+        assert!(matches!(&ready, Err(Some(why)) if *why == gone), "{ready:?}");
+        assert_eq!(jobs.left_being_made(&setup, &provider, "job-of-none", "sb-other", &HashSet::new()).await, None, "it cannot be told");
+        turned_away(&w, &jobs, &plugin, &refused, "sb-other").await;
+        assert!(sandbox.exists() && !sandbox.join("gone.txt").exists());
+    }
+
+    #[cfg(unix)]
+    /// A sandbox a job kept is destroyed at the member's word where the hub
+    /// runs no thread in one, and not once the hub that did is gone: it may
+    /// be a thread's. Nor is a provider removed then, whose threads'
+    /// sandboxes would be left running.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn once_the_sandbox_links_are_gone_no_kept_sandbox_is_destroyed() {
+        let mut w = World::new("kept-links-gone").await;
+        let (jobs, plugin, _) = w.sandboxed().await;
+        let keeper = w.sandbox_job("true", json!({ "upload": false, "keep": true })).await;
+        jobs.start(keeper.clone()).await;
+        let sandbox = w.ended(&keeper).await.sandbox_id.expect("kept");
+        let provider = w.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.unwrap().sandbox_providers.remove(0).id)).await.unwrap();
+        let keys = Arc::new(Keys::open(&w.dir.join("keys.db"), &w.dir.join("local.key")).unwrap());
+        let config = Arc::new(crate::Config::at(w.dir.join("data")));
+        let places = || crate::places::Places::new(config.clone(), w.record.clone(), keys.clone());
+        let member = pill_proto::Actor::Member { member: w.owner.clone() };
+        let destroy = async |places: &crate::places::Places| {
+            let with = crate::registry::ReadWith { now: w.record.now(), transcripts: None, past: None, places: Some(places), way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            crate::board::read(&w.record, &with, &member, "sandbox.destroy", json!({ "sandbox": sandbox })).await
+        };
+
+        let gone = places();
+        gone.lose_sandbox_links_for_tests();
+        assert_eq!(destroy(&gone).await.unwrap_err(), String::from(crate::sandbox_links::LinksGone));
+        let mut remove: Command = serde_json::from_value(json!({ "name": "sandbox_provider.remove", "args": { "provider": provider } })).unwrap();
+        assert_eq!(gone.before(&mut remove).await.err(), Some(crate::sandbox_links::LinksGone.into()));
+        assert!(lines(&plugin.join("destroyed")).is_empty() && plugin.join("boxes").join(&sandbox).exists());
+        assert_eq!(w.row(&keeper).await.sandbox_destroying, None, "never marked");
+
+        let never = places();
+        assert!(never.before(&mut remove).await.is_ok());
+        destroy(&never).await.unwrap();
+        assert_eq!(lines(&plugin.join("destroyed")), [sandbox.as_str()]);
+    }
+
+    /// A task that ended is let go of as the next is set going, so tasks set
+    /// going again and again never pile up; one that runs is kept, and ends
+    /// with what holds them.
+    #[tokio::test]
+    async fn tasks_that_ended_are_let_go_of_as_the_next_is_set_going() {
+        let beside = EndsWithJobs::default();
+        let (held, let_go) = tokio::sync::oneshot::channel::<()>();
+        beside.run(async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        });
+        for _ in 0..20 {
+            beside.run(async {});
+            assert_eq!(beside.0.lock().unwrap().len(), 2, "the one that runs, and the one just set going");
+            while beside.0.lock().unwrap().iter().filter(|task| !task.is_finished()).count() > 1 {
+                tokio::task::yield_now().await;
+            }
+        }
+        drop(beside);
+        assert!(tokio::time::timeout(Duration::from_secs(10), let_go).await.expect("it ends with them").is_err());
     }
 
     #[cfg(unix)]

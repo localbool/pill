@@ -1969,7 +1969,7 @@ impl Fleet {
         check_every_ms_for(channel, self.release_check_override())
     }
 
-    pub fn attach(&self, record: Record, nodes: crate::nodes::Nodes) {
+    pub fn attach(&self, record: Record, nodes: &crate::nodes::Nodes) {
         let _ = self.record.set(record);
         let _ = self.nodes.set(nodes.downgrade());
     }
@@ -6692,7 +6692,7 @@ pub(crate) mod tests {
                 async move { fleet.check_start(Some("0.2.0-redpill.4"), true, &ws).await }
             };
             assert_eq!(start(ws.clone()).await, Ok(()), "no machine could be read");
-            w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+            w.fleet.attach(w.hub.record.clone(), &w.hub.nodes);
             assert_eq!(start(ws.clone()).await, Ok(()), "one away, its version not known");
             let behind = w.connect("0.1.0").await;
             assert_eq!(start(ws.clone()).await, Ok(()), "one behind");
@@ -6710,7 +6710,7 @@ pub(crate) mod tests {
             let mut same = Arc::into_inner(Fleet::new(&data, "0.2.0-redpill.4")).expect("this test's own");
             same.desktop_managed = desktop_managed;
             Arc::get_mut(&mut same.releases).unwrap().on_mirror(format!("file://{}", w.mirror.display()));
-            same.attach(w.hub.record.clone(), w.hub.nodes.clone());
+            same.attach(w.hub.record.clone(), &w.hub.nodes);
             assert_eq!(same.check_start(Some("0.2.0-redpill.4"), false, &ws).await, Ok(()), "one behind it");
             let there = w.connect("0.2.0-redpill.4").await;
             assert_eq!(same.check_start(Some("0.2.0-redpill.4"), false, &ws).await, Err(said.to_owned()));
@@ -6823,7 +6823,7 @@ pub(crate) mod tests {
         let (url, server) = crate::release::slow_file(bytes.clone(), 20, Duration::from_millis(60)).await;
         publish_artifact(&w.mirror, NEXT, 4, pill_release::Artifact { url, ..cli(NEXT, "linux", "x86_64", &bytes, &w.mirror) });
         w.by_version(NEXT);
-        w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+        w.fleet.attach(w.hub.record.clone(), &w.hub.nodes);
         let mut line = w.connect("0.1.0").await;
         let started = w.start_rollout("go", NEXT).await;
         assert_eq!((started.counts.nodes, started.state), (0, RolloutState::Rolling));
@@ -6896,7 +6896,7 @@ pub(crate) mod tests {
         });
         publish_artifact(&w.mirror, NEXT, 4, pill_release::Artifact { url, ..cli(NEXT, "linux", "x86_64", &bytes, &w.mirror) });
         w.by_version(NEXT);
-        w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+        w.fleet.attach(w.hub.record.clone(), &w.hub.nodes);
         let _line = w.connect("0.1.0").await;
         let started = w.start_rollout("go", NEXT).await;
         assert_eq!((started.counts.nodes, started.counts.updating), (0, 0));

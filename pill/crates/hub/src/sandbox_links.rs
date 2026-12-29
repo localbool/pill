@@ -45,7 +45,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use pill_proto::{Millis, NodeId, SandboxProvider, SandboxProviderId, ThreadId};
@@ -1241,6 +1241,63 @@ impl Drop for JobGuard {
 impl std::fmt::Debug for JobGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("JobGuard").field("thread", &self.thread).finish()
+    }
+}
+
+/// The hub's sandbox links as a part they hold in turn knows them: set once
+/// as the hub starts, and held weakly, as the hub alone keeps them. Never
+/// set and gone are told apart: whether a thread runs in a cloud sandbox, or
+/// a sandbox is a thread's, is "no" where the hub runs none, and not known
+/// once the hub that did is gone.
+#[derive(Default)]
+pub(crate) struct HeldLinks(OnceLock<Weak<SandboxLinks>>);
+
+impl HeldLinks {
+    /// Set once: a later one changes nothing.
+    pub(crate) fn set(&self, links: &Arc<SandboxLinks>) {
+        let _ = self.0.set(Arc::downgrade(links));
+    }
+
+    /// The links. `Ok(None)`: never set, so this hub runs no thread in a
+    /// cloud sandbox (one still starting, a unit test's parts). Err: set,
+    /// and gone with their hub: whatever is weighed by them is refused.
+    pub(crate) fn now(&self) -> Result<Option<Arc<SandboxLinks>>, LinksGone> {
+        self.0.get().map(|links| links.upgrade().ok_or(LinksGone)).transpose()
+    }
+
+    /// The links while they are there, never set or gone alike: for what is
+    /// only shown or noted, never to weigh whether something may be read,
+    /// written or destroyed ([`HeldLinks::now`]).
+    pub(crate) fn here(&self) -> Option<Arc<SandboxLinks>> {
+        self.now().ok().flatten()
+    }
+
+    /// As once the hub that held them is gone, where none were set yet.
+    #[cfg(test)]
+    pub(crate) fn lost_for_tests(&self) {
+        assert!(self.0.set(Weak::new()).is_ok(), "set already");
+    }
+}
+
+/// The hub that held the sandbox links is gone ([`HeldLinks::now`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LinksGone;
+
+impl LinksGone {
+    /// Said to whoever asked. A transfer reads it as passing
+    /// ([`transfer_wake_passes`]): the hub that comes back takes it up.
+    pub(crate) const WHY: &str = "the hub is stopping, so its cloud sandboxes are unavailable for now: try again in a moment";
+}
+
+impl From<LinksGone> for String {
+    fn from(_: LinksGone) -> String {
+        LinksGone::WHY.into()
+    }
+}
+
+impl From<LinksGone> for pill_proto::Rejected {
+    fn from(_: LinksGone) -> pill_proto::Rejected {
+        pill_proto::Rejected::Failed { error: LinksGone::WHY.into() }
     }
 }
 

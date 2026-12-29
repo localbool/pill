@@ -576,7 +576,7 @@ impl Rows for RecordRows {
                 self.owner_only(&member, TERMINAL_OWNER_ONLY).await?;
                 // A sandbox asleep, or going to sleep with its link still
                 // up, takes none; one that runs is used from now.
-                if let Some(links) = self.places.sandbox_links() {
+                if let Some(links) = self.places.sandbox_links()? {
                     links.terminal_opening(&node)?;
                 }
                 self.files.terminals().open(req, pill_proto::terminal::TerminalOpenReq { node, cwd, cols, rows, shell }).await

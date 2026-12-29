@@ -626,7 +626,7 @@ pub async fn read(record: &Record, places: Option<&crate::places::Places>, actor
     sandbox_jobs(&mut targets, &ws.sandbox_providers, reaching.as_ref(), ws.hub_state == HubState::Running, &runs);
     let mut answer = serde_json::to_value(&targets).map_err(|err| err.to_string())?;
     answer["rev"] = json!(rev);
-    if let Some(links) = places.and_then(|p| p.sandbox_links()) {
+    if let Some(links) = places.and_then(|p| p.sandbox_links_here()) {
         model_access(&mut answer, &targets, &ws.sandbox_providers, links.model_access());
         sandbox_node(&mut answer, links.node_versions_for(seen));
     }

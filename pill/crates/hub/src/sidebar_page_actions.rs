@@ -274,10 +274,15 @@ fn contained(store: &pill_record::SqliteStore, row: &pill_proto::Thread, in_sand
 /// its row says: another thread's it helps in
 /// ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]), or its own,
 /// connected and what runs it. Never by a sandbox merely kept for it, asleep
-/// or left for a machine that has run it since.
+/// or left for a machine that has run it since. Taken to once the hub that
+/// ran the sandboxes is gone, as it is not known.
 pub(crate) fn runs_in_sandbox(way: Option<&crate::way_in::WayIn>, thread: &pill_proto::ThreadId) -> bool {
     let Some(way) = way else { return false };
-    let Some(links) = way.places.sandbox_links() else { return false };
+    let links = match way.places.sandbox_links() {
+        Ok(Some(links)) => links,
+        Ok(None) => return false,
+        Err(crate::sandbox_links::LinksGone) => return true,
+    };
     let own = || links.live(thread).is_some_and(|link| way.transcripts.view(thread).and_then(|view| view.runner()) == Some(link));
     links.helps_in_sandbox(thread) || own()
 }

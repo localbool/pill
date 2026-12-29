@@ -1610,6 +1610,19 @@ enum Unmade {
 pub struct SandboxSmoke {
     exec: Arc<dyn SmokeExec>,
     timing: SmokeTiming,
+    /// What looks again for sandboxes to destroy, where it has one
+    /// ([`sweeping_smoke`]): ended with the check.
+    sweep: Option<tokio::task::AbortHandle>,
+}
+
+/// Its sweep ends now, not when it next wakes. A sandbox it was in the middle
+/// of destroying is in the ledger still, for the next start.
+impl Drop for SandboxSmoke {
+    fn drop(&mut self) {
+        if let Some(sweep) = &self.sweep {
+            sweep.abort();
+        }
+    }
 }
 
 impl SandboxSmoke {
@@ -1618,7 +1631,7 @@ impl SandboxSmoke {
     }
 
     pub fn with_timing(exec: Arc<dyn SmokeExec>, timing: SmokeTiming) -> SandboxSmoke {
-        SandboxSmoke { exec, timing }
+        SandboxSmoke { exec, timing, sweep: None }
     }
 }
 
@@ -1754,12 +1767,17 @@ pub fn default_smoke(record: Record, keys: Arc<Keys>, data: &Path) -> Arc<dyn Sm
 
 /// As [`default_smoke`], through the hub's own `sandboxes`.
 pub fn default_smoke_with_sandboxes(record: Record, sandboxes: Arc<Sandboxes>, data: &Path) -> Arc<dyn SmokeCheck> {
-    let exec = SandboxExec::with_sandboxes(record, sandboxes, data);
+    Arc::new(sweeping_smoke(SandboxExec::with_sandboxes(record, sandboxes, data)))
+}
+
+/// The smoke check over `exec`, its sweep set going where a runtime runs.
+fn sweeping_smoke(exec: Arc<SandboxExec>) -> SandboxSmoke {
+    let mut smoke = SandboxSmoke::new(exec.clone());
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        // Held weakly between sweeps: they end with the check, and never
-        // hold the hub's record open past it.
+        // Held weakly between sweeps, besides ending with the check: a
+        // check under way holds `exec` past it, the sweep never does.
         let sweeping = Arc::downgrade(&exec);
-        runtime.spawn(async move {
+        let sweep = runtime.spawn(async move {
             let mut only_doomed = false;
             while let Some(exec) = sweeping.upgrade() {
                 exec.sweep(only_doomed).await;
@@ -1768,8 +1786,9 @@ pub fn default_smoke_with_sandboxes(record: Record, sandboxes: Arc<Sandboxes>, d
                 tokio::time::sleep(SWEEP_EVERY).await;
             }
         });
+        smoke.sweep = Some(sweep.abort_handle());
     }
-    Arc::new(SandboxSmoke::new(exec))
+    smoke
 }
 
 #[cfg(test)]
@@ -2968,6 +2987,34 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(160), "the page ran past the failover's deadline: {:?}", started.elapsed());
         let log = destroyed(&fake, 2).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "made sb-boat", "preflight sb-boat", "check sb-boat"], "{log:?}");
+    }
+
+    /// The sweep ends as its check is let go, not when it next wakes: here
+    /// what it sweeps with is held on, so nothing else would end it.
+    #[tokio::test]
+    async fn a_checks_sweep_ends_as_the_check_is_let_go() {
+        let dir = std::env::temp_dir().join(format!("pill-smoke-sweep-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let exec = SandboxExec::new(hub.record.clone(), hub.keys.clone(), &dir);
+        let smoke = sweeping_smoke(exec.clone());
+        let sweep = smoke.sweep.clone().expect("a sweep, where a runtime runs");
+        // Past its first look, waiting for its next.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!sweep.is_finished());
+        drop(smoke);
+        let ended = async {
+            while !sweep.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), ended).await.expect("its sweep ends with it");
+        drop(exec);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

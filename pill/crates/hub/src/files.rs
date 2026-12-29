@@ -333,7 +333,7 @@ pub struct Files {
     /// links: a file such a thread names is read on its sandbox's link
     /// ([`Files::sandbox_of`]), never on a machine of the owner's in its
     /// stead. Unset where the hub makes none (a unit test's files).
-    sandbox_links: std::sync::OnceLock<std::sync::Weak<crate::sandbox_links::SandboxLinks>>,
+    sandbox_links: crate::sandbox_links::HeldLinks,
     /// Tests' cloud sandboxes by thread, read before the links' own
     /// ([`Files::sandbox_of`]).
     #[cfg(test)]
@@ -652,7 +652,7 @@ impl Files {
             jobs: std::sync::OnceLock::new(),
             way: std::sync::OnceLock::new(),
             hub_data_walls: std::sync::OnceLock::new(),
-            sandbox_links: std::sync::OnceLock::new(),
+            sandbox_links: crate::sandbox_links::HeldLinks::default(),
             #[cfg(test)]
             sandbox_stub: Mutex::default(),
             winners: Mutex::new(Winners::default()),
@@ -1747,8 +1747,8 @@ impl Files {
 
     /// The threads' cloud sandboxes and their links, once made: held
     /// weakly, as they hold these files through their Git accounts.
-    pub fn set_sandbox_links(&self, links: Arc<crate::sandbox_links::SandboxLinks>) {
-        let _ = self.sandbox_links.set(Arc::downgrade(&links));
+    pub fn set_sandbox_links(&self, links: &Arc<crate::sandbox_links::SandboxLinks>) {
+        self.sandbox_links.set(links);
     }
 
     /// The cloud sandbox `thread` runs in, its own or, for a helper over
@@ -1760,19 +1760,21 @@ impl Files {
         if let Some(link) = self.sandbox_stub.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread).cloned() {
             return Some(link);
         }
-        self.sandbox_links.get()?.upgrade()?.thread_link(thread)
+        self.sandbox_links.here()?.thread_link(thread)
     }
 
     /// Whether `thread` has a cloud sandbox binding of its own, in any
-    /// state (one going or gone too).
+    /// state (one going or gone too). Taken to once the hub that ran the
+    /// sandboxes is gone, as it is not known.
     pub(crate) fn has_sandbox_binding(&self, thread: &ThreadId) -> bool {
-        self.sandbox_links.get().and_then(std::sync::Weak::upgrade).is_some_and(|links| links.binding(thread).is_some())
+        self.sandbox_links.now().map_or(true, |links| links.is_some_and(|links| links.binding(thread).is_some()))
     }
 
     /// Whether `thread` is a helper run in another thread's cloud sandbox,
-    /// over its link ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]).
+    /// over its link ([`crate::sandbox_links::SandboxLinks::helps_in_sandbox`]);
+    /// taken to once the hub that ran the sandboxes is gone.
     pub(crate) fn helps_in_sandbox(&self, thread: &ThreadId) -> bool {
-        self.sandbox_links.get().and_then(std::sync::Weak::upgrade).is_some_and(|links| links.helps_in_sandbox(thread))
+        self.sandbox_links.now().map_or(true, |links| links.is_some_and(|links| links.helps_in_sandbox(thread)))
     }
 
     /// Whether a line to `node` (a paired machine or a sandbox's link) is
@@ -2333,7 +2335,12 @@ impl Files {
         // parent's link), with no machine of its own: its file is read on
         // its sandbox's link, connected or not ([`Files::sandbox_of`]).
         let thread_sandbox = match (&thread_node, &thread) {
-            (None, Some(id)) if for_thread => self.sandbox_of(id),
+            (None, Some(id)) if for_thread => {
+                // The hub that ran the sandboxes gone, it may run in one:
+                // never read on another machine in its stead.
+                self.sandbox_links.now()?;
+                self.sandbox_of(id)
+            }
             _ => None,
         };
         let link_connected = thread_sandbox.as_ref().is_some_and(|sb| self.outbox.connected(&sb.link));

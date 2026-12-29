@@ -1100,7 +1100,7 @@ impl Hub {
             clock.clone(),
             Duration::from_millis(config.hello_ms),
             settings.clone(),
-            tools.clone(),
+            &tools,
             past.clone(),
             setup.clone(),
             files.clone(),
@@ -1219,7 +1219,7 @@ impl Hub {
         places.set_sandbox_links(&sandbox_links);
         // A file a thread in a cloud sandbox names is read there, never on
         // a machine of the owner's in its stead.
-        files.set_sandbox_links(sandbox_links.clone());
+        files.set_sandbox_links(&sandbox_links);
         // And a sandbox's folder is asked of through them before it sleeps
         // or is let go, so its unpublished commits are kept on the hub.
         sandbox_links.set_files(files.clone());
@@ -1584,7 +1584,7 @@ impl Hub {
         // Updates: the rollout in waves, the release files relayed to
         // nodes, the hub's own update.
         let fleet = fleet::Fleet::new(&config.data, &config.app_version).with_redpill(config.redpill_enabled).with_release_check(config.release_check_ms);
-        fleet.attach(record.clone(), nodes.clone());
+        fleet.attach(record.clone(), &nodes);
         nodes.set_fleet(fleet.clone());
         let _ = places.fleet.set(fleet.clone());
 
@@ -2809,7 +2809,10 @@ impl Hub {
     /// command the hub's tasks handed the record is committed before this
     /// returns, and none is handed it after; what a task had already set
     /// going off the record (a usage setting written on a blocking thread)
-    /// may still end after.
+    /// may still end after. So do the databases: the record, the transcripts
+    /// and the rest close just after this returns, as the last task and
+    /// thread that holds each lets go. Files copied raw before then may lack
+    /// what a write-ahead log still holds: wait for them to close first.
     pub async fn stop(mut self) {
         // The runner's watch first: a stop holds the runner up on purpose,
         // and that is no stall.
@@ -4667,6 +4670,17 @@ mod let_go_tests {
             ("files", of(hub.way.files.get().unwrap())),
             ("mcp", of(hub.way.mcp.get().unwrap())),
             ("notifications", of(&hub.way.lines.notifications().unwrap())),
+            ("agent_nodes", of(&hub.places.agent_nodes)),
+            ("sandboxes", of(&hub.places.sandboxes)),
+            ("dictation", of(&hub.places.dictation)),
+            ("past", of(hub.way.past.get().unwrap())),
+            ("setup", of(hub.way.setup.get().unwrap())),
+            ("decider", of(hub.way.decider.get().unwrap())),
+            ("forges", of(hub.way.forges.get().unwrap())),
+            ("page_actions", of(hub.way.page_actions.get().unwrap())),
+            ("custom_plugins", of(&hub.way.custom_plugins)),
+            ("streams", of(&hub.way.streams)),
+            ("downloads", of(&hub.way.downloads)),
         ]
     }
 
@@ -4704,6 +4718,68 @@ mod let_go_tests {
             hub.stop().await;
             tokio::task::block_in_place(|| assert_let_go(&parts, &dir));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drained, as a stop or a restart ends the hub: as let go of as one
+    /// stopped outright.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_drained_hub_lets_go_of_all_it_opened() {
+        let (dir, config, clock) = config("drained");
+        for mode in [DrainMode::Stop, DrainMode::Restart] {
+            let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+            hub.settle().await;
+            let parts = parts(&hub);
+            let written = match mode {
+                DrainMode::Stop => hub.drain(WITHIN).await,
+                DrainMode::Restart => hub.drain_for_restart(WITHIN).await,
+            };
+            assert!(written, "{mode:?}: all written in time");
+            tokio::task::block_in_place(|| assert_let_go(&parts, &dir));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part of a stopped hub something still holds no longer knows which
+    /// threads run in a cloud sandbox: each is held as one that does, never
+    /// let through to the owner's machines as one in none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_is_held_of_a_stopped_hub_takes_no_thread_for_one_in_no_sandbox() {
+        use crate::sandbox_links::LinksGone;
+        let (dir, config, clock) = config("weighed");
+        let hub = Hub::start(config, clock).await.unwrap();
+        hub.settle().await;
+        let member = hub.record.read(|store| Ok(store.all::<pill_proto::Member>()?.remove(0).id)).await.unwrap();
+        let create = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": "Build" } })).unwrap();
+        let thread: pill_proto::ThreadId = match hub.record.apply(pill_proto::Envelope::new("weighed", pill_proto::Actor::Member { member }, create)).await.unwrap().output {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let (parts, way) = (parts(&hub), hub.way.clone());
+        let files = way.files.get().unwrap().clone();
+        let gone = Some(String::from(LinksGone));
+        let run = async || crate::sidebar_page_actions::thread_may_run(&way.record, Some(&way), &thread).await;
+
+        assert!(matches!(way.places.sandbox_links(), Ok(Some(_))) && way.places.sandbox_links_here().is_some());
+        assert!(!files.has_sandbox_binding(&thread) && !files.helps_in_sandbox(&thread));
+        assert_eq!(run().await, Ok(()));
+        assert_ne!(files.writes().output_destination(&way, &thread).await.err(), gone);
+        assert_ne!(crate::deliverables::thread_reach_for(&way, &thread, "/work/a.txt").await.err(), gone);
+
+        hub.stop().await;
+        let until = Instant::now() + WITHIN;
+        while way.places.sandbox_links().is_ok() {
+            assert!(Instant::now() < until, "the links are still held");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(way.places.sandbox_links_here().is_none());
+        assert!(files.has_sandbox_binding(&thread) && files.helps_in_sandbox(&thread));
+        assert_eq!(run().await, Err(crate::sidebar_page_actions::CONTAINED_RUN.to_owned()));
+        assert_eq!(files.writes().output_destination(&way, &thread).await.err(), gone);
+        assert_eq!(crate::deliverables::thread_reach_for(&way, &thread, "/work/a.txt").await.err(), gone);
+
+        drop((way, files));
+        tokio::task::block_in_place(|| assert_let_go(&parts, &dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

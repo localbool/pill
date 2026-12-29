@@ -8389,7 +8389,7 @@ impl WayIn {
             })
             .await
             .map_err(failed)?;
-        let links = self.places.sandbox_links();
+        let links = self.places.sandbox_links()?;
         let links = links.as_ref();
         let link = if has_node { None } else { links.and_then(|links| links.thread_link(thread)) };
         // Any binding of its own counts, in whatever state (one going or
@@ -8998,7 +8998,7 @@ impl WayIn {
     /// Whether the cloud sandbox `thread` runs in is there now, its link
     /// connected: what its files are read over, and nothing else.
     fn sandbox_reachable(&self, thread: &ThreadId) -> bool {
-        let link = self.places.sandbox_links().and_then(|links| links.thread_link(thread));
+        let link = self.places.sandbox_links_here().and_then(|links| links.thread_link(thread));
         link.is_some_and(|link| self.outbox.connected(&link.link))
     }
 
@@ -9039,7 +9039,7 @@ impl WayIn {
             })
             .await
             .map_err(failed)?;
-        let links = self.places.sandbox_links();
+        let links = self.places.sandbox_links()?;
         let links = links.as_ref();
         let link = if has_node { None } else { links.and_then(|links| links.thread_link(thread)) };
         // Any binding of its own counts, in whatever state (one going or

@@ -78,7 +78,7 @@ pub struct Places {
     /// Threads in cloud sandboxes of their own, once the hub runs them
     /// ([`Places::sandbox_links`]). Held weakly: the links hold these places,
     /// and the hub ([`crate::Hub::sandbox_links`]) holds the links.
-    sandbox_links: OnceLock<std::sync::Weak<crate::sandbox_links::SandboxLinks>>,
+    sandbox_links: crate::sandbox_links::HeldLinks,
     /// The hub's jobs, once it runs them: live sandbox job counts and caps.
     pub(crate) jobs: OnceLock<Arc<crate::jobs::Jobs>>,
     /// This machine's node runs under the hub now: `/healthz`'s
@@ -202,7 +202,7 @@ impl Places {
             fleet: OnceLock::new(),
             relay_identity,
             relay: OnceLock::new(),
-            sandbox_links: OnceLock::new(),
+            sandbox_links: crate::sandbox_links::HeldLinks::default(),
             jobs: OnceLock::new(),
             local_node_on: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
@@ -242,12 +242,27 @@ impl Places {
     }
 
     /// Threads in cloud sandboxes of their own, once the hub runs them.
-    pub(crate) fn sandbox_links(&self) -> Option<Arc<crate::sandbox_links::SandboxLinks>> {
-        self.sandbox_links.get().and_then(std::sync::Weak::upgrade)
+    /// `Ok(None)`: it runs none. Err: the hub that ran them is gone, so
+    /// whose a sandbox is, or whether a thread runs in one, is not known:
+    /// what is weighed by it is refused, never let through as "in none".
+    pub(crate) fn sandbox_links(&self) -> Result<Option<Arc<crate::sandbox_links::SandboxLinks>>, crate::sandbox_links::LinksGone> {
+        self.sandbox_links.now()
+    }
+
+    /// [`Places::sandbox_links`] for what is only shown or noted: none once
+    /// the hub that ran them is gone.
+    pub(crate) fn sandbox_links_here(&self) -> Option<Arc<crate::sandbox_links::SandboxLinks>> {
+        self.sandbox_links.here()
     }
 
     pub(crate) fn set_sandbox_links(&self, links: &Arc<crate::sandbox_links::SandboxLinks>) {
-        let _ = self.sandbox_links.set(Arc::downgrade(links));
+        self.sandbox_links.set(links);
+    }
+
+    /// As once the hub that ran the sandboxes is gone.
+    #[cfg(test)]
+    pub(crate) fn lose_sandbox_links_for_tests(&self) {
+        self.sandbox_links.lost_for_tests();
     }
 
     /// Tells the record what the hub found at start.
@@ -590,7 +605,7 @@ impl Places {
             // left running and billing.
             Command::SandboxProviderRemove(a) => {
                 let ws = self.workspace().await?;
-                if let (Some(provider), Some(links)) = (ws.sandbox_providers.iter().find(|p| p.id == a.provider), self.sandbox_links()) {
+                if let (Some(provider), Some(links)) = (ws.sandbox_providers.iter().find(|p| p.id == a.provider), self.sandbox_links()?) {
                     links.provider_removed(provider).await;
                 }
                 Ok(None)
@@ -601,7 +616,7 @@ impl Places {
                 if !provider.fields.stop_action {
                     return Err(Rejected::invalid(format!("{} does not offer stopping a sandbox", provider.name)));
                 }
-                let links = self.sandbox_links();
+                let links = self.sandbox_links()?;
                 let links = links.as_ref();
                 let bound = links.and_then(|links| links.bound_thread(&provider.id, a.sandbox.trim()));
                 // A thread's sandbox stopped now (`kill`): destroyed, as an
@@ -646,7 +661,7 @@ impl Places {
                 if sandbox.is_empty() {
                     return Err(Rejected::invalid("name the sandbox to wake"));
                 }
-                let woken = match self.sandbox_links() {
+                let woken = match self.sandbox_links()? {
                     Some(links) => links.wake_sandbox(&provider, &sandbox).await,
                     None => None,
                 };
