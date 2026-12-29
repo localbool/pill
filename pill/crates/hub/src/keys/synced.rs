@@ -533,6 +533,9 @@ impl Keys {
     /// place of any write-back owed of it) and sets its provenance, both or
     /// neither. False, and neither, when no secret is kept under `name`.
     pub(crate) fn owe_upsert_as(&self, name: &str, prov: &Provenance, now: Millis) -> Result<bool, String> {
+        if prov.source_id.is_empty() {
+            return Err("a synced item names its source".into());
+        }
         let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let kept = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();

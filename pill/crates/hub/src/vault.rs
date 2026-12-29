@@ -509,6 +509,27 @@ fn totp(raw: &str) -> Result<(Zeroizing<String>, Value), String> {
     Ok((sealed, json!({ "issuer": issuer, "account": account, "digits": digits, "period": period })))
 }
 
+/// A sealed TOTP key as the `otpauth://` URI every other app reads. Refused
+/// where what is sealed is no key, or its URI would not read back as the very
+/// same one.
+pub(crate) fn totp_uri_of(sealed: &str) -> Result<Zeroizing<String>, String> {
+    use crate::file_downloads::percent_encode;
+    let (sealed, _) = totp(sealed)?;
+    let key: TotpIn = serde_json::from_str(&sealed).map_err(|_| "the kept secret is no TOTP key".to_owned())?;
+    // `issuer:account`, split at the first colon as it is read: an issuer
+    // with one of its own is told whole by its parameter alone.
+    let label = match key.issuer.as_str() {
+        "" if !key.account.contains(':') => percent_encode(&key.account),
+        issuer => format!("{}:{}", percent_encode(&issuer.replace(':', " ")), percent_encode(&key.account)),
+    };
+    let issuer = if key.issuer.is_empty() { String::new() } else { format!("&issuer={}", percent_encode(&key.issuer)) };
+    let uri = Zeroizing::new(format!("otpauth://totp/{label}?secret={}{issuer}&algorithm={}&digits={}&period={}", key.secret, key.algorithm, key.digits.unwrap_or(6), key.period.unwrap_or(30)));
+    if *totp(&uri)?.0 != *sealed {
+        return Err("the TOTP key cannot be written as an `otpauth://` address".into());
+    }
+    Ok(uri)
+}
+
 #[derive(Deserialize, Default)]
 struct CustomIn {
     #[serde(default)]

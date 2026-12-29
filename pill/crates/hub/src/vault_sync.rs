@@ -562,7 +562,8 @@ pub(crate) fn item_of(sealed: &str, external_id: &str, typed: &Typed) -> Option<
         }
         SecretKind::Totp => {
             // The canonical sealed key stands for its URI: the same key
-            // gives the same fingerprint whichever way it was written.
+            // gives the same fingerprint whichever way it was written. Never
+            // what a manager is sent ([`as_sent`]).
             Some(ExternalItem::new(external_id, label).with(|i| {
                 i.kind = SecretKind::Totp;
                 i.totp_uri = Some(sealed.to_owned());
@@ -627,8 +628,58 @@ fn urls_as_synced(salt: &[u8], urls: &[String], synced: &str) -> Option<Vec<Stri
 /// sync); every one when none were kept.
 pub(crate) fn changed_fields(salt: &[u8], item: &ExternalItem, kept: Option<&str>) -> std::collections::BTreeSet<v::ItemField> {
     let now: std::collections::BTreeMap<String, String> = serde_json::from_str(&field_hashes(salt, item)).unwrap_or_default();
-    let before: Option<std::collections::BTreeMap<String, String>> = kept.and_then(|text| serde_json::from_str(text).ok());
+    let before = hashes_noted(kept);
     v::ItemField::ALL.into_iter().filter(|field| before.as_ref().is_none_or(|before| before.get(&format!("{field:?}")) != now.get(&format!("{field:?}")))).collect()
+}
+
+/// The fingerprints of [`field_hashes`] read back; None where none were kept.
+fn hashes_noted(kept: Option<&str>) -> Option<std::collections::BTreeMap<String, String>> {
+    kept.and_then(|text| serde_json::from_str(text).ok())
+}
+
+/// Whether `field` of `item`, kept here, is all its manager could have there,
+/// as far as Pill knows: sent whole over the manager's, one that is not would
+/// erase what was never read, or never shown to the owner as lost.
+///
+/// A TOTP key alone keeps no username, password, url or note, whatever its
+/// manager has. A blank TOTP key or note may be one a pull could not read
+/// (`steam://`), or one added upstream since. And a label, a note or urls as
+/// long as they are kept at most may have been cut by a pull.
+fn held_whole(item: &ExternalItem, field: v::ItemField) -> bool {
+    use v::ItemField as F;
+    match field {
+        // One cut at a space, then trimmed, is one shorter.
+        F::Label => !item.label.trim().is_empty() && item.label.chars().count() + 1 < v::SECRET_LABEL_MOST,
+        F::TotpUri => item.totp_uri.as_deref().is_some_and(|uri| !uri.trim().is_empty()),
+        _ if item.kind == SecretKind::Totp => false,
+        F::Urls => item.urls.len() < crate::vault::LOGIN_URLS_MOST,
+        // One cut within a character is up to three bytes shorter.
+        F::Notes => item.notes.as_deref().is_some_and(|notes| !notes.is_empty() && notes.len() + 3 < crate::vault::LOGIN_NOTES_MOST),
+        F::Username | F::Password => true,
+        F::Unknown => false,
+    }
+}
+
+/// `item`, kept here as `prov` says, as a write-back sends it, and the fields
+/// of it that are written: every one of a new item; over one its manager has,
+/// those changed here since its last sync, or, where nothing was noted of
+/// that, each that Pill has whole ([`held_whole`]). The one answer for what
+/// its manager is asked to take and what it is then sent.
+///
+/// A TOTP key goes as the URI any app reads, never as it is sealed here: so it
+/// is asked of `item` as it is fingerprinted, and what it gives never is.
+fn as_sent(salt: &[u8], mut item: ExternalItem, prov: &Provenance) -> Result<(ExternalItem, BTreeSet<v::ItemField>), String> {
+    let mut fields = changed_fields(salt, &item, prov.field_hashes.as_deref());
+    if prov.external_hash.is_none() {
+        fields = v::ItemField::ALL.into();
+    } else if hashes_noted(prov.field_hashes.as_deref()).is_none() {
+        fields.retain(|field| held_whole(&item, *field));
+    }
+    if item.kind == SecretKind::Totp {
+        let sealed = Zeroizing::new(item.totp_uri.take().unwrap_or_default());
+        item.totp_uri = Some(crate::vault::totp_uri_of(&sealed)?.to_string());
+    }
+    Ok((item, fields))
 }
 
 // ------------------------------------------------------------ reconcile
@@ -1996,13 +2047,18 @@ impl WayIn {
 
     async fn vault_conflict_resolve(&self, resolve: v::VaultConflictResolve, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let name = resolve.name.trim().to_owned();
-        let prov = self.synced_as(&name)?.ok_or_else(|| Rejected::invalid(format!("`{name}` is no synced item")))?;
-        let source = self.vault_source(&prov.source_id).await?;
+        let unsynced = || Rejected::invalid(format!("`{name}` is no synced item"));
+        let prov = self.synced_as(&name)?.ok_or_else(unsynced)?;
+        let mut source = self.vault_source(&prov.source_id).await?;
         // What a write-back of it was last refused with, let go with it.
         let mut let_go = None;
         let mode = {
             // Settled under the source's run lock: never beside a sync.
             let _held = Running::wait(&source.id).await?;
+            // The source and the item as they are by then: disconnected
+            // meanwhile, its items kept, one is no source's any more, and is
+            // never given back to it.
+            source = self.vault_source(&source.id).await?;
             let _writing = self.vault_writing().await?;
             // Let go of as this waited, there is nothing left to settle.
             let prov = self.synced_as(&name)?.filter(|now| now.source_id == source.id).ok_or_else(|| Rejected::invalid(format!("`{name}` is no item of this source any more")))?;
@@ -2062,35 +2118,41 @@ impl WayIn {
                     // owner has it again, whether or not the push goes
                     // through.
                     kept.tombstoned_at = None;
-                    // Sent whole where upstream has none of it, and where it
-                    // was deleted here: often not changed here since its last
-                    // sync, it would be sent as no change at all, and the next
-                    // pull would write upstream's over it. Told by the delete
-                    // owed, as a pull since has cleared `tombstoned_at`; none
-                    // owed is taken for one, and one not read is refused.
-                    let deleted_here = self.keys.try_writeback_of(&source.id, &name).map_err(|error| Rejected::Failed { error })?.is_none_or(|queued| queued.op != "upsert");
-                    if gone_upstream || deleted_here {
+                    // Never owed unread: what is sent of it is told by what it
+                    // is, and nothing can be asked of one locked.
+                    let local = self.keys.secret_for_upkeep(&name, key).map_err(|error| if is_vault_locked_err(&error) { Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED) } else { Rejected::Failed { error } })?.ok_or_else(unsynced)?;
+                    if crate::vault::is_jit(&local) {
+                        return Err(Rejected::invalid(format!("`{name}` is fetched live from {}: no value of it is kept here to push; keep upstream's", source.provider.label())));
+                    }
+                    let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.unwrap_or_default();
+                    let local = item_of(&local, &prov.external_id, &typed).ok_or_else(|| Rejected::invalid(format!("what is kept as `{name}` is no login to push; keep upstream's")))?;
+                    let opened = open_source(&self.keys, &source.id).map_err(Rejected::invalid)?;
+                    // Sent whole, but for what Pill does not have whole
+                    // ([`as_sent`]), where upstream has none of it, where it
+                    // was deleted here, and where an edit made here was undone
+                    // since: as it was at its last sync, it would be sent as
+                    // no change at all, and the next pull would write
+                    // upstream's over it. A delete is told by the one owed, as
+                    // a pull since has cleared `tombstoned_at`; none owed is
+                    // taken for one, and one not read is refused.
+                    let deleted_here = self
+                        .keys
+                        .try_writeback_of(&source.id, &name)
+                        .map_err(|why| Rejected::Failed { error: format!("what is owed for `{name}` could not be read, so it is not pushed: {why}") })?
+                        .is_none_or(|queued| queued.op != "upsert");
+                    if gone_upstream || deleted_here || changed_fields(&opened.salt, &local, kept.field_hashes.as_deref()).is_empty() {
                         kept.field_hashes = None;
                     }
                     // One its manager would refuse is refused now, the
-                    // conflict left as it is, never owed only to fail.
-                    // Locked, it is not sent either: nothing to ask of it.
-                    if let Ok(Some(local)) = self.keys.secret_for_upkeep(&name, key) {
-                        if crate::vault::is_jit(&local) {
-                            return Err(Rejected::invalid(format!("`{name}` is fetched live from {}: no value of it is kept here to push; keep upstream's", source.provider.label())));
-                        }
-                        let typed = self.keys.secret_typed(&name).unwrap_or_default();
-                        if let Some(local) = item_of(&local, &prov.external_id, &typed) {
-                            let opened = open_source(&self.keys, &source.id).map_err(Rejected::invalid)?;
-                            // As it will be sent, still in conflict.
-                            let asked = Provenance { sync_state: SyncState::Conflict, ..kept.clone() };
-                            manager_takes_edit(&source, &name, &asked, &opened.salt, None, &local)?;
-                        }
-                    }
+                    // conflict left as it is, never owed only to fail: asked
+                    // of the very fields that will be sent, still in conflict.
+                    let (local, fields) = as_sent(&opened.salt, local, &kept).map_err(|error| Rejected::Failed { error })?;
+                    let asked = Provenance { sync_state: SyncState::Conflict, ..kept.clone() };
+                    manager_takes_fields(&source, &name, &asked, &opened.salt, &local, &local, &fields)?;
                     // Owed in place of that delete as it is there again, or
                     // neither: never there with its delete still to be sent.
                     if !self.keys.owe_upsert_as(&name, &kept, self.clock.now()).map_err(|error| Rejected::Failed { error })? {
-                        return Err(Rejected::invalid(format!("`{name}` is no synced item")));
+                        return Err(unsynced());
                     }
                     Some(v::SyncRunMode::Push)
                 }
@@ -2179,7 +2241,7 @@ impl WayIn {
         if let Some(wanted) = wanted.as_ref().filter(|_| prov.external_hash.is_some() || prov.sync_state != SyncState::Conflict) {
             let typed = self.keys.secret_typed(&name).unwrap_or_default();
             let before = kept_raw.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed));
-            manager_takes_edit(&source, &name, &prov, &opened.salt, Some(before.as_ref().unwrap_or(wanted)), wanted)?;
+            manager_takes_edit(&source, &name, &prov, &opened.salt, before.as_ref().unwrap_or(wanted), wanted)?;
         }
         let payload_hash = wanted.as_ref().map(|item| vs::item_hash(&opened.salt, item));
         let mut kept = prov.clone();
@@ -2721,9 +2783,13 @@ impl WayIn {
         // Gone upstream and made again (`push_local` on a deleted one):
         // created whole, every field.
         let create = op == WritebackOp::Upsert && prov.external_hash.is_none();
+        let (item, changed) = match op {
+            WritebackOp::Delete => (item, v::ItemField::ALL.into()),
+            WritebackOp::Upsert => as_sent(&opened.salt, item, &prov)?,
+        };
         let push = Push {
             op,
-            changed: if create || op == WritebackOp::Delete { v::ItemField::ALL.into_iter().collect() } else { changed_fields(&opened.salt, &item, prov.field_hashes.as_deref()) },
+            changed,
             item: if create { item.with(|i| i.external_id.clear()) } else { item },
             base: if create { None } else { prov.external_hash.clone() },
         };
@@ -3216,35 +3282,37 @@ fn urls_upstream(prov: &Provenance, salt: &[u8], synced: &str, before: &External
 
 /// Whether `source`'s manager takes `wanted` in place of `before`, the item
 /// as kept here until now ([`vs::VaultSyncAdapter::check_writeback_edit`]);
-/// one gone upstream, as a new item. Asked before it is kept or owed. With no
-/// `before`, `wanted` is what is kept here, sent over upstream's: where none of
-/// its last sync was noted, every field of it is.
-fn manager_takes_edit(source: &VaultSource, name: &str, prov: &Provenance, salt: &[u8], before: Option<&ExternalItem>, wanted: &ExternalItem) -> Result<(), Rejected> {
+/// one gone upstream, as a new item. Asked before it is kept or owed.
+fn manager_takes_edit(source: &VaultSource, name: &str, prov: &Provenance, salt: &[u8], before: &ExternalItem, wanted: &ExternalItem) -> Result<(), Rejected> {
+    // As last synced, where that was noted; else as kept until now.
+    let synced = prov.field_hashes.clone().unwrap_or_else(|| field_hashes(salt, before));
+    manager_takes_fields(source, name, prov, salt, before, wanted, &changed_fields(salt, wanted, Some(&synced)))
+}
+
+/// [`manager_takes_edit`], asked of the fields `changed` alone.
+fn manager_takes_fields(source: &VaultSource, name: &str, prov: &Provenance, salt: &[u8], before: &ExternalItem, wanted: &ExternalItem, changed: &BTreeSet<v::ItemField>) -> Result<(), Rejected> {
     let registry = hub_registry();
     let Some(adapter) = registry.get(source.provider) else { return Ok(()) };
     let settings = v::effective_settings(&source.settings, &source.node_settings, None);
     let taken = if prov.external_hash.is_none() {
         adapter.check_writeback_create(&settings, wanted)
     } else {
-        // As last synced, where that was noted; else as kept until now.
-        let synced = prov.field_hashes.clone().or_else(|| before.map(|before| field_hashes(salt, before)));
-        let changed = changed_fields(salt, wanted, synced.as_deref());
-        let before = before.unwrap_or(wanted);
         let mut there = before.clone();
         let mut known = true;
         if changed.contains(&v::ItemField::Urls) {
-            let urls = urls_upstream(prov, salt, synced.as_deref().unwrap_or_default(), before, wanted);
+            let synced = prov.field_hashes.clone().unwrap_or_else(|| field_hashes(salt, before));
+            let urls = urls_upstream(prov, salt, &synced, before, wanted);
             known = urls.is_some();
             there.urls = urls.unwrap_or_default();
         }
-        adapter.check_writeback_edit(&settings, &there, wanted, &changed).and_then(|()| {
+        adapter.check_writeback_edit(&settings, &there, wanted, changed).and_then(|()| {
             if known {
                 return Ok(());
             }
             // Asked as if one of upstream's were let go: a manager that takes
             // that takes any, one that does not is never sent a guess.
             there.urls = vec![SOME_URL_THERE.to_owned()];
-            adapter.check_writeback_edit(&settings, &there, wanted, &changed)
+            adapter.check_writeback_edit(&settings, &there, wanted, changed)
         })
     };
     taken.map_err(|err| {
