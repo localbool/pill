@@ -5459,11 +5459,12 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   /** How far under the pane's top the dock reaches: a turn is read from there down. */
   const DOCK = 48;
   const readDock = () => {
+    // Kept out of sight, nothing of it is read (a frame asked for before it went, too) and what it last said stands: read
+    // again as it comes back.
+    if (untrack(parked)) return;
     // The room the pane keeps for its scroll bar: the dock ends where the bubbles do, short of it.
     const gutter = scroller ? scroller.offsetWidth - scroller.clientWidth : 0;
     const none = { question: null, gutter };
-    // Kept out of sight, what it last said stands: read again as it comes back.
-    if (untrack(parked)) return;
     if (!scroller || untrack(covered)) return void setDocked(none);
     const box = scroller.getBoundingClientRect();
     const all = untrack(turns);
