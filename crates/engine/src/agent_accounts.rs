@@ -482,6 +482,54 @@ struct LockedClaude {
     _lock: zeron_harness::claude::refresh_lock::RefreshLock,
 }
 
+/// The live Claude credentials as they were read. With a warning, they are at
+/// most the credentials file's, read in the Keychain's place.
+type ClaudeRead = (Option<serde_json::Value>, Option<KeychainWarning>);
+
+/// Why the Keychain, which holds an item or may, gave no Claude login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum KeychainWarning {
+    Unanswered,
+    Denied,
+    /// What it holds is no login anyone can read, as one that was cut off.
+    Unparseable,
+    /// Its item is under another user name, which Claude Code doesn't read
+    /// and nothing here writes.
+    OtherUser,
+}
+
+impl KeychainWarning {
+    /// Whether there may be a login there that would be lost if it were
+    /// replaced: then it isn't, and the user can let it be read. In the other
+    /// cases nothing they could answer would help, so it may be.
+    fn hides_login(self) -> bool {
+        matches!(self, Self::Unanswered | Self::Denied)
+    }
+}
+
+impl std::fmt::Display for KeychainWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unanswered => {
+                "macOS Keychain didn't answer for the Claude Code login — refresh to try again."
+            }
+            Self::Denied => {
+                "A Claude Code login exists, but macOS Keychain denied access to it — \
+                 approve the prompt (choose “Always Allow”) and refresh to enable switching."
+            }
+            Self::Unparseable => {
+                "The Claude Code Keychain entry could not be parsed. Switch account or sign in \
+                 again to replace it."
+            }
+            Self::OtherUser => {
+                "The Claude Code Keychain entry is under another user name. Switch account or \
+                 sign in again to save one under yours."
+            }
+        })
+    }
+}
+
 /// Where [`AgentAccounts::write_claude_credentials`] put a login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClaudeCredsTarget {
@@ -969,7 +1017,7 @@ impl Default for ProbeEndpoints {
 struct CachedClaudeCredentials {
     store: ClaudeStore,
     account_key: String,
-    read: (Option<serde_json::Value>, Option<String>),
+    read: ClaudeRead,
     at: Instant,
 }
 
@@ -1649,12 +1697,16 @@ impl AgentAccounts {
         let was = self.read_claude_credentials(&claude.store).await;
         // Nor from a file read in the Keychain's place: what it holds may be
         // stale, and would be written over what the Keychain didn't show.
-        if let Some(warning) = &was.1 {
-            return Err(EngineError::Other(format!(
-                "Couldn't change Claude's login: {warning}"
-            )));
-        }
-        let credentials = compose_claude_credentials(&slot.credentials, was.0.as_ref());
+        let live = match was.1 {
+            None => was.0.as_ref(),
+            Some(warning) if warning.hides_login() => {
+                return Err(EngineError::Other(format!(
+                    "Couldn't change Claude's login: {warning}"
+                )));
+            }
+            Some(_) => None,
+        };
+        let credentials = compose_claude_credentials(&slot.credentials, live);
         let (oauth_account, user_id) = match &slot.claude_config {
             Some(cc) => (cc.get("oauthAccount").cloned(), cc.get("userID").cloned()),
             None => (None, None),
@@ -1697,7 +1749,7 @@ impl AgentAccounts {
     async fn replace_claude_login(
         &self,
         claude: &LockedClaude,
-        was: &(Option<serde_json::Value>, Option<String>),
+        was: &ClaudeRead,
         credentials: Option<&serde_json::Value>,
         change: impl Fn(&mut serde_json::Map<String, serde_json::Value>) + Send + Sync,
     ) -> Result<(), EngineError> {
@@ -1728,7 +1780,7 @@ impl AgentAccounts {
     async fn restore_claude_credentials(
         &self,
         claude: &LockedClaude,
-        was: &(Option<serde_json::Value>, Option<String>),
+        was: &ClaudeRead,
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] written: &serde_json::Value,
         target: ClaudeCredsTarget,
     ) -> Result<(), EngineError> {
@@ -1743,9 +1795,16 @@ impl AgentAccounts {
             },
             #[cfg(target_os = "macos")]
             ClaudeCredsTarget::Keychain => {
+                let Some(service) = &claude.store.keychain_service else {
+                    return Ok(());
+                };
                 let back = match was {
                     (Some(was), None) => was.clone(),
                     (None, None) => return self.remove_claude_credentials(claude).await,
+                    // This user had none there: Claude Code read the file.
+                    (_, Some(KeychainWarning::OtherUser)) => {
+                        return keychain::delete_credentials(service).await;
+                    }
                     // The Keychain never said what it held, so that can't be put back:
                     // signed out, rather than on another account than the one named.
                     (_, Some(_)) => {
@@ -1756,9 +1815,6 @@ impl AgentAccounts {
                         out
                     }
                 };
-                let Some(service) = &claude.store.keychain_service else {
-                    return Ok(());
-                };
                 // Its item is there now, whether or not it says so when asked again.
                 let put_back = keychain::write_credentials(service, &back.to_string()).await;
                 let Err(err) = put_back else {
@@ -1768,7 +1824,13 @@ impl AgentAccounts {
                 // name: without the item, Claude Code reads the file.
                 tracing::warn!(error = %err, "Claude login not put back in the Keychain; using Claude Code's credentials file");
                 keychain::delete_credentials(service).await?;
-                write_claude_creds_file(&claude.store, &back)
+                let written = write_claude_creds_file(&claude.store, &back);
+                if written.is_err() {
+                    // Nor is an older login the Keychain's item went before
+                    // to be the one that is read now.
+                    remove_if_exists(&claude.store.creds_file())?;
+                }
+                written
             }
         }
     }
@@ -1902,25 +1964,39 @@ impl AgentAccounts {
                             .into(),
                     ));
                 }
-                // Nor by a file read in the Keychain's place: it may be stale,
-                // and what else the Keychain holds would be written over.
-                if let Some(warning) = &was.1 {
-                    return Err(EngineError::Other(format!(
-                        "Couldn't sign Claude out: {warning}"
-                    )));
-                }
                 // Only the account login goes — machine-shared MCP/plugin
                 // OAuth in the same blob stays.
-                let credentials = was.0.clone().map(|mut credentials| {
+                let signed_out = was.0.clone().map(|mut credentials| {
                     if let Some(map) = credentials.as_object_mut() {
                         map.remove("claudeAiOauth");
                     }
                     credentials
                 });
+                // Nor by a file read in the Keychain's place: it may be stale,
+                // and what else the Keychain holds would be written over. One
+                // that holds nothing for anyone to read gets an entry without
+                // a login, which goes before the file as any other does.
+                let credentials = match was.1 {
+                    None => signed_out.clone(),
+                    Some(warning) if warning.hides_login() => {
+                        return Err(EngineError::Other(format!(
+                            "Couldn't sign Claude out: {warning}"
+                        )));
+                    }
+                    Some(_) => Some(serde_json::json!({})),
+                };
                 self.replace_claude_login(&claude, &was, credentials.as_ref(), |map| {
                     map.remove("oauthAccount");
                 })
                 .await?;
+                // Claude Code read the file while the Keychain gave it no
+                // login, so the one signed out may be there.
+                if was.1.is_some()
+                    && let Some(signed_out) = &signed_out
+                    && let Err(err) = write_claude_creds_file(&claude.store, signed_out)
+                {
+                    tracing::warn!(error = %err, "Claude login left in its credentials file, which the Keychain goes before");
+                }
             }
             HarnessId::Codex => remove_if_exists(&self.inner.config.codex_auth_file())?,
             HarnessId::Cursor => remove_if_exists(&self.inner.config.cursor_sdk_auth_file)?,
@@ -3299,7 +3375,7 @@ impl AgentAccounts {
                 store_key: None,
                 identity_known: true,
             }),
-            warning,
+            warning.map(|warning| warning.to_string()),
         )
     }
 
@@ -3417,7 +3493,7 @@ impl AgentAccounts {
         &self,
         store: &ClaudeStore,
         account_key: &str,
-    ) -> (Option<serde_json::Value>, Option<String>) {
+    ) -> ClaudeRead {
         if let Some(cached) = lock(&self.inner.claude_credentials).as_ref()
             && cached.store == *store
             && cached.account_key == account_key
@@ -3435,8 +3511,8 @@ impl AgentAccounts {
         read
     }
 
-    /// Read the live Claude credentials. `None` payload + warning ⇒ we know a
-    /// login exists but couldn't read the secret (Keychain denied us).
+    /// Read the live Claude credentials. A warning ⇒ the Keychain holds an item,
+    /// or may, that gave no login ([`KeychainWarning`]).
     ///
     /// Same precedence as Claude Code itself (2.1.x secure storage =
     /// keychain-with-plaintext-fallback): the Keychain FIRST, the
@@ -3446,10 +3522,7 @@ impl AgentAccounts {
     /// next to the live Keychain login — reading it first captured tokens
     /// that expired days ago, and every usage probe for the active account
     /// came back 401 ("Usage unavailable").
-    async fn read_claude_credentials(
-        &self,
-        store: &ClaudeStore,
-    ) -> (Option<serde_json::Value>, Option<String>) {
+    async fn read_claude_credentials(&self, store: &ClaudeStore) -> ClaudeRead {
         #[cfg(target_os = "macos")]
         if let Some(service) = &store.keychain_service {
             let (creds, warning) = keychain::read_credentials(service).await;
@@ -4137,6 +4210,11 @@ mod keychain {
     use super::*;
 
     const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
+    /// For what is left of a change once `security` has ended, or was killed:
+    /// Claude Code's lock is held meanwhile.
+    const SETTLE_TIMEOUT: Duration = Duration::from_secs(2);
+    /// The most that is read of what it said.
+    const SAID_MAX: u64 = 8 * 1024;
 
     /// Tests stand a fake `security` in (never a real Keychain).
     #[cfg(test)]
@@ -4197,8 +4275,8 @@ mod keychain {
     }
 
     /// Run what changes the Keychain: its exit code (`None`: never ran, or was
-    /// ended) and what it said. Past its time it is killed, and gone by the
-    /// time this returns, so that a dialog answered later changes nothing: the
+    /// ended) and what it said. Past its time it is killed, and waited for
+    /// ([`SETTLE_TIMEOUT`]), so that a dialog answered later changes nothing: the
     /// caller has by then left the login under the name of the one before.
     /// `security` itself saves the item once the dialog is answered, so none
     /// is saved after it. One that was done just before says so by its code.
@@ -4224,15 +4302,18 @@ mod keychain {
         match tokio::time::timeout(timeout, child.wait()).await {
             Ok(ended) => {
                 let mut said = Vec::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    let _ = stderr.read_to_end(&mut said).await;
+                if let Some(stderr) = child.stderr.take() {
+                    let mut stderr = stderr.take(SAID_MAX);
+                    let read = stderr.read_to_end(&mut said);
+                    let _ = tokio::time::timeout(SETTLE_TIMEOUT, read).await;
                 }
                 (code(ended), String::from_utf8_lossy(&said).into_owned())
             }
             Err(_) => {
                 let _ = child.start_kill();
                 let said = format!("no answer within {} seconds", timeout.as_secs());
-                (code(child.wait().await), said)
+                let ended = tokio::time::timeout(SETTLE_TIMEOUT, child.wait()).await;
+                (ended.ok().and_then(code), said)
             }
         }
     }
@@ -4275,24 +4356,13 @@ mod keychain {
     /// unanswered lookup is a warning, never "not logged in" (the caller
     /// would fall back to a possibly stale credentials file as if it were
     /// the live login).
-    pub(super) async fn read_credentials(
-        service: &str,
-    ) -> (Option<serde_json::Value>, Option<String>) {
+    pub(super) async fn read_credentials(service: &str) -> ClaudeRead {
         match lookup(service).await {
             Lookup::Present => {}
             Lookup::Absent => return (None, None),
-            Lookup::Unknown => {
-                return (
-                    None,
-                    Some(
-                        "macOS Keychain didn't answer for the Claude Code login — refresh to \
-                         try again."
-                            .into(),
-                    ),
-                );
-            }
+            Lookup::Unknown => return (None, Some(KeychainWarning::Unanswered)),
         }
-        let (ok, stdout, _) = exec(&[
+        let (code, stdout, _) = exec_code(&[
             "find-generic-password",
             "-a",
             &account(),
@@ -4301,23 +4371,51 @@ mod keychain {
             "-w",
         ])
         .await;
-        if !ok {
-            return (
-                None,
-                Some(
-                    "A Claude Code login exists, but macOS Keychain denied access to it — \
-                     approve the prompt (choose “Always Allow”) and refresh to enable switching."
-                        .into(),
-                ),
-            );
+        match code {
+            Some(0) => {}
+            // The lookup, which names no user, found another's.
+            Some(ITEM_NOT_FOUND) => return (None, Some(KeychainWarning::OtherUser)),
+            _ => return (None, Some(KeychainWarning::Denied)),
         }
-        match serde_json::from_str(stdout.trim()) {
-            Ok(creds) => (Some(creds), None),
-            Err(_) => (
-                None,
-                Some("The Claude Code Keychain entry could not be parsed.".into()),
-            ),
+        match parse_secret(stdout.trim()) {
+            Some(creds) => (Some(creds), None),
+            None => (None, Some(KeychainWarning::Unparseable)),
         }
+    }
+
+    /// The JSON of a secret as `security -w` prints it: in hex where any byte
+    /// of it isn't printable ASCII. JSON of an object is never hex itself.
+    pub(super) fn parse_secret(shown: &str) -> Option<serde_json::Value> {
+        if let Ok(value) = serde_json::from_str(shown) {
+            return Some(value);
+        }
+        let nibble = |digit: &u8| Some(char::from(*digit).to_digit(16)? as u8);
+        let bytes: Option<Vec<u8>> = shown
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| match pair {
+                [high, low] => Some((nibble(high)? << 4) | nibble(low)?),
+                _ => None,
+            })
+            .collect();
+        serde_json::from_slice(&bytes?).ok()
+    }
+
+    /// `json` in printable ASCII, so that `security -w` shows it as it is and
+    /// not in hex, which Claude Code may not read.
+    pub(super) fn printable(json: &str) -> String {
+        let mut out = String::with_capacity(json.len());
+        for c in json.chars() {
+            if c < '\u{7f}' {
+                out.push(c);
+            } else {
+                // Only ever within a string, where an escape is the same.
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+        out
     }
 
     pub(super) async fn write_credentials(service: &str, json: &str) -> Result<(), EngineError> {
@@ -4329,7 +4427,7 @@ mod keychain {
             "-s",
             service,
             "-w",
-            json,
+            &printable(json),
         ])
         .await;
         if code == Some(0) {
@@ -5926,8 +6024,11 @@ mod tests {
     /// added or deleted, for what that says), `mutes` (it is `silent` once
     /// something is added), `late` (what is added is said not to be), `asks`
     /// (the verb it names waits until it is gone, as for a dialog's answer),
-    /// `then-asks` (what `asks` is once something is added). Every verb it is
-    /// given is in `verbs`.
+    /// `then-asks` (what `asks` is once something is added), `other` (another
+    /// user name has an item too, which only a lookup that names none finds),
+    /// `lingers` (something keeps its stderr open after a change). It shows a
+    /// secret that isn't printable ASCII in hex. Every verb it is given is in
+    /// `verbs`.
     #[cfg(target_os = "macos")]
     struct FakeKeychain {
         dir: tempfile::TempDir,
@@ -5951,10 +6052,13 @@ mod tests {
                      case \"$verb\" in\n\
                      find-generic-password)\n\
                        if [ -f silent ]; then grep -q hang silent && exec sleep 5; exit 1; fi\n\
+                       [ \"$last\" = -w ] || [ ! -f other ] || exit 0\n\
                        [ -f item ] || exit 44\n\
                        [ \"$last\" = -w ] || exit 0\n\
-                       [ ! -f denied ] && cat item; exit ;;\n\
+                       [ ! -f denied ] || exit 1\n\
+                       if LC_ALL=C grep -q '[^ -~]' item; then od -An -v -tx1 item | tr -d ' \\n'; else cat item; fi; exit ;;\n\
                      esac\n\
+                     if [ -f lingers ]; then sleep 20 & fi\n\
                      while grep -qs \"$verb\" asks; do sleep 0.05; done\n\
                      [ ! -f readonly ] || {{ cat readonly >&2; exit 1; }}\n\
                      case \"$verb\" in\n\
@@ -6014,6 +6118,16 @@ mod tests {
             (identity, slot)
         }
 
+        /// Have the Keychain hold nothing that can be read: an entry that was
+        /// cut off, or another user name's alone.
+        fn set_unusable(&self, state: &str) {
+            match state {
+                "cut off" => self.set("item", r#"{"claudeAiOauth":{"refreshToken":"li"#),
+                "other" => self.set("other", ""),
+                _ => unreachable!("{state}"),
+            }
+        }
+
         /// What the item and the credentials file hold.
         fn held(&self) -> [Option<serde_json::Value>; 2] {
             [self.at("item"), self.config.claude_creds_file()].map(|file| read_json(&file))
@@ -6024,11 +6138,7 @@ mod tests {
         }
 
         /// Replace the login by `new` where its identity file can't be.
-        async fn replace_in_vain(
-            &self,
-            was: &(Option<serde_json::Value>, Option<String>),
-            new: &serde_json::Value,
-        ) {
+        async fn replace_in_vain(&self, was: &ClaudeRead, new: &serde_json::Value) {
             let claude = self.accounts.lock_claude().await.unwrap();
             let file = &self.config.claude_config_file;
             let refused = self
@@ -6265,6 +6375,197 @@ mod tests {
             let verbs = std::fs::read_to_string(fake.at("verbs")).unwrap();
             assert!(!verbs.contains("add-generic-password"), "{flag}: {verbs}");
         }
+    }
+
+    /// An entry no one can read (cut off, or another user name's) stops no
+    /// switch, re-login or first login, which replace it: without a stale
+    /// file's MCP logins, and with the file left as it was.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_replaces_a_keychain_entry_that_can_not_be_read() {
+        for state in ["cut off", "other"] {
+            for stale in [true, false] {
+                for how in ["switch", "re-login", "first login"] {
+                    let case = format!("{state}, {how}, stale file: {stale}");
+                    let fake = FakeKeychain::new().await;
+                    let old = serde_json::json!({
+                        "claudeAiOauth": { "refreshToken": "old" }, "mcpOAuth": "stale"
+                    });
+                    fake.set_unusable(state);
+                    if stale {
+                        fake.write_file(&old);
+                    }
+                    let (_, saved) = fake.live_beside_saved();
+                    let expires = now_ms() + 3_600_000;
+                    let login = match how {
+                        "switch" => saved,
+                        _ => login_tests::claude_slot("acct-a", "a@example.com", "rt-a", expires),
+                    };
+                    if how == "first login" {
+                        std::fs::remove_file(&fake.config.claude_config_file).unwrap();
+                    }
+                    let listed = fake.accounts.list(false).await.unwrap();
+                    assert_eq!(listed.warnings.len(), usize::from(how != "first login"));
+                    if how == "switch" {
+                        let switched = fake.accounts.activate(HarnessId::ClaudeCode, &login.id);
+                        switched.await.expect(&case);
+                    } else {
+                        fake.accounts.adopt_if_live(&login).await.expect(&case);
+                    }
+                    let left = [Some(login.credentials.clone()), stale.then_some(old)];
+                    assert_eq!(fake.held(), left, "{case}");
+                    let store = fake.config.claude_store();
+                    assert_eq!(store.account_key(), Some(login.account_key), "{case}");
+                    let read = fake.accounts.read_claude_credentials(&store).await;
+                    assert_eq!(read, (Some(login.credentials), None), "{case}");
+                }
+            }
+        }
+    }
+
+    /// Where the identity can't be replaced after all, the new login goes from
+    /// there again: another user name's leaves the file to be read as it was,
+    /// one that was cut off stays signed out.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_is_not_left_in_place_of_an_entry_that_can_not_be_read() {
+        let out = serde_json::json!({ "mcpOAuth": 1 });
+        for (state, left) in [("cut off", Some(out)), ("other", None)] {
+            let fake = FakeKeychain::new().await;
+            let old = keychain_login("old");
+            fake.set_unusable(state);
+            fake.write_file(&old);
+            let store = fake.config.claude_store();
+            let was = fake.accounts.read_claude_credentials(&store).await;
+            assert_eq!((&was.0, was.1.is_some()), (&Some(old.clone()), true));
+            fake.replace_in_vain(&was, &keychain_login("new")).await;
+            assert_eq!(fake.held(), [left, Some(old)], "{state}");
+        }
+    }
+
+    /// Nor does it stop a sign-out, after which no login is left, there or in
+    /// the file Claude Code read in its place, whose MCP logins stay there.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_sign_out_goes_past_a_keychain_entry_that_can_not_be_read() {
+        for state in ["cut off", "other"] {
+            for stale in [true, false] {
+                let case = format!("{state}, stale file: {stale}");
+                let fake = FakeKeychain::new().await;
+                fake.set_unusable(state);
+                if stale {
+                    fake.write_file(&keychain_login("old"));
+                }
+                fake.live_beside_saved();
+                // By the way the account is removed.
+                let id = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+                let forgotten = fake.accounts.forget(HarnessId::ClaudeCode, &id).await;
+                let listed = forgotten.expect(&case);
+                assert!(listed.accounts.iter().all(|row| row.id != id), "{case}");
+                let left = stale.then(|| serde_json::json!({ "mcpOAuth": 1 }));
+                assert_eq!(fake.held(), [Some(serde_json::json!({})), left], "{case}");
+                assert_eq!(fake.config.claude_store().account_key(), None, "{case}");
+            }
+        }
+    }
+
+    /// A login with a letter that isn't ASCII, which `security` shows in hex,
+    /// is read, and written so that it is shown as it is.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_login_shown_in_hex_is_read() {
+        let fake = FakeKeychain::new().await;
+        let mut live = keychain_login("live");
+        live["mcpOAuth"] = serde_json::json!({ "café 🐝": "\u{7f}" });
+        fake.set("item", &live);
+        let (_, slot) = fake.live_beside_saved();
+        let store = fake.config.claude_store();
+        let read = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(read, (Some(live.clone()), None));
+        let switched = fake.accounts.activate(HarnessId::ClaudeCode, &slot.id);
+        switched.await.unwrap();
+        let mut wanted = slot.credentials.clone();
+        wanted["mcpOAuth"] = live["mcpOAuth"].clone();
+        assert_eq!(fake.held(), [Some(wanted), None]);
+        let raw = std::fs::read(fake.at("item")).unwrap();
+        assert!(raw.iter().all(|byte| (b' '..=b'~').contains(byte)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_secret_is_parsed_as_it_is_or_in_hex() {
+        let wanted = serde_json::json!({ "a": "é" });
+        let hex = "7b2261223a22c3a9227d";
+        let upper = hex.to_uppercase();
+        for shown in [r#"{"a":"é"}"#, r#"{"a":"\u00e9"}"#, hex, upper.as_str()] {
+            let parsed = keychain::parse_secret(shown);
+            assert_eq!(parsed, Some(wanted.clone()), "{shown}");
+        }
+        // Cut off, an odd digit, no UTF-8, no hex, nothing.
+        let cut = &hex[..hex.len() - 2];
+        let not_text = "7b2261223a22c3227d";
+        for shown in [r#"{"a":"#, cut, &hex[1..], not_text, "é", "zz", ""] {
+            assert_eq!(keychain::parse_secret(shown), None, "{shown}");
+        }
+    }
+
+    /// What `security` said is waited for no longer than a moment once it has
+    /// ended, and not read without end.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_change_that_ended_is_not_waited_for() {
+        let fake = FakeKeychain::new().await;
+        fake.set("item", "{}");
+        fake.set("readonly", "no".repeat(10_000));
+        fake.set("lingers", "");
+        let claude = fake.accounts.lock_claude().await.unwrap();
+        let began = Instant::now();
+        let refused = fake.accounts.remove_claude_credentials(&claude).await;
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("Keychain delete failed: nono"), "{err}");
+        assert!(err.len() < 9_000, "{}", err.len());
+        fake.set("readonly", "refused");
+        let began = Instant::now();
+        let refused = fake.accounts.remove_claude_credentials(&claude).await;
+        assert!(began.elapsed() < Duration::from_secs(10));
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("Keychain delete failed: refused"), "{err}");
+    }
+
+    /// Where the login can't go in the file either, an older one that is there
+    /// isn't left to be read in the Keychain's place.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn an_older_file_is_not_uncovered_by_a_login_that_is_not_put_back() {
+        let fake = FakeKeychain::new().await;
+        // So deep that the file can be there, and the longer name it is
+        // written by first can't: for no user, root neither.
+        let deep = libc::PATH_MAX as usize - 1 - "/.credentials.json".len();
+        let mut dir = fake.dir.path().canonicalize().unwrap();
+        while dir.as_os_str().len() + 1 < deep {
+            let left = deep - dir.as_os_str().len() - 1;
+            dir.push("d".repeat(left.min(200)));
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut claude = fake.accounts.lock_claude().await.unwrap();
+        claude.store.sign_in_dir = dir;
+        let file = claude.store.creds_file();
+        std::fs::write(&file, keychain_login("stale").to_string()).unwrap();
+        let new = keychain_login("new");
+        fake.set("item", &new);
+        fake.set("asks", "add-generic-password");
+        fake.hurry();
+        let was = (Some(keychain_login("old")), None);
+        let put_back = fake.accounts.restore_claude_credentials(
+            &claude,
+            &was,
+            &new,
+            ClaudeCredsTarget::Keychain,
+        );
+        assert!(put_back.await.is_err());
+        assert!(!file.exists());
+        assert_eq!(fake.held(), [None, None]);
     }
 
     /// The file goes though the Keychain won't delete its item, which is said.
