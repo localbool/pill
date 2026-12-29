@@ -287,8 +287,13 @@ mod tests {
         let args = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         let url = format!("http://{there}/mcp");
         assert_eq!(closed_app(&args(&["--transport=streamablehttp", &url])).await, None, "open");
-        drop(open);
-        assert_eq!(closed_app(&args(&["--transport=streamablehttp", &url])).await, Some(there.to_string()), "closed");
+        // Bound and never listening: a connection there is refused, and the
+        // port is no one else's to take while it is asked.
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
+        bound.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let nobody = bound.local_addr().unwrap();
+        assert_eq!(closed_app(&args(&["--transport=streamablehttp", &format!("http://{nobody}/mcp")])).await, Some(nobody.to_string()), "closed");
+        drop(bound);
         assert_eq!(closed_app(&args(&["--stdio", "127.0.0.1", "http://192.0.2.1:9/mcp", "file:///127.0.0.1"])).await, None, "none of this machine's");
     }
 

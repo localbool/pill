@@ -1115,17 +1115,53 @@ impl Drop for Session {
     }
 }
 
-/// Calls by their caller's id: each one's number, and where it is told of
-/// its cancel.
-type Calls = Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>;
+/// Calls by their caller's id ([`McpHost::hold_call`]). Taken after `table`,
+/// never before.
+type Calls = Mutex<HashMap<String, Held>>;
+
+/// A call that may still be stopped.
+struct Held {
+    /// Its number, so only its own hold lets it go.
+    number: u64,
+    /// The session it opens, where it holds an `initialize` request: a close
+    /// of that session stops it too.
+    opens: Option<Key>,
+    /// Set as it is stopped: a session it opens is never kept after
+    /// ([`stopped`]).
+    over: Arc<AtomicBool>,
+    told: oneshot::Sender<Stop>,
+}
+
+impl Held {
+    fn stop(self, why: Stop) {
+        self.over.store(true, Ordering::Release);
+        let _ = self.told.send(why);
+    }
+}
+
+/// Why a call was stopped.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// Its caller no longer waits for it ([`McpHost::cancel`]).
+    Cancelled,
+    /// The session it was opening was closed ([`McpHost::close`]).
+    Closed,
+}
+
+/// Whether the call `over` is of was stopped. Asked under the table's hold,
+/// as a session is kept: a close either finds the session there, or stopped
+/// its opening before.
+fn stopped(over: Option<&AtomicBool>) -> bool {
+    over.is_some_and(|over| over.load(Ordering::Acquire))
+}
 
 /// The servers this node hosts, and every session with them.
 #[derive(Default)]
 pub struct McpHost {
     catalog: Mutex<HashMap<McpServerId, Arc<Hosted>>>,
     table: Mutex<Table>,
-    /// Calls under way by their caller's id, for a cancel: each told once
-    /// it is no longer waited for (its number, so only its own goes).
+    /// Calls under way by their caller's id, for a cancel, and for a close
+    /// of the session one opens.
     calls: Arc<Calls>,
     call_numbers: AtomicU64,
     sweeping: OnceLock<()>,
@@ -1239,6 +1275,13 @@ impl McpHost {
     #[cfg(test)]
     pub(crate) fn held_and_spawned(&self) -> (usize, u64) {
         (self.calls.lock().unwrap().len(), self.spawned.load(Ordering::Relaxed))
+    }
+
+    /// How many processes run now, those still starting (their `initialize`
+    /// not yet answered) too: [`McpHost::live_sessions`] leaves those out.
+    #[cfg(test)]
+    pub(crate) fn processes(&self) -> usize {
+        self.table().live_count()
     }
 
     /// How many harness sessions are virtual now: no process.
@@ -1560,7 +1603,9 @@ impl McpHost {
     }
 
     /// Ends `thread`'s sessions with `server`, virtual and live: the one
-    /// `session_id` names, or every one.
+    /// `session_id` names, or every one. One still opening is stopped where
+    /// it waits, and never kept ([`stopped`]): the hub's close may be the
+    /// very next frame after its opening. Says how many open ones ended.
     pub fn close(&self, thread: &ThreadId, server: &McpServerId, session_id: Option<&str>) -> usize {
         let (ended, count) = {
             let mut table = self.table();
@@ -1571,6 +1616,9 @@ impl McpHost {
             let only_virtual = virtuals.iter().filter(|key| !gone.contains(key)).count();
             for key in &virtuals {
                 table.virtuals.remove(key);
+            }
+            for (_, opening) in self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extract_if(|_, held| held.opens.as_ref().is_some_and(picked)) {
+                opening.stop(Stop::Closed);
             }
             let count = ended.len() + only_virtual;
             (ended, count)
@@ -1585,25 +1633,28 @@ impl McpHost {
     /// waits on (an answer, a session starting, a discovery), and what it
     /// started and was not answered ends.
     pub fn cancel(&self, call_id: &str) {
-        let told = self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(call_id);
-        if let Some((_, told)) = told {
-            let _ = told.send(());
+        let held = self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(call_id);
+        if let Some(held) = held {
+            held.stop(Stop::Cancelled);
         }
     }
 
-    /// `message`, sent under its caller's `call_id`, may be cancelled from
-    /// now on ([`McpHost::cancel`]), before it is run ([`McpHost::run_call`])
-    /// as well: one whose running is left to a task is held first, so a
-    /// cancel right behind it is never lost. None when it holds no request:
-    /// nothing waits on it.
-    pub fn hold_call(&self, call_id: &str, message: &Value) -> Option<HeldCall> {
+    /// `message` for `key`'s session, sent under its caller's `call_id`, may
+    /// be cancelled from now on ([`McpHost::cancel`]), and, where it opens
+    /// the session, stopped by its close ([`McpHost::close`]), before it is
+    /// run ([`McpHost::run_call`]) as well: one whose running is left to a
+    /// task is held first, so a cancel or a close right behind it is never
+    /// lost. None when it holds no request: nothing waits on it.
+    pub fn hold_call(&self, key: &Key, call_id: &str, message: &Value) -> Option<HeldCall> {
         if request_ids(message).is_empty() {
             return None;
         }
         let number = self.call_numbers.fetch_add(1, Ordering::Relaxed);
-        let (to, told) = oneshot::channel::<()>();
-        self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(call_id.to_owned(), (number, to));
-        Some(HeldCall { calls: self.calls.clone(), call_id: call_id.to_owned(), number, told })
+        let (to, told) = oneshot::channel();
+        let over = Arc::new(AtomicBool::new(false));
+        let held = Held { number, opens: opens(message).then(|| key.clone()), over: over.clone(), told: to };
+        self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(call_id.to_owned(), held);
+        Some(HeldCall { calls: self.calls.clone(), call_id: call_id.to_owned(), number, over, told })
     }
 
     /// One message for `key`'s session: written to its server, and, when it
@@ -1615,25 +1666,34 @@ impl McpHost {
     /// where the server's own messages for a session go once it is live.
     /// Every word said of a failure is held to [`redact`].
     pub async fn call(&self, key: Key, call_id: Option<&str>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
-        let held = call_id.and_then(|call_id| self.hold_call(call_id, &message));
+        let held = call_id.and_then(|call_id| self.hold_call(&key, call_id, &message));
         self.run_call(key, held, message, notices).await
     }
 
     /// [`McpHost::call`], for a message whose cancel is `held` already
-    /// ([`McpHost::hold_call`]): one cancelled before this runs starts
-    /// nothing.
+    /// ([`McpHost::hold_call`]): one stopped before this runs starts nothing.
+    /// An `initialize` whose session was closed is answered
+    /// [`MCP_SESSION_GONE`], as any message for a closed one: a caller that
+    /// still may opens it again (its server's sign-in changed). Never a
+    /// batch: what else it holds may have run, and is not to run twice.
     pub async fn run_call(&self, key: Key, held: Option<HeldCall>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
         let Some(mut held) = held else {
-            return self.call_now(key, message, notices).await;
+            return self.call_now(key, message, notices, None).await;
         };
+        let alone = message.is_object();
+        let over = held.over.clone();
         tokio::select! {
             biased;
-            () = held.cancelled() => Err(ENDED.to_owned()),
-            done = self.call_now(key, message, notices) => done,
+            why = held.stopped() => Err(match why {
+                Stop::Closed if alone => MCP_SESSION_GONE.to_owned(),
+                Stop::Closed | Stop::Cancelled => ENDED.to_owned(),
+            }),
+            done = self.call_now(key, message, notices, Some(&over)) => done,
         }
     }
 
-    async fn call_now(&self, key: Key, message: Value, notices: Notices) -> Result<Option<Value>, String> {
+    /// `over`: whether it was stopped meanwhile ([`stopped`]).
+    async fn call_now(&self, key: Key, message: Value, notices: Notices, over: Option<&AtomicBool>) -> Result<Option<Value>, String> {
         self.over_sign_out(&key.1, self.wait_for(&message)).await?;
         let hosted = self.hosted(&key.1).ok_or_else(|| NOT_HOSTED.to_owned())?;
         let (live, virt) = {
@@ -1650,10 +1710,10 @@ impl McpHost {
             return Err(MCP_SESSION_GONE.to_owned());
         }
         if message.is_object() {
-            return self.open_virtual(&key, &hosted, message, notices).await;
+            return self.open_virtual(&key, &hosted, message, notices, over).await;
         }
         // A batch that opens it: live at once.
-        self.open_direct(&key, &hosted, message, notices).await
+        self.open_direct(&key, &hosted, message, notices, over).await
     }
 
     /// `message` written to a live `session`, its requests' answers waited
@@ -1745,8 +1805,8 @@ impl McpHost {
 
     /// A virtual session opened by the harness's `initialize`: answered
     /// with what its server said (asked once if not kept), the session kept
-    /// only when it answered with a result.
-    async fn open_virtual(&self, key: &Key, hosted: &Arc<Hosted>, init: Value, notices: Notices) -> Result<Option<Value>, String> {
+    /// only when it answered with a result, and its opening was not stopped.
+    async fn open_virtual(&self, key: &Key, hosted: &Arc<Hosted>, init: Value, notices: Notices, over: Option<&AtomicBool>) -> Result<Option<Value>, String> {
         let answer = self.discover_init(hosted, &init).await?;
         if !succeeded(&answer) {
             return Ok(Some(answer));
@@ -1761,6 +1821,9 @@ impl McpHost {
         });
         let ended = {
             let mut table = self.table();
+            if stopped(over) {
+                return Err(MCP_SESSION_GONE.to_owned());
+            }
             let mut ended = Self::room_for(&mut table, key)?;
             if table.virtuals.keys().filter(|k| *k != key).count() >= VIRTUAL_SESSIONS_MOST {
                 let oldest = table.virtuals.iter().filter(|(k, v)| *k != key && !v.going_live()).max_by_key(|(_, v)| v.idle_for()).map(|(k, _)| k.clone());
@@ -1927,10 +1990,11 @@ impl McpHost {
 
     /// `starting` kept as `key`'s live session, in place of its virtual one
     /// (when `virt`, only while it is still that one: one closed meanwhile
-    /// is not made live). Nor is one started before its server changed or
+    /// is not made live), nor one whose opening was stopped (`over`,
+    /// [`stopped`]). Nor is one started before its server changed or
     /// its profile signed in or out: it is ended here, never kept unused
     /// with what it holds in memory.
-    fn keep_live(&self, key: &Key, mut starting: Starting<'_>, virt: Option<&Arc<Virtual>>) -> Result<Arc<Session>, String> {
+    fn keep_live(&self, key: &Key, mut starting: Starting<'_>, virt: Option<&Arc<Virtual>>, over: Option<&AtomicBool>) -> Result<Arc<Session>, String> {
         let (session, old) = {
             // Held until it is kept: a change made meanwhile finds it there
             // ([`Self::evict_stale`], the same order).
@@ -1939,6 +2003,9 @@ impl McpHost {
                 return Err(MCP_SESSION_GONE.to_owned());
             }
             let mut table = self.table();
+            if stopped(over) {
+                return Err(ENDED.to_owned());
+            }
             if let Some(virt) = virt
                 && !table.virtuals.get(key).is_some_and(|held| Arc::ptr_eq(held, virt))
             {
@@ -1997,7 +2064,7 @@ impl McpHost {
 
     /// A batch that opens `key`'s session (or a test): live at once, kept
     /// only once its `initialize` is answered with a result.
-    async fn open_direct(&self, key: &Key, hosted: &Arc<Hosted>, message: Value, notices: Notices) -> Result<Option<Value>, String> {
+    async fn open_direct(&self, key: &Key, hosted: &Arc<Hosted>, message: Value, notices: Notices, over: Option<&AtomicBool>) -> Result<Option<Value>, String> {
         let ended = {
             let mut table = self.table();
             Self::room_for(&mut table, key)?
@@ -2008,7 +2075,7 @@ impl McpHost {
         let init_id = init_request_id(&message);
         let (starting, answer) = self.start_live(hosted, Phase::Direct, owner_thread(&key.0), message, notices, Instant::now()).await?;
         if init_answered(&answer, init_id.as_ref()) {
-            self.keep_live(key, starting, None)?;
+            self.keep_live(key, starting, None, over)?;
             self.start_sweeping();
         }
         Ok(Some(answer))
@@ -2041,7 +2108,7 @@ impl McpHost {
         if let (Some(initialized), Some(session)) = (initialized, starting.session.clone()) {
             self.forward(&session, hosted, initialized).await?;
         }
-        self.keep_live(key, starting, Some(virt))
+        self.keep_live(key, starting, Some(virt), None)
     }
 
     /// The one making of a server's discovery session under a protocol
@@ -2817,7 +2884,7 @@ impl McpHost {
 
     async fn try_server(&self, key: &Key, hosted: &Arc<Hosted>, quiet: Notices) -> Result<u32, String> {
         let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": TEST_VERSION, "capabilities": {}, "clientInfo": { "name": "pill-hub-test", "version": "1" } } });
-        let said = self.open_direct(key, hosted, init, quiet.clone()).await?.unwrap_or(Value::Null);
+        let said = self.open_direct(key, hosted, init, quiet.clone(), None).await?.unwrap_or(Value::Null);
         if let Some(error) = said.get("error") {
             return Err(format!("`initialize` failed: {}", rpc_error(error)));
         }
@@ -2944,23 +3011,25 @@ impl Drop for Counted<'_> {
     }
 }
 
-/// A call that may be cancelled ([`McpHost::hold_call`]), its cancel let go
+/// A call that may be stopped ([`McpHost::hold_call`]), its hold let go
 /// as it is dropped, run or not (only its own: another call may have taken
 /// its id since).
 pub struct HeldCall {
     calls: Arc<Calls>,
     call_id: String,
     number: u64,
-    told: oneshot::Receiver<()>,
+    over: Arc<AtomicBool>,
+    told: oneshot::Receiver<Stop>,
 }
 
 impl HeldCall {
-    /// Once it is cancelled.
-    async fn cancelled(&mut self) {
-        if (&mut self.told).await.is_err() {
-            // Its cancel was taken by another call under its id: only its
+    /// Once it is stopped, and why.
+    async fn stopped(&mut self) -> Stop {
+        match (&mut self.told).await {
+            Ok(why) => why,
+            // Its hold was taken by another call under its id: only its
             // answer ends it.
-            std::future::pending::<()>().await;
+            Err(_) => std::future::pending().await,
         }
     }
 }
@@ -2968,7 +3037,7 @@ impl HeldCall {
 impl Drop for HeldCall {
     fn drop(&mut self) {
         let mut calls = self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if calls.get(&self.call_id).is_some_and(|(number, _)| *number == self.number) {
+        if calls.get(&self.call_id).is_some_and(|held| held.number == self.number) {
             calls.remove(&self.call_id);
         }
     }
@@ -4424,7 +4493,7 @@ rl.on("line", (line) => {
         assert!(succeeded(&answer));
         let session = starting.session.clone().unwrap();
         host.sign_change("example", "work", true).await.finish().await;
-        assert_eq!(host.keep_live(&key, starting, None).err().as_deref(), Some(MCP_SESSION_GONE));
+        assert_eq!(host.keep_live(&key, starting, None, None).err().as_deref(), Some(MCP_SESSION_GONE));
         assert!(!session.alive() && host.table().live.is_empty() && host.table().live_count() == 0, "ended, and its room given back");
 
         // Nor is a discovery session, by a removal's change as by a sign-out's.
@@ -5711,7 +5780,7 @@ done
     async fn direct_and_test_told(host: &Arc<McpHost>, server: &McpServerId) {
         let hosted = host.hosted(server).unwrap();
         let direct: Key = (thread_n(3), server.clone(), "d-1".into());
-        host.open_direct(&direct, &hosted, initialize(), quiet()).await.unwrap();
+        host.open_direct(&direct, &hosted, initialize(), quiet(), None).await.unwrap();
         assert_eq!(told(host, &direct).await["owner"], thread_n(3).as_str());
         host.close(&direct.0, &direct.1, None);
         let test: Key = (ThreadId::parse(TEST_THREAD).unwrap(), server.clone(), "pill-test-owner".into());

@@ -290,21 +290,25 @@ impl McpProxy {
                     }
                     return;
                 };
-                // Held before its task is spawned: its cancel may be the
-                // very next frame, taken before that task first runs.
-                let held = self.host.hold_call(&req.call_id, &req.message);
+                // Held before its task is spawned: its cancel, or its
+                // session's close, may be the very next frame, taken before
+                // that task first runs.
+                let key: Key = (req.thread.clone(), req.server.clone(), req.session_id.clone().unwrap_or_default());
+                let held = self.host.hold_call(&key, &req.call_id, &req.message);
                 let me = self.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
-                    me.host_req(req, held).await;
+                    me.host_req(key, req, held).await;
                 });
             }
             HubFrame::McpProxyCancel(cancel) => self.host.cancel(&cancel.call_id),
             HubFrame::McpProxyClose(close) => {
-                self.host.close(&close.thread, &close.server, close.session_id.as_deref());
+                // Taken away first: an opening the close stops is not made
+                // again ([`Self::send_one`]).
                 if close.session_id.is_none() {
                     self.revoke(&close.thread, &close.server);
                 }
+                self.host.close(&close.thread, &close.server, close.session_id.as_deref());
             }
             HubFrame::McpTest(test) => {
                 let me = self.clone();
@@ -331,8 +335,8 @@ impl McpProxy {
     /// A message the hub passed on for a server this node hosts: answered
     /// under the hub's call id when it holds requests (its own to say);
     /// the server's own messages for the session go back through the hub.
-    /// `held`: its cancel, held as it came.
-    async fn host_req(self: Arc<Self>, req: McpProxyReq, held: Option<HeldCall>) {
+    /// `held`: held as it came, for its cancel and its session's close.
+    async fn host_req(self: Arc<Self>, key: Key, req: McpProxyReq, held: Option<HeldCall>) {
         let notices: Notices = {
             let me = Arc::downgrade(&self);
             let (thread, server, session_id) = (req.thread.clone(), req.server.clone(), req.session_id.clone());
@@ -343,7 +347,6 @@ impl McpProxy {
             })
         };
         let expects = expects_reply(&req.message);
-        let key: Key = (req.thread.clone(), req.server.clone(), req.session_id.clone().unwrap_or_default());
         let done = self.host.run_call(key, held, req.message, notices).await;
         if !expects {
             return;
@@ -365,7 +368,13 @@ impl McpProxy {
             // opening is given the manifest's safety notes here, as the hub
             // gives every one it proxies (itm_01MABXYEQEFM9C7ABS5ZA7N9M2 M1).
             let notes: &[String] = if pill_proto::is_mcp_init_request(&message) { &given.safety_notes } else { &[] };
-            return match self.host.call(key.clone(), Some(&call), message, notices.clone()).await {
+            // Held, then looked up once more: a server taken away meanwhile
+            // is refused here, or its close finds this held and stops it.
+            let held = self.host.hold_call(key, &call, &message);
+            if self.given(&key.0, &key.1).is_none() {
+                return Err(Failed::Error(MCP_ACCESS_DENIED, NOT_GIVEN.to_owned()));
+            }
+            return match self.host.run_call(key.clone(), held, message, notices.clone()).await {
                 Ok(Some(mut answer)) if !notes.is_empty() => {
                     pill_proto::attach_mcp_initialize_safety_notes(&mut answer, notes);
                     Ok(Some(answer))
@@ -446,6 +455,8 @@ impl McpProxy {
                 };
                 match self.send_one(given, key, initialize, notices).await {
                     Ok(Some(answer)) if answer.get("error").is_none() => {}
+                    // Closed because it was taken away: said so.
+                    Err(Failed::Error(MCP_ACCESS_DENIED, why)) => return Err(Failed::Error(MCP_ACCESS_DENIED, why)),
                     Ok(_) | Err(_) => return Err(Failed::Error(MCP_HOST_OFFLINE, NOT_REOPENED.to_owned())),
                 }
                 if let Some(initialized) = initialized {
@@ -1285,6 +1296,7 @@ mod tests {
         let hung = pill_proto::McpHostSpec { id: server_id(), name: "docs".into(), transport: pill_proto::McpTransport::Stdio { command: "sh".into(), args: vec!["-c".into(), "cat >/dev/null".into()], cwd: None, env: Default::default() }, secrets: Default::default(), integration: None };
         here.host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![hung] });
         let local = ResolvedMcpServer { id: server_id(), name: "docs".into(), local: true, integration: None, safety_notes: Vec::new() };
+        here.set_turn(&thread(), vec![local.clone()]);
         assert_eq!(
             here.send_one(&local, &key, init(), &quiet).await,
             Err(Failed::Error(MCP_HOST_OFFLINE, crate::mcp_host::TOO_SLOW.to_owned())),
@@ -1381,6 +1393,7 @@ mod tests {
         proxy.send_to(Box::new(|_| panic!("nothing goes to the hub for a local server")));
         hosting(&proxy);
         let noted = ResolvedMcpServer { id: server_id(), name: "openscad".into(), local: true, integration: Some("openscad".into()), safety_notes: vec!["Ask before\nexporting.".into(), "  ".into(), "Never overwrite files.".into()] };
+        proxy.set_turn(&thread(), vec![noted.clone()]);
         let key: Key = (thread(), server_id(), "mcps-a".into());
         let opening = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
         let opened = proxy.send_one(&noted, &key, opening.clone(), &quiet).await.unwrap().expect("an answer");
@@ -1599,6 +1612,152 @@ mod tests {
         }
         assert_eq!(proxy.host.held_and_spawned(), (0, 0), "no cancel kept, no process started");
         assert_eq!((proxy.host.open_sessions(), proxy.host.live_sessions()), (0, 0), "nothing left of them");
+    }
+
+    /// #87948: a close that is the very next frame after the request that
+    /// opens its session stops that opening: no session is kept, and no
+    /// process left or even started.
+    #[tokio::test]
+    async fn a_close_right_behind_an_opening_leaves_no_session() {
+        closed_right_behind(false).await;
+    }
+
+    /// The same for a batch, whose session would be live at once: a process
+    /// each.
+    #[tokio::test]
+    async fn a_close_right_behind_a_batch_opening_leaves_no_process() {
+        closed_right_behind(true).await;
+    }
+
+    async fn closed_right_behind(batch: bool) {
+        const OPENINGS: usize = 10;
+        for every_one in [false, true] {
+            let how = format!("batch {batch}, every session closed {every_one}");
+            let proxy = Arc::new(McpProxy::default());
+            let (frames_tx, mut frames) = mpsc::unbounded_channel::<NodeFrame>();
+            proxy.send_to(Box::new(move |frame| frames_tx.send(frame).is_ok()));
+            hosting(&proxy);
+            let full = proxy.hosting.available_permits();
+            for n in 0..OPENINGS {
+                let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+                let message = if batch { json!([init]) } else { init };
+                let session_id = Some(format!("s-{n}"));
+                proxy.take(HubFrame::McpProxyReq(McpProxyReq { call_id: format!("h-{n}"), thread: thread(), server: server_id(), session_id: session_id.clone(), message, expects_reply: true }), false);
+                proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id: session_id.filter(|_| !every_one) }), false);
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while proxy.hosting.available_permits() != full {
+                assert!(std::time::Instant::now() < deadline, "their places let go");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!((proxy.host.open_sessions(), proxy.host.processes()), (0, 0), "{how}: nothing left of them");
+            assert_eq!(proxy.host.held_and_spawned(), (0, 0), "{how}: none held, no process started");
+            // An `initialize` alone: gone, so a caller that may opens it
+            // again; a batch, never sent twice, is not.
+            let said = if batch { crate::mcp_host::ENDED } else { MCP_SESSION_GONE };
+            for _ in 0..OPENINGS {
+                let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("each answered").unwrap();
+                let NodeFrame::McpProxyReply(reply) = frame else { panic!("{how}: {frame:?}") };
+                assert_eq!((reply.message, reply.error.as_deref()), (None, Some(said)), "{how}: {}", reply.call_id);
+            }
+        }
+    }
+
+    /// #87948: a close while an opening's process has started and not yet
+    /// answered ends that process, and leaves another session's opening alone.
+    #[tokio::test]
+    async fn a_close_ends_the_process_an_opening_waits_on_and_no_other() {
+        let proxy = Arc::new(McpProxy::default());
+        let (frames_tx, mut frames) = mpsc::unbounded_channel::<NodeFrame>();
+        proxy.send_to(Box::new(move |frame| frames_tx.send(frame).is_ok()));
+        // Never answers.
+        let spec = pill_proto::McpHostSpec { id: server_id(), name: "docs".into(), transport: pill_proto::McpTransport::Stdio { command: "sh".into(), args: vec!["-c".into(), "while IFS= read -r line; do :; done".into()], cwd: None, env: Default::default() }, secrets: Default::default(), integration: None };
+        proxy.host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec] });
+        let open = |call: &str, session: &str| {
+            let message = json!([{ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }]);
+            proxy.take(HubFrame::McpProxyReq(McpProxyReq { call_id: call.into(), thread: thread(), server: server_id(), session_id: Some(session.into()), message, expects_reply: true }), false);
+        };
+        let running = async |count: usize| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while (proxy.host.processes(), proxy.host.held_and_spawned().1) != (count, 2) {
+                assert!(std::time::Instant::now() < deadline, "{} running, not {count}; held and spawned: {:?}", proxy.host.processes(), proxy.host.held_and_spawned());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        open("h-1", "a");
+        open("h-2", "b");
+        running(2).await;
+        proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id: Some("a".into()) }), false);
+        let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await.expect("answered at once").unwrap();
+        let NodeFrame::McpProxyReply(reply) = frame else { panic!("{frame:?}") };
+        assert_eq!((reply.call_id.as_str(), reply.error.as_deref()), ("h-1", Some(crate::mcp_host::ENDED)));
+        running(1).await;
+        assert_eq!(proxy.host.held_and_spawned().0, 1, "the other's opening still waits");
+        proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id: None }), false);
+        running(0).await;
+    }
+
+    /// #87948: an opening whose answer comes as its close does, on another
+    /// thread, is never kept after that close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_opening_answered_as_its_close_comes_is_never_kept() {
+        let proxy = Arc::new(McpProxy::default());
+        proxy.send_to(Box::new(|_| true));
+        hosting(&proxy);
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        // What its server says to `initialize` is kept: every opening after
+        // is answered at once.
+        proxy.host.call((thread(), server_id(), "first".into()), None, init.clone(), Arc::new(|_| {})).await.unwrap();
+        proxy.host.close(&thread(), &server_id(), None);
+        let full = proxy.hosting.available_permits();
+        for n in 0..5000_u32 {
+            let session_id = Some(format!("s-{n}"));
+            proxy.take(HubFrame::McpProxyReq(McpProxyReq { call_id: format!("h-{n}"), thread: thread(), server: server_id(), session_id: session_id.clone(), message: init.clone(), expects_reply: true }), false);
+            // Closed a little later each time, across the opening's run.
+            for _ in 0..(n % 100) * 20 {
+                std::hint::spin_loop();
+            }
+            proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id }), false);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while proxy.hosting.available_permits() != full {
+                assert!(std::time::Instant::now() < deadline, "its place let go");
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(proxy.host.open_sessions(), 0, "opening {n} kept after its close");
+        }
+    }
+
+    /// #87948: a server hosted here, taken from its thread while a harness's
+    /// session with it opens: the opening is refused, never made again.
+    #[tokio::test]
+    async fn a_server_taken_away_while_its_local_session_opens_is_not_opened_again() {
+        let proxy = Arc::new(McpProxy::default());
+        proxy.send_to(Box::new(|_| true));
+        let spec = pill_proto::McpHostSpec { id: server_id(), name: "docs".into(), transport: pill_proto::McpTransport::Stdio { command: "sh".into(), args: vec!["-c".into(), "while IFS= read -r line; do :; done".into()], cwd: None, env: Default::default() }, secrets: Default::default(), integration: None };
+        proxy.host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec] });
+        proxy.set_turn(&thread(), vec![ResolvedMcpServer { id: server_id(), name: "docs".into(), local: true, integration: None, safety_notes: Vec::new() }]);
+        let (harness, node) = tokio::io::duplex(1 << 16);
+        let (read, write) = tokio::io::split(node);
+        let session = tokio::spawn(proxy.clone().session(thread(), server_id(), tokio::io::BufReader::new(read), write));
+        let (harness_read, mut harness_write) = tokio::io::split(harness);
+        let mut lines = tokio::io::BufReader::new(harness_read).lines();
+        harness_write.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).as_bytes()).await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while proxy.host.held_and_spawned() != (1, 1) {
+            assert!(std::time::Instant::now() < deadline, "its process started");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        proxy.take(HubFrame::McpProxyClose(McpProxyClose { thread: thread(), server: server_id(), session_id: None }), false);
+        let said = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.expect("answered at once").unwrap().unwrap();
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((said["id"].clone(), said["error"]["code"].clone(), said["error"]["message"].clone()), (json!(1), json!(MCP_ACCESS_DENIED), json!(NOT_GIVEN)));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while proxy.host.processes() != 0 {
+            assert!(std::time::Instant::now() < deadline, "its process ended");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!((proxy.host.open_sessions(), proxy.host.held_and_spawned()), (0, (0, 1)), "none started again");
+        session.abort();
     }
 
     /// #30691 §B.3: a lost session whose `initialize` fails when said again
