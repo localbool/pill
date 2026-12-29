@@ -118,6 +118,16 @@ async fn asking_tells_of_no_card_its_thread_may_not_know_of() {
         } else {
             raise(&mut agent, save()).expect("the premise: shown to it, it may ask");
         }
+        // Not read just then, one shown to it is asked for again; one kept
+        // from it is still as one not kept, and no failed read tells of it.
+        let read_again = not_read(&h, "secret_meta", "kind", ("name", "TRAVEL_CARD"));
+        let unread = refusal(&mut agent, "TRAVEL_CARD");
+        read_again();
+        if hidden {
+            assert_eq!(unread, missing, "hidden and not read, as one not kept");
+        } else {
+            assert!(unread.contains("keys.db") && !unread.contains("no card is kept"), "{unread}");
+        }
         raise(&mut mine, save()).expect("the owner's assistant is shown it");
     }
     mac.close().await;
