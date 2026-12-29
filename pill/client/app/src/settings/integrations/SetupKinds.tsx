@@ -25,7 +25,7 @@ import { hubConnectsRedirects, hubHeard, hubSaidFeatures, hubTakesSignInCodes } 
 import { LRow, LRows } from "../DetailParts";
 import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
-import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
+import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, SETUP_CALL_TIMEOUT_MS, connect, connectionOf, disconnect, hubCallbackOrigin, hubOffline, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth, within } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
 import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, inEnglishName, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
@@ -1574,6 +1574,13 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
    */
   let back: Promise<void> = Promise.resolve();
   const takeBack = () => void (back = x.takeBack().catch(() => undefined));
+  /** A step before the vendor's page opens, null where the hub leaves it unanswered: never waited on for good. */
+  const step = <T,>(p: Promise<T>) => within(p, SETUP_CALL_TIMEOUT_MS);
+  /** Such a step went unanswered: said, and what it makes if it lands after all is taken back. */
+  const unanswered = () => {
+    x.to("failed", lost());
+    takeBack();
+  };
   /** Ends the sign-in waited on, on the hub too, and stops listening for the callback. */
   const drop = () => {
     const f = flow;
@@ -1601,7 +1608,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
    */
   const handOver = async (w: RemoteMcpOauthWait, address: string) => {
     note({ finishing: true });
-    const said = await w.finish(address);
+    const said = await w.finish(address, true);
     if (!said || flow !== w) return;
     if (finishedElsewhere({ ok: false, reason: said })) {
       following = setTimeout(() => {
@@ -1743,6 +1750,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const go = async () => {
     const mine = ++tries;
     if (!f.check()) return;
+    // Said before anything is read or sent: what was typed stays in its fields, and nothing waits in the outbox.
+    if (hubOffline() === true) return void x.to("failed", lost());
     // Read now, while the sealed field is on the page: "working" takes it off, and its cleanup empties it. Emptied here
     // at once, so a try that ends before the start leaves nothing to send again; the one copy is let go however it ends.
     let secrets: Record<string, string> | undefined = f.secrets();
@@ -1764,8 +1773,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const gen = x.gen();
       // Setting up from the press on, a take-back still going included, as the sheet's own run is.
       if (cli) x.settingUp();
-      await back;
+      const cleared = await step(back);
       if (!x.live(gen)) return;
+      // Still on its way: the next try waits for it again.
+      if (!cleared) return void x.to("failed", lost());
       // A program's own sign-in: the program on the chosen machine (found there already, or added), every time, so a
       // profile moved over from a hosted server's sign-in (no machine, no program) is put right by "Sign in again".
       if (cli) {
@@ -1773,16 +1784,21 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         if (!x.live(gen)) return;
         if (added) return void x.to("failed", added);
       }
-      const k = await x.connection();
+      const connected = await step(x.connection());
       if (!x.live(gen)) return;
+      if (!connected) return unanswered();
+      const k = connected.v;
       if ("reason" in k) return void x.to("failed", k.reason);
       if (cli && !x.conn()?.default_node_id && x.host()) {
-        const placed = await updateConnection({ connection: k.id, default_node: x.host() });
+        const placed = await step(updateConnection({ connection: k.id, default_node: x.host() }));
         if (!x.live(gen)) return;
-        if (!placed.ok) return void x.to("failed", x.words(placed.reason, t("settingsInline.setupKinds.couldNotKept", { name: x.entry.name, hostName: x.hostName() })));
+        if (!placed) return unanswered();
+        if (!placed.v.ok) return void x.to("failed", x.words(placed.v.reason, t("settingsInline.setupKinds.couldNotKept", { name: x.entry.name, hostName: x.hostName() })));
       }
-      const made = await x.profile();
+      const profiled = await step(x.profile());
       if (!x.live(gen)) return;
+      if (!profiled) return unanswered();
+      const made = profiled.v;
       if ("reason" in made) {
         x.to("failed", made.reason);
         return takeBack();
@@ -1813,7 +1829,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const a = await sent;
       if (!x.live(gen)) return void (a.ok && remoteMcpOauthCancel(a.output.flow_id));
       if (!a.ok) {
-        x.to("failed", remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id, subdomain: subdomain() }, t("settingsInline.setupKinds.sSignCouldNotStart", { who })));
+        // No reason: the hub was not reached, or did not answer. Nothing is said of the vendor.
+        x.to("failed", !a.reason ? lost() : remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id, subdomain: subdomain() }, t("settingsInline.setupKinds.sSignCouldNotStart", { who })));
         return takeBack();
       }
       const s = a.output;

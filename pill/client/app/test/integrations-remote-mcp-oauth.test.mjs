@@ -266,6 +266,175 @@ test("a sheet never waits past the hub's own deadline, and a hub never reached i
   assert.deepEqual(await api.waitRemoteMcpOauth("rmf_1", 1).done, { state: "failed", reason: "", away: true });
 });
 
+// ------------------------------------------------------------------ a line that drops or stalls while a sign-in is waited on
+
+const SOLID_AT = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+const SOLID = await import(SOLID_AT);
+const LOST = "Pill could not reach the hub. Try again.";
+const RETURNED = "http://localhost:51122/?code=abc&state=xyz";
+
+/** `api.ts` on a line of the test's own: `drop()` takes it down, `open()` opens it again, as `sync.ts` counts it. */
+async function lined() {
+  const [link, setLink] = SOLID.createSignal(1, { ownedWrite: true });
+  const [status, setStatus] = SOLID.createSignal({ line: "open", features: [] }, { ownedWrite: true });
+  globalThis.__rmLine = { link, status };
+  const on = await load("settings/integrations/api", {
+    ...FEATURES_STUB,
+    "../../sync": "const { link, status } = globalThis.__rmLine; const send = (name, args) => ({ answer: Promise.resolve(globalThis.__rmHub(name, args)) }); const read = async () => ({}); const hubTakesSignInCodes = () => true; const useHealth = () => ({}); const useRow = () => undefined; const useRows = () => []; const useRowsLoaded = () => true;",
+    "@pill/sync": "const keptOffDevice = () => true;",
+    "solid-js": `import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untrack } from ${JSON.stringify(SOLID_AT)};`,
+    "../shared": "const shared = (f) => f;",
+    "../../files/stream": "const directOrigin = () => null;",
+    "./roster.gen": "const BUNDLED_MANIFESTS = [];",
+    "./catalog": "const buildCatalog = () => []; const osWord = (o) => o;",
+    "./types": "const LEVELS = [];",
+  });
+  const says = (line) => (setStatus({ line, features: [] }), SOLID.flush());
+  return { on, drop: (as = "offline") => says(as), open: () => (setLink((n) => n + 1), says("open")) };
+}
+/** Moves the mocked clock on by `ms`, letting what each step woke run before the next. */
+async function pass(t, ms, step = 500) {
+  for (let at = 0; at < ms; at += step) {
+    t.mock.timers.tick(Math.min(step, ms - at));
+    await new Promise((r) => setImmediate(r));
+  }
+}
+/** How a wait stands: how it ended, or null while it goes on. */
+const standing = (w) => {
+  const at = { end: null };
+  void w.done.then((e) => (at.end = e));
+  return at;
+};
+
+test("with the line down a live call is refused at once and nothing is sent; a status not said yet is no line down", async () => {
+  const l = await lined();
+  const sent = hub();
+  const all = () => Promise.all([l.on.remoteMcpOauthStart({ integration: "linear", secrets: { client_secret: "shh" } }), l.on.remoteMcpOauthPoll("rmf_1"), l.on.remoteMcpOauthFinish("rmf_1", RETURNED)]);
+  for (const as of ["offline", "dialling", "stopped"]) {
+    l.drop(as);
+    assert.equal(l.on.hubOffline(), true, as);
+    assert.deepEqual(await all(), Array(3).fill({ ok: false, reason: "" }), as);
+  }
+  assert.deepEqual(sent, [], "nothing left in the outbox for the next line");
+  l.open();
+  assert.equal(l.on.hubOffline(), false);
+  assert.ok((await all()).every((a) => a.ok));
+  assert.equal(sent.length, 3);
+  assert.equal(api.hubOffline(), false, "a stand-in with no status at all is taken to be on");
+});
+
+test("polls the hub leaves unanswered end the wait as the hub not reached, and never hold its deadline off for good", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent = hub({ polls: [() => new Promise(() => {})] });
+  const at = standing(api.waitRemoteMcpOauth("rmf_1", undefined, 600));
+  await pass(t, api.REMOTE_MCP_POLL_TIMEOUT_MS + 2000);
+  assert.equal(at.end, null, "one unanswered is tried again");
+  await pass(t, 2 * (api.REMOTE_MCP_POLL_TIMEOUT_MS + 2000));
+  assert.deepEqual(at.end, { state: "failed", reason: "", away: true });
+  assert.equal(named(sent, "poll").length, 3);
+
+  // Each poll answered, slowly: one is always on its way as the deadline comes, and it still comes.
+  hub({ polls: [() => new Promise((r) => setTimeout(() => r(stood("pending")), 14_000))] });
+  const slow = standing(api.waitRemoteMcpOauth("rmf_1", 1, 0.001));
+  await pass(t, api.REMOTE_MCP_DEADLINE_MARGIN_MS + 2000);
+  assert.equal(slow.end, null, "one under way is let answer");
+  await pass(t, (api.REMOTE_MCP_DEADLINE_DEFERS + 1) * api.REMOTE_MCP_DEADLINE_MARGIN_MS);
+  assert.deepEqual(slow.end, { state: "expired", reason: "" });
+});
+
+test("a finish slower than any poll is given the hub's own time for one, past the deadline too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // `FINISH_WITHIN` in remote_mcp_oauth.rs, in seconds, and what it lets the flow live past it.
+  const within = Number(/pub const FINISH_WITHIN: Duration = Duration::from_secs\((\d+)\);/.exec(readFileSync(resolve(SRC, "../../../crates/hub/src/remote_mcp_oauth.rs"), "utf8"))?.[1]);
+  assert.ok(api.REMOTE_MCP_FINISH_TIMEOUT_MS > (within + 5) * 1000);
+  assert.ok(api.REMOTE_MCP_DEADLINE_DEFERS * api.REMOTE_MCP_DEADLINE_MARGIN_MS > api.REMOTE_MCP_FINISH_TIMEOUT_MS);
+  let answer;
+  hub({ finish: () => new Promise((r) => (answer = r)) });
+  const w = api.waitRemoteMcpOauth("rmf_1", undefined, 0.001);
+  const at = standing(w);
+  void w.finish(RETURNED);
+  await pass(t, within * 1000);
+  assert.equal(at.end, null);
+  answer(stood("done", { tool_count: 1 }));
+  await pass(t, 500);
+  assert.equal(at.end?.state, "done");
+});
+
+test("a line down a while is waited for, sending nothing; back, the hub is asked at once, not at the next poll", async () => {
+  const l = await lined();
+  let sent = hub({ polls: [stood("done", { tool_count: 4 })] });
+  l.drop();
+  const w = l.on.waitRemoteMcpOauth("rmf_1", 60_000);
+  const at = standing(w);
+  // The callback page wakes the sheet with the line still down: far more often than three missed polls.
+  for (let i = 0; i < 20; i++) (w.poke(), await tick(0));
+  assert.equal(at.end, null, "an app switched away from is not given up on");
+  assert.deepEqual(sent, []);
+  l.drop("dialling");
+  await tick();
+  assert.deepEqual(sent, []);
+  l.open();
+  await waitFor(() => at.end, { label: "asked as the line opened" });
+  assert.equal(at.end.state, "done");
+  assert.equal(named(sent, "poll").length, 1);
+  // Over, it no longer hears the line.
+  l.drop();
+  l.open();
+  await tick();
+  assert.equal(named(sent, "poll").length, 1);
+  // Down for good: given up on, as the hub not reached.
+  sent = hub();
+  l.drop();
+  assert.deepEqual(await l.on.waitRemoteMcpOauth("rmf_1", 1).done, { state: "failed", reason: "", away: true });
+  assert.deepEqual(sent, []);
+});
+
+test("a return this app caught with the line down is kept and handed over once it is back; a pasted one is said at once", async () => {
+  const l = await lined();
+  const sent = hub();
+  l.drop();
+  const w = l.on.waitRemoteMcpOauth("rmf_1", 5);
+  assert.equal(await w.finish(RETURNED), LOST, "pasted: the member has it still");
+  let said;
+  void w.finish(RETURNED, true).then((r) => (said = r));
+  await tick(40);
+  assert.equal(said, undefined, "held, with nothing said");
+  assert.deepEqual(sent, []);
+  l.open();
+  await waitFor(() => said !== undefined, { label: "handed over" });
+  assert.equal(said, "");
+  assert.deepEqual(named(sent, "finish").map((c) => c.args.returned_url), [RETURNED]);
+  assert.equal((await w.done).state, "done");
+  // Held for no longer than the sign-in is waited on.
+  l.drop();
+  const gone = l.on.waitRemoteMcpOauth("rmf_1", 1);
+  assert.equal(await gone.finish(RETURNED, true), "");
+  assert.equal((await gone.done).away, true);
+  assert.equal(named(sent, "finish").length, 1);
+});
+
+test("a start given up on that the hub then made is called off there, and only that one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [answer, calledOff] of [[started({ flow_id: "rmf_late" }), ["rmf_late"]], [{ ok: false, reason: "refused" }, []]]) {
+    let go;
+    const sent = hub({ start: new Promise((r) => (go = r)) });
+    let said;
+    void api.remoteMcpOauthStart({ integration: "linear" }).then((a) => (said = a));
+    await pass(t, api.REMOTE_MCP_START_TIMEOUT_MS - 1000);
+    assert.equal(said, undefined);
+    await pass(t, 1000);
+    assert.deepEqual(said, { ok: false, reason: "" });
+    assert.deepEqual(named(sent, "cancel"), []);
+    go(answer);
+    await pass(t, 500);
+    assert.deepEqual(named(sent, "cancel").map((c) => c.args.flow_id), calledOff);
+  }
+  const sent = hub();
+  assert.ok((await api.remoteMcpOauthStart({ integration: "linear" })).ok);
+  await pass(t, api.REMOTE_MCP_START_TIMEOUT_MS + 1000);
+  assert.deepEqual(named(sent, "cancel"), [], "one answered in time is waited on");
+});
+
 test("the callback page wakes the sheet: a message of this origin alone, or the shared channel", async () => {
   const listeners = new Map();
   const was = { location: globalThis.location, addEventListener: globalThis.addEventListener, removeEventListener: globalThis.removeEventListener };
@@ -316,7 +485,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /remoteMcpOauthStart\(\{ integration: x\.entry\.id, profile: made\.id, provider: x\.provider \|\| undefined, fields, secrets: startSecrets, tier: x\.level\(\), origin: at\.hub, redirectPort, \.\.\.\(routeOf\(x\.way, cli, at\) \? \{ own: \{ bounce: at\.bounce \} \} : \{\}\) \}\)/);
   // Zoho Cliq: "working" takes the sealed field off the page and its cleanup empties it, so the secret is read
   // (and its field emptied) before the stage moves, never after the awaits; the one copy is let go however a try ends.
-  assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else");
+  assert.match(body, /if \(!f\.check\(\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+if \(hubOffline\(\) === true\) return void x\.to\("failed", lost\(\)\);\n(?:\s+\/\/[^\n]*\n)*\s+let secrets: Record<string, string> \| undefined = f\.secrets\(\);\n\s+f\.clear\(\);\n\s+try \{\n/, "read and emptied before anything else, but where the line is down: then never read");
   assert.ok(body.indexOf("f.clear();") < body.indexOf('x.to("working");'), "emptied before the stage moves");
   assert.equal(body.match(/f\.secrets\(\)/g).length, 1, "read once, as Continue is pressed");
   assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
@@ -706,6 +875,9 @@ test("a take-back waits for every create on its way, the earliest too, and never
   await on.landed();
 });
 
+/** `api.ts`'s own bound on a step, for the sheet drawn below. */
+const stepWithin = api.within;
+
 /** What Chrome says it is, on a Mac. */
 const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
 
@@ -729,9 +901,10 @@ const CHROME = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.
  * `polled` what a poll says. Left out, the hub offers none. `active`: whether the browser says the member's press
  * is still fresh as the sign-in starts (left out: a browser that does not say), and `ua` which browser it is. `opens`: what
  * happens as a page is tried. `blur` and `hide` take the member from the page; `watched` is what still listens for it. `tried` is every page sent to `openOut`,
+ * `line`: whether the hub's line is `down`; `stepMs`: how long a step before the page opens is given.
  * `spoken` what a screen reader is told, and `drawn()` the kind as it stands now: its wait line, and its buttons and lines.
  */
-async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture, active, ua = CHROME, opens = () => {} } = {}) {
+async function remoteSheet({ start, end = { state: "done" }, again = false, connected = again, way = { flow: "remote_mcp_oauth" }, ways = null, values = { region: "in" }, rpcMs = 1, secret, cli = false, refuse, finish = async () => "", test: tests = async () => ({ ok: true }), phone = false, capture, active, ua = CHROME, opens = () => {}, line = { down: false }, stepMs = 5000 } = {}) {
   const hubCalls = [];
   const said = [];
   let polled;
@@ -771,6 +944,9 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     REMOTE_MCP_CALLBACK_PATH: "/oauth/remote-mcp/callback",
     REMOTE_MCP_PASTE_REDIRECT: "http://127.0.0.1:51180/",
     hubCallbackOrigin: () => (capture ? undefined : "https://hub.tail"),
+    SETUP_CALL_TIMEOUT_MS: stepMs,
+    hubOffline: () => line.down,
+    within: stepWithin,
     remoteMcpOauthStart: async (args) => (hubCalls.push(["start", args]), typeof start === "function" ? start(args) : start),
     remoteMcpOauthCancel: async (id) => hubCalls.push(["cancel", id]),
     waitRemoteMcpOauth: (id, _every, _secs, onCapture) => (
@@ -1161,6 +1337,70 @@ test("Close while a take-back is on its way: nothing goes twice, and nothing is 
   assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect"], "each row taken back once");
 });
 
+test("Connect with the line down says the hub was not reached: nothing made, nothing sent, and what was typed still there", async () => {
+  const line = { down: true };
+  const sheet = await remoteSheet({ line, secret: "zoho-secret-5", start: started() });
+  for (let i = 0; i < 2; i++) {
+    sheet.act().on();
+    assert.equal(sheet.stage(), "failed", "at once, never on Waiting");
+    assert.equal(sheet.why(), LOST);
+    assert.equal(sheet.act().label, "Try again");
+  }
+  await tick(20);
+  assert.deepEqual([sheet.sent, sheet.hubCalls, sheet.tried], [[], [], []]);
+  assert.equal(sheet.sealed.typed, "zoho-secret-5");
+  line.down = false;
+  sheet.act().on();
+  await waitFor(() => sheet.finished.length > 0, { label: "the sign-in finished once the line was back" });
+  assert.deepEqual(starts(sheet).map((a) => a.secrets), [{ client_secret: "zoho-secret-5" }]);
+});
+
+test("Stop waiting with the line down never deadlocks the next try: said while it is down, and built afresh once it is back", async () => {
+  const line = { down: false };
+  const sheet = await remoteSheet({ line, stepMs: 40, start: started(), end: new Promise(() => {}) });
+  sheet.act().on();
+  await waitFor(() => starts(sheet).length === 1, { label: "the sign-in started" });
+  // The line drops: the take-back waits in the outbox until it is back.
+  line.down = true;
+  sheet.hold("profile_remove");
+  sheet.alt().on();
+  assert.equal(sheet.stage(), "idle");
+  sheet.act().on();
+  assert.deepEqual([sheet.stage(), sheet.why()], ["failed", LOST]);
+  // A line open again to a hub that answers nothing: bounded, and said the same.
+  line.down = false;
+  sheet.act().on();
+  assert.equal(sheet.stage(), "working");
+  await waitFor(() => sheet.stage() === "failed", { label: "the take-back given up on" });
+  assert.equal(sheet.why(), LOST);
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove"], "nothing built on rows about to go");
+  sheet.release();
+  sheet.act().on();
+  await waitFor(() => starts(sheet).length === 2, { label: "the next try's sign-in started" });
+  assert.deepEqual(sheet.rows, { connections: ["con_3"], profiles: ["ipr_4"] });
+  assert.deepEqual(sheet.sent, ["connect", "profile_add", "profile_remove", "disconnect", "connect", "profile_add"]);
+});
+
+test("a step the hub leaves unanswered before the page opens ends the try, and what lands late is taken back", async () => {
+  for (const at of ["connect", "profile_add"]) {
+    const sheet = await remoteSheet({ stepMs: 40, start: started() });
+    sheet.hold(at);
+    sheet.act().on();
+    await waitFor(() => sheet.stage() === "failed", { label: `${at}: given up on` });
+    assert.equal(sheet.why(), LOST, at);
+    sheet.release();
+    await waitFor(() => bare(sheet.rows) && sheet.sent.at(-1) === "disconnect", { label: `${at}: what landed taken back` });
+    assert.deepEqual(starts(sheet), [], at);
+    sheet.act().on();
+    await waitFor(() => sheet.finished.length > 0, { label: `${at}: the next try finished` });
+  }
+  // The start itself, unanswered: the hub's fault, never the vendor's.
+  const sheet = await remoteSheet({ start: { ok: false, reason: "" } });
+  sheet.act().on();
+  await waitFor(() => sheet.stage() === "failed" && bare(sheet.rows), { label: "failed, and taken back" });
+  assert.equal(sheet.why(), LOST);
+});
+
 const starts = (sheet) => sheet.hubCalls.filter(([name]) => name === "start").map(([, args]) => args);
 
 test("Zoho Cliq: the pasted client secret is read and emptied before \"working\" takes its field away, and still reaches the start", async () => {
@@ -1302,7 +1542,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   assert.match(SHEET, /if \(again\) \{\n[^\n]+\n\s+return no \? \{ reason: [^\n]+ \} : \{ id: again\.id \};/, "a profile signed in again is handed back as it is, never made");
   const remote = KINDS.slice(KINDS.indexOf("function RemoteKind"), KINDS.indexOf("\nfunction ", KINDS.indexOf("function RemoteKind") + 10));
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
-  assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
+  assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+const cleared = await step\(back\);\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*\s+if \(!cleared\) return void x\.to\("failed", lost\(\)\);\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const connected = await step\(x\.connection\(\)\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
   assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
 });

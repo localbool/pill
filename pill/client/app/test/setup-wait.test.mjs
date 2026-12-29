@@ -40,7 +40,7 @@ test("a try that is over takes its long wait with it, and a hub's own sign-in is
   const stoppable = KINDS.slice(KINDS.indexOf("function useStoppable("), KINDS.indexOf("const siteOf ="));
   assert.match(stoppable, /createEffect\(\s*\(\) => working\(x\),\s*\(on\) => \{\s*if \(!on\) setLong\(false\);\s*\},\s*\);/);
   const remote = KINDS.slice(KINDS.indexOf("export function RemoteKind("), KINDS.indexOf("function BrowserKind("));
-  assert.match(remote, /x\.to\("working"\);\s*const gen = x\.gen\(\);\s*(\/\/[^\n]*\s*)*if \(cli\) x\.settingUp\(\);\s*await back;/, "before the take-back it waits for, as the sheet's own run");
+  assert.match(remote, /x\.to\("working"\);\s*const gen = x\.gen\(\);\s*(\/\/[^\n]*\s*)*if \(cli\) x\.settingUp\(\);\s*const cleared = await step\(back\);/, "before the take-back it waits for, as the sheet's own run");
   assert.match(SHEET, /const settingUp = \(\) => \{\s*if \(e\.tier !== "remote"\) setInstalling\(true\);\s*\};/, "never for what installs nothing, which would not end it");
 });
 

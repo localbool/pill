@@ -20,10 +20,10 @@
 // row, a signal that outlives the call, storage or a log. A pairing link the hub returns (Ruling 44's fallback) is
 // put on the clipboard by `copyPairLink` and dropped; it is never returned to a screen.
 
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untrack } from "solid-js";
 import { keptOffDevice } from "@pill/sync";
 import type { Row } from "@pill/sync";
-import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
+import { hubConnectsRedirects, hubTakesSignInCodes, link, read, send, status, useHealth, useRow, useRows, useRowsLoaded } from "../../sync";
 import { hasFeature } from "../../features";
 import type { ProductFeatureId } from "../../features";
 import { onHubSwitch } from "../../shell/hubSwitch";
@@ -50,7 +50,10 @@ const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 /** A call's answer: done, with what it answered; or refused, with the hub's reason (never shown raw: see `plainWords`). */
 export type Answer<T = Record<string, unknown>> = { ok: true; output: T } | { ok: false; reason: string };
 
-/** Sends a command and waits for its answer. Never throws: a call that never reached the hub is refused with "". */
+/**
+ * Sends a command and waits for its answer. Never throws: a call that could not be sent is refused with "". One made with
+ * the line down waits for it (the device's outbox) and answers once the hub does: a call someone watches is `callLive`.
+ */
 export async function call<T = Record<string, unknown>>(name: string, args: Record<string, unknown>): Promise<Answer<T>> {
   try {
     const a = await send(name, args).answer;
@@ -59,6 +62,37 @@ export async function call<T = Record<string, unknown>>(name: string, args: Reco
   } catch {
     return { ok: false, reason: "" };
   }
+}
+
+/** Whether a status says the line is down (offline, dialled again, stopped). One not said yet is not known to be. */
+const lineIsDown = (s: { line?: string } | null | undefined): boolean => typeof s?.line === "string" && s.line !== "open";
+
+/** Whether the line to the hub is down now: a command sent would wait for it, for as long as it takes. */
+export const hubOffline = (): boolean => typeof status === "function" && lineIsDown(untrack(status));
+
+/** `p`'s value if it comes within `ms`, else null: `p` goes on, and whoever owns it hears how it ends. */
+export async function within<T>(p: Promise<T>, ms: number): Promise<{ v: T } | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), ms)));
+  try {
+    return await Promise.race([p.then((v) => ({ v })), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A call that means something only while the member watches it: refused with "" at once while the line is down, with
+ * nothing sent (a command left in the outbox would reach the hub long after), and after `ms` with no answer. `late` hears
+ * the answer that comes after that.
+ */
+async function callLive<T>(name: string, args: Record<string, unknown>, ms: number, late?: (a: Answer<T>) => void): Promise<Answer<T>> {
+  if (hubOffline()) return { ok: false, reason: "" };
+  const answer = call<T>(name, args);
+  const a = await within(answer, ms);
+  if (a) return a.v;
+  if (late) void answer.then(late);
+  return { ok: false, reason: "" };
 }
 
 /** A read of the hub's, as an answer. */
@@ -1820,6 +1854,19 @@ export const REMOTE_MCP_CALLBACK_PATH = "/oauth/remote-mcp/callback";
 export const REMOTE_MCP_PASTE_REDIRECT = "http://127.0.0.1:51180/";
 /** How often the sheet asks the hub whether the vendor's page has sent the member back. */
 export const REMOTE_MCP_POLL_MS = 1500;
+/** How long a poll is given: one the hub is finishing the sign-in in may take longer, and the next then says `pending`. */
+export const REMOTE_MCP_POLL_TIMEOUT_MS = 15_000;
+/** How long a start is given: the hub asks the vendor for its sign-in and registers there, up to 30 s each. */
+export const REMOTE_MCP_START_TIMEOUT_MS = 90_000;
+/** How long a finish is given: a little over the hub's own bound on one (`FINISH_WITHIN`, 120 s, and 5 s). */
+export const REMOTE_MCP_FINISH_TIMEOUT_MS = 130_000;
+/** How long each step before the vendor's page opens is given (the last take-back, the connection, the profile). */
+export const SETUP_CALL_TIMEOUT_MS = 30_000;
+/**
+ * How many polls in a row may find the line down before the sheet gives up: about a minute. Counted, never timed: a phone
+ * that stops the app while the member is at the vendor's page wakes to a line not dialled again yet, a long time later.
+ */
+export const REMOTE_MCP_OFFLINE_POLLS = 40;
 /** The channel the hub's callback page wakes a waiting sheet on, in any tab of the same origin. */
 export const REMOTE_MCP_CHANNEL = "pill-remote-mcp-oauth";
 /** The message the callback page posts to the tab that opened it, where it still has one. */
@@ -1890,7 +1937,7 @@ const bouncing = new Map<string, string>();
  */
 export const remoteMcpOauthStart = async (a: { integration: string; profile?: string; provider?: string; fields?: Record<string, string>; secrets?: Record<string, string>; tier?: Level; origin?: string; redirectPort?: number; own?: { bounce?: string } }) => {
   const bounce = a.own ? a.own.bounce : a.origin ? undefined : bounceCallbackOrigin();
-  const answer = await call<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", {
+  const args = {
     integration_id: a.integration,
     ...(a.profile ? { profile_id: a.profile } : {}),
     ...(a.provider ? { provider: a.provider } : {}),
@@ -1901,17 +1948,19 @@ export const remoteMcpOauthStart = async (a: { integration: string; profile?: st
     ...(a.redirectPort ? { redirect_port: a.redirectPort } : {}),
     ...(bounce ? { bounce_origin: bounce } : {}),
     ...(a.own ? { connected_redirect: true } : {}),
-  });
+  };
+  // Given up on, then started after all: called off, so the hub keeps no sign-in nobody waits on.
+  const answer = await callLive<RemoteMcpOauthStarted>("integration.remote_mcp_oauth_start", args, REMOTE_MCP_START_TIMEOUT_MS, (late) => void (late.ok && remoteMcpOauthCancel(late.output.flow_id)));
   const state = answer.ok && answer.output.callback_mode === "bounce" ? oauthStateOf(answer.output.authorize_url) : undefined;
   if (answer.ok && state) bouncing.set(answer.output.flow_id, state);
   return answer;
 };
 
 /** Whether the vendor sent the member back yet: finished on the hub as soon as it did. */
-export const remoteMcpOauthPoll = (flow: string) => call<RemoteMcpOauthState>("integration.remote_mcp_oauth_poll", { flow_id: flow });
+export const remoteMcpOauthPoll = (flow: string) => callLive<RemoteMcpOauthState>("integration.remote_mcp_oauth_poll", { flow_id: flow }, REMOTE_MCP_POLL_TIMEOUT_MS);
 
 /** Finishes a sign-in with the address the vendor sent the member to (pasted), or with what the hub already holds. */
-export const remoteMcpOauthFinish = (flow: string, returned?: string) => call<RemoteMcpOauthState>("integration.remote_mcp_oauth_finish", { flow_id: flow, ...(returned ? { returned_url: returned } : {}) });
+export const remoteMcpOauthFinish = (flow: string, returned?: string) => callLive<RemoteMcpOauthState>("integration.remote_mcp_oauth_finish", { flow_id: flow, ...(returned ? { returned_url: returned } : {}) }, REMOTE_MCP_FINISH_TIMEOUT_MS);
 
 /** Calls a sign-in off on the hub. */
 export const remoteMcpOauthCancel = (flow: string) => (bouncing.delete(flow), call<{ kind?: "integration_remote_mcp_oauth_cancelled"; flow_id: string; cancelled: boolean }>("integration.remote_mcp_oauth_cancel", { flow_id: flow }));
@@ -1926,6 +1975,8 @@ export interface RemoteMcpOauthEnd {
 
 /** How long past the hub's own deadline (`expires_in_secs`) a sheet still waits before it says the sign-in ran out. */
 export const REMOTE_MCP_DEADLINE_MARGIN_MS = 30_000;
+/** How many margins more a finish or a poll under way may hold that deadline off: over the longest a finish is given. */
+export const REMOTE_MCP_DEADLINE_DEFERS = 5;
 
 /** A hub's sign-in being waited on: how it ends, a poll now, a pasted address, and a cancel (sent once). */
 export interface RemoteMcpOauthWait {
@@ -1935,15 +1986,17 @@ export interface RemoteMcpOauthWait {
   /**
    * Finishes with a pasted address: "" once taken (or one is being finished already), else what is wrong with it. A
    * pasted address that is not this sign-in's return is refused by the hub with the sign-in still waiting, so it can be
-   * corrected in place. One whose refusal ended the sign-in is "" too: `done` says why.
+   * corrected in place. One whose refusal ended the sign-in is "" too: `done` says why. `caught`: a return this app took
+   * itself, which nobody can paste again: kept while the line is down, and sent once it is back.
    */
-  finish: (returned: string) => Promise<string>;
+  finish: (returned: string, caught?: boolean) => Promise<string>;
   cancel: () => void;
 }
 
 /**
  * Waits on a hub's sign-in: asks every `everyMs`, and at once when poked. A refusal ends it (the hub has let the sign-in
- * go); a poll that never reached the hub is tried again twice before it is given up on. One that comes back to the app's
+ * go); a poll that never reached the hub is tried again twice before it is given up on. While the line is down none is
+ * sent: it is waited for a while (`REMOTE_MCP_OFFLINE_POLLS`), and the hub asked as it opens. One that comes back to the app's
  * own static page is finished as that page hands its return over; another sign-in's, in another tab, is left to it.
  * `onCapture` hears what each pending poll says of the catchers (undefined: a hub that says nothing, so the address is
  * pasted).
@@ -1955,15 +2008,19 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
   let busy = false;
   let more = false;
   let misses = 0;
+  /** Polls in a row that found the line down. */
+  let offline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let unbounce: (() => void) | undefined;
+  let unwatch: (() => void) | undefined;
   // Never longer than the hub keeps the sign-in, and a margin: a hub gone quiet never leaves the sheet waiting. A finish
   // under way (a pasted address, or a poll the vendor's return is being finished on) is let end first: the deadline
-  // waits a margin more each time it finds one, so a late return is never cut off.
+  // waits a margin more each time it finds one, so a late return is never cut off, and never for good.
   let finishing = 0;
+  let deferred = 0;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   const arm = (ms: number) => {
-    deadline = setTimeout(() => (busy || finishing > 0 ? arm(REMOTE_MCP_DEADLINE_MARGIN_MS) : end({ state: "expired", reason: "" })), ms);
+    deadline = setTimeout(() => ((busy || finishing > 0) && deferred++ < REMOTE_MCP_DEADLINE_DEFERS ? arm(REMOTE_MCP_DEADLINE_MARGIN_MS) : end({ state: "expired", reason: "" })), ms);
   };
   if (expiresInSecs && expiresInSecs > 0) arm(expiresInSecs * 1000 + REMOTE_MCP_DEADLINE_MARGIN_MS);
   const end = (e: RemoteMcpOauthEnd) => {
@@ -1972,6 +2029,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (timer) clearTimeout(timer);
     if (deadline) clearTimeout(deadline);
     unbounce?.();
+    unwatch?.();
     settle(e);
   };
   /** Reads an answer: true where it ended the wait. */
@@ -1981,7 +2039,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
       else if (++misses > 2) end({ state: "failed", reason: "", away: true });
       return ended;
     }
-    misses = 0;
+    misses = offline = 0;
     if (a.output.state === "done") end({ state: "done", reason: "", done: a.output });
     else if (a.output.state === "expired") end({ state: "expired", reason: "" });
     else onCapture?.(a.output.capture);
@@ -2003,8 +2061,12 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     return (asking = ask());
   };
   const ask = async (): Promise<void> => {
-    busy = true;
     if (timer) clearTimeout(timer);
+    if (hubOffline()) {
+      if (++offline > REMOTE_MCP_OFFLINE_POLLS) return end({ state: "failed", reason: "", away: true });
+      return later();
+    }
+    busy = true;
     const a = await remoteMcpOauthPoll(flow);
     busy = false;
     if (ended || take(a)) return;
@@ -2018,6 +2080,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
   const hand = async (returned: string): Promise<{ said: string; away: boolean }> => {
     const taken = { said: "", away: false };
     if (ended) return taken;
+    if (hubOffline()) return { said: t("settingsInline.setupKinds.pillCouldNotReachHub"), away: true };
     finishing++;
     const a = await remoteMcpOauthFinish(flow, returned).finally(() => finishing--);
     if (ended) return taken;
@@ -2028,12 +2091,25 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
       if (a.reason) await asked;
       return ended ? taken : { said: a.reason || t("settingsInline.setupKinds.pillCouldNotReachHub"), away: !a.reason };
     }
-    misses = 0;
+    misses = offline = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.
     take(a);
     return taken;
   };
-  const finish = async (returned: string): Promise<string> => (await hand(returned)).said;
+  /**
+   * Hands over a return the app took itself, whose page keeps no copy: held while the line is down, for as long as the
+   * sign-in is waited on, and one that did not reach the hub sent again, three times in all. The hub takes it once; one it
+   * refused it would refuse again.
+   */
+  const handCaught = async (returned: string): Promise<string> => {
+    for (let tries = 0; ; ) {
+      if (!hubOffline()) tries++;
+      const { said, away } = await hand(returned);
+      if (!away || tries >= 3) return said;
+      await pause(everyMs);
+    }
+  };
+  const finish = async (returned: string, caught = false): Promise<string> => (caught ? handCaught(returned) : (await hand(returned)).said);
   const cancel = () => {
     if (ended) return;
     end({ state: "cancelled", reason: "" });
@@ -2047,13 +2123,23 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
       // Said twice (the channel, and the tab that opened the page), finished once.
       if (came || oauthStateOf(returned) !== state) return;
       came = true;
-      // The page keeps no copy: one that did not reach the hub is sent again. The hub takes it once; one it refused it
-      // would refuse again.
-      void (async () => {
-        for (let tries = 0; tries < 3 && !ended && (await hand(returned)).away; tries++) await new Promise((r) => setTimeout(r, everyMs));
-      })();
+      void handCaught(returned);
     });
   }
+  // The line back: what the vendor sent meanwhile is asked for at once, not at the next poll.
+  if (typeof status === "function" && typeof link === "function")
+    unwatch = runWithOwner(null, () =>
+      createRoot((dispose) => {
+        const lineNow = () => (lineIsDown(status()) ? 0 : link());
+        let last = untrack(lineNow);
+        createEffect(lineNow, (now) => {
+          const back = now !== last && now !== 0;
+          last = now;
+          if (back) void poll();
+        });
+        return dispose;
+      }),
+    );
   later();
   return { done, poke: () => void poll(), finish, cancel };
 }

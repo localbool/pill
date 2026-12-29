@@ -181,12 +181,12 @@ test("the sheet runs the hub's sign-in for such a way, the program added first a
   assert.match(KINDS, /function OauthKind\(p: \{ x: Setup \}\): JSX\.Element \{\n(\s*\/\/.*\n)*\s*if \(hubSignIn\(p\.x\.way\)\) return <RemoteKind x=\{p\.x\} cli \/>;/);
   const kind = KINDS.slice(KINDS.indexOf("function RemoteKind("), KINDS.indexOf("// ------------------------------------------------------------------ browser_session"));
   const install = kind.indexOf("await x.install()");
-  const connection = kind.indexOf("await x.connection()");
+  const connection = kind.indexOf("await step(x.connection())");
   const start = kind.indexOf("remoteMcpOauthStart(");
   const tested = kind.indexOf("profileTest(x.entry.id, made.id, x.host())");
   assert.ok(install > 0 && install < connection && connection < start && start < tested, "install, connection, sign-in, test");
   assert.match(kind, /if \(cli\) \{\n\s+const added = await x\.install\(\);/, "the program put on its machine at every sign-in, a sign-in again too");
-  assert.match(kind, /if \(cli && !x\.conn\(\)\?\.default_node_id && x\.host\(\)\) \{\n\s+const placed = await updateConnection\(\{ connection: k\.id, default_node: x\.host\(\) \}\);/, "a profile moved from a hosted sign-in gets its machine");
+  assert.match(kind, /if \(cli && !x\.conn\(\)\?\.default_node_id && x\.host\(\)\) \{\n\s+const placed = await step\(updateConnection\(\{ connection: k\.id, default_node: x\.host\(\) \}\)\);/, "a profile moved from a hosted sign-in gets its machine");
   assert.match(KINDS, /if \(cli\) return brokered\(way\) \? null : cliRoute\(way, by, REMOTE_MCP_CALLBACK_PATH\);/, "the one address the hub sends");
   assert.match(kind, /<span class="um-int-k">Redirect URI<\/span>/, "one address, said as one");
   // More than one is a hosted server's alone, on an older hub that does not say which it sends (`redirectsUnsaid`).
