@@ -845,6 +845,9 @@ where
             thread: thread.clone(),
             attachment: att.id.clone(),
             variant: variant.map(str::to_owned),
+            // The very preview the turn was handed, of the several there
+            // may be.
+            sha256: variant.and(att.preview_sha256.clone()),
             offset,
             length: Some(ATTACHMENT_PIECE_MOST),
         };

@@ -1404,12 +1404,11 @@ impl Runner {
                         let input = if speaks.native_pdf { input } else { input.without_pdf() };
                         // Counted by this frame: one sent again (its line
                         // replaced) takes the place of what it counted before.
-                        let held = self.inline_spent.entry(thread.clone()).or_default();
-                        let beside = held.beside(&frame_id);
+                        let beside = inline::beside(&self.inline_spent, &thread, &frame_id);
                         let mut spent = beside;
                         let uploads = crate::attachments::Stores::under(&self.config.data).uploads;
                         let parts = with_attachments_now(&channel.message(&id, &text, &by, self.clock.now(), Vec::new()), &uploads, &input, &share, speaks.staged_by_path, &mut spent);
-                        held.sent(&frame_id, beside, spent, &parts.2);
+                        inline::sent(&mut self.inline_spent, &thread, &frame_id, beside, spent, &parts.2);
                         parts
                     }
                 };

@@ -4472,7 +4472,8 @@ pub struct StagedAttachment {
 /// Read `length` bytes (at most [`ATTACHMENT_PIECE_MOST`]) from `offset` of
 /// a file the hub keeps, for `thread`: the file itself, or with `variant`
 /// `preview` its preview (a picture's JPEG; a clip's or recording's
-/// smaller copy). Answered by an [`AttachmentPiece`].
+/// smaller copy), the one of digest `sha256` where that is said. Answered
+/// by an [`AttachmentPiece`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadAttachment {
     pub id: String,
@@ -4480,6 +4481,12 @@ pub struct ReadAttachment {
     pub attachment: AttachmentId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// The digest of the preview the turn was handed
+    /// ([`StagedAttachment::preview_sha256`]): a file may have several, and
+    /// this is the one its route goes by. Left out by an older node, which
+    /// is read the first; an older hub reads the first whatever it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     #[serde(default)]
     pub offset: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -11960,7 +11967,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<StagedAttachment>(&said).unwrap(), long);
         assert!(!plain.original_by_path);
 
-        let read = NodeFrame::ReadAttachment(ReadAttachment { id: "att-1".into(), thread: thread(), attachment: staged().id, variant: Some(PREVIEW_VARIANT.into()), offset: 1 << 20, length: Some(1 << 20) });
+        let read = NodeFrame::ReadAttachment(ReadAttachment { id: "att-1".into(), thread: thread(), attachment: staged().id, variant: Some(PREVIEW_VARIANT.into()), sha256: Some("ab12".repeat(16)), offset: 1 << 20, length: Some(1 << 20) });
         let piece = HubFrame::AttachmentPiece(AttachmentPiece { id: "att-1".into(), offset: 1 << 20, size: 2_400_000, length: 3, base64: Some("AAEC".into()), sha256: Some("ab12".repeat(16)), error: None, busy: false });
         // A refusal for now says so; a piece and a refusal for good say nothing of it.
         let busy = HubFrame::AttachmentPiece(AttachmentPiece { id: "att-3".into(), error: Some("busy".into()), busy: true, ..AttachmentPiece::default() });
@@ -11989,11 +11996,12 @@ mod tests {
         }
         // The least a read says: the file itself, from its start.
         let mut least = serde_json::to_value(&read).unwrap();
-        for field in ["variant", "offset", "length"] {
+        for field in ["variant", "sha256", "offset", "length"] {
             least.as_object_mut().unwrap().remove(field);
         }
         let NodeFrame::ReadAttachment(least) = serde_json::from_value::<NodeFrame>(least).unwrap() else { panic!("a read") };
-        assert_eq!((least.variant, least.offset, least.length), (None, 0, None));
+        assert_eq!((&least.variant, &least.sha256, least.offset, least.length), (&None, &None, 0, None));
+        assert!(!serde_json::to_string(&NodeFrame::ReadAttachment(least)).unwrap().contains("sha256"), "said only where it names one");
 
         // An older side reads each as a frame it does not know.
         #[derive(Debug, Deserialize)]

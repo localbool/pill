@@ -58,6 +58,10 @@ pub fn now_ms() -> i64 {
 /// Everything the stand-in hub has been sent.
 #[derive(Default)]
 pub struct Seen {
+    /// What the node made of the files of its orders
+    /// ([`NodeFrame::PreviewsMade`]), in order, each with whether that order
+    /// was answered already as it came.
+    pub previews_made: Vec<(pill_proto::wire::PreviewsMade, bool)>,
     /// Every read of a file the hub keeps, in order.
     pub attachment_reads: Vec<pill_proto::wire::ReadAttachment>,
     /// Every read of a file of the hub's skills, in order.
@@ -339,6 +343,8 @@ struct Shared {
     takes_cancels: AtomicBool,
     /// Whether the hub takes harnesses' model lists (`harness_models`).
     takes_harness_models: AtomicBool,
+    /// Whether the hub reads what a node made of a file (`previews_made`).
+    takes_previews_made: AtomicBool,
     /// Drop the connection when a part of this session comes that is not
     /// its last.
     cut_in_parts: Mutex<Option<String>>,
@@ -428,6 +434,7 @@ impl Hub {
             takes_usage: AtomicBool::new(false),
             takes_cancels: AtomicBool::new(false),
             takes_harness_models: AtomicBool::new(false),
+            takes_previews_made: AtomicBool::new(false),
             cut_in_parts: Mutex::new(None),
             deaf: AtomicBool::new(false),
             lose_next: Mutex::new(None),
@@ -496,6 +503,12 @@ impl Hub {
     /// said in its next welcome.
     pub fn takes_harness_models(&self, on: bool) {
         self.shared.takes_harness_models.store(on, Ordering::Release);
+    }
+
+    /// Whether this hub reads what a node made of a file (`previews_made`),
+    /// said in its next welcome.
+    pub fn takes_previews_made(&self, on: bool) {
+        self.shared.takes_previews_made.store(on, Ordering::Release);
     }
 
     /// Whether pieces are acknowledged as they arrive.
@@ -1005,6 +1018,9 @@ impl Shared {
                 if self.takes_harness_models.load(Ordering::Acquire) {
                     features.push(pill_proto::wire::HARNESS_MODELS_FEATURE.to_owned());
                 }
+                if self.takes_previews_made.load(Ordering::Acquire) {
+                    features.push(pill_proto::wire::PREVIEWS_MADE_FEATURE.to_owned());
+                }
                 let (usage_epoch, usage) = if silent { (String::new(), 0) } else { seen.usage_held.clone() };
                 replies.push(HubFrame::Welcome(Welcome { wire: WIRE_VERSION, features, have, sources, retry: Vec::new(), usage, usage_epoch, restored: None }));
             }
@@ -1312,7 +1328,11 @@ impl Shared {
             NodeFrame::VaultSyncJitFetched(fetched) => {
                 seen.vault_jit_fetches.insert(fetched.id.clone(), fetched);
             }
-            NodeFrame::PreviewsMade(_) | NodeFrame::Unknown => {}
+            NodeFrame::PreviewsMade(said) => {
+                let answered = seen.applied.contains_key(&said.id);
+                seen.previews_made.push((said, answered));
+            }
+            NodeFrame::Unknown => {}
         }
         drop(seen);
         self.changed.notify_waiters();

@@ -737,7 +737,7 @@ async fn a_steers_photo_is_still_served_to_its_node_right_after_a_hub_restart() 
     // says nothing of its live turns: nothing is sent to it again, so only
     // the grants the hub made as it started can serve the piece.
     let mut line = line.restart_saying(None).await;
-    let read = |n: u32, attachment: &pill_proto::AttachmentId| NodeFrame::ReadAttachment(ReadAttachment { id: format!("r{n}"), thread: home.clone(), attachment: attachment.clone(), variant: None, offset: 0, length: None });
+    let read = |n: u32, attachment: &pill_proto::AttachmentId| NodeFrame::ReadAttachment(ReadAttachment { id: format!("r{n}"), thread: home.clone(), attachment: attachment.clone(), variant: None, sha256: None, offset: 0, length: None });
     line.node().send(&read(1, &photo.id)).await;
     let piece = tokio::time::timeout(QUICK, line.node().until("the photo's piece", |frame| match frame {
         HubFrame::AttachmentPiece(piece) if piece.id == "r1" => Some(piece.clone()),

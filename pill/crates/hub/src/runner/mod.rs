@@ -2195,7 +2195,7 @@ impl Runner {
                 Msg::WordDue { node, connection } => self.on_word_due(&node, connection),
                 Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
-                Msg::Applied { node: _, applied } => Box::pin(self.on_applied(applied)).await,
+                Msg::Applied { node, applied } => Box::pin(self.on_applied(&node, applied)).await,
                 Msg::State { node, frame } => {
                     let known = self.transcripts.view(&frame.thread);
                     let holder = known.as_ref().is_some_and(|view| view.held_by(&node));

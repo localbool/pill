@@ -86,7 +86,7 @@ async fn the_node_a_turn_goes_to_copies_the_files_it_names_and_nothing_else() {
     let thread = turn.thread.clone();
 
     let read = |n: u32, attachment: &pill_proto::AttachmentId| {
-        NodeFrame::ReadAttachment(ReadAttachment { id: format!("r{n}"), thread: thread.clone(), attachment: attachment.clone(), variant: None, offset: 0, length: None })
+        NodeFrame::ReadAttachment(ReadAttachment { id: format!("r{n}"), thread: thread.clone(), attachment: attachment.clone(), variant: None, sha256: None, offset: 0, length: None })
     };
     let piece = |n: u32| move |frame: &HubFrame| match frame {
         HubFrame::AttachmentPiece(piece) if piece.id == format!("r{n}") => Some(piece.clone()),

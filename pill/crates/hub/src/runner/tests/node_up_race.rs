@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -816,8 +816,14 @@ impl World {
     /// Claude Code sends: images, and 100 pages and 22 MiB of PDFs in all.
     /// Up, though no account serves it: Claude Code runs it on its own sign-in.
     async fn with_files(name: &str) -> World {
-        let world = World::start_with(name, "claude-code", Some("m-files")).await;
-        let input = serde_json::to_string(&crate::attachments::harness_input("claude-code")).unwrap();
+        World::with_files_on(name, "claude-code").await
+    }
+
+    /// [`World::with_files`], in `harness`, on a model that takes all that
+    /// one sends.
+    async fn with_files_on(name: &str, harness: &str) -> World {
+        let world = World::start_with(name, harness, Some("m-files")).await;
+        let input = serde_json::to_string(&crate::attachments::harness_input(harness)).unwrap();
         let record = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
         record.busy_timeout(SOON).unwrap();
         let changed = record.execute("UPDATE r_model SET body = json_set(body, '$.input', json(?1), '$.state', json('{\"state\":\"up\"}')) WHERE json_extract(body, '$.name') = 'm-files'", [&input]).unwrap();
@@ -930,6 +936,160 @@ async fn what_a_node_made_of_a_file_is_all_it_counts() {
         world.send_file("scan", "And this", &pdf("scan.pdf", 3, 19 << 20), true).await;
         let steer = line.steer().await;
         assert_eq!(native(&steer.message).0 == 1, fits, "{name}: {:?}", steer.message);
+        world.end().await;
+    }
+}
+
+/// A steer's file stays counted when a machine that does not run the thread
+/// (the one it left, say) refuses that steer late: the same frame is the
+/// thread's own machine's to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_from_a_machine_the_thread_left_takes_nothing_off_its_count() {
+    for own in [false, true] {
+        let world = World::with_files(&format!("refused-by-own-{own}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.running(&mut line).await;
+        world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0, 1, "{:?}", steer.message);
+        let node = if own { world.node.clone() } else { pill_proto::IdGen::new().id(7) };
+        world.tell(Msg::Applied { node, applied: Applied { id: steer.id, ok: false, error: Some("no turn runs".into()), stopped: false, rotated: false } }).await;
+        world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+        let next = line.steer().await;
+        let (count, notes) = native(&next.message);
+        assert_eq!(count == 1, own, "its own machine alone gives the pages back (own {own}): {notes}");
+        world.end().await;
+    }
+}
+
+/// The start of a turn over long since, come again as a new turn's frame is
+/// on its way, says nothing of that frame: its file, still to come into the
+/// session, stays counted through a compaction before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_already_over_takes_no_frame_on_its_way() {
+    let world = World::with_files("start-over").await;
+    let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+    world.up(&go).await;
+    world.ran(&mut line).await;
+    world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), false).await;
+    let turn = line.turn().await;
+    assert_eq!(native(&turn.message).0, 1, "{:?}", turn.message);
+    world.tell(Msg::Mark { thread: world.thread.clone(), seq: 1, mark: TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None } }).await;
+    world.tell(Msg::Compacted { thread: world.thread.clone(), seq: 3, before_tokens: None, after_tokens: None, trigger: None, at: 1_900_000_000_000 }).await;
+    line.begin(&turn, 4).await;
+    world.shows_open(true).await;
+    world.hub.settle().await;
+    world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+    let (count, notes) = native(&line.steer().await.message);
+    assert!(count == 0 && notes.contains("together"), "the 60 pages are held: {notes}");
+    world.end().await;
+}
+
+/// A turn stopped before its node said a word of it, which had taken it all
+/// the same: once it says so, the turn after it by then, its file counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_ended_unheard_counts_its_file_once_its_node_says_it_took_it() {
+    for took in [true, false] {
+        let world = World::with_files(&format!("unheard-{took}")).await;
+        let (mut line, go) = world.dial_into_the_window(TAKES_FILES).await;
+        world.up(&go).await;
+        world.ran(&mut line).await;
+        world.send_file("deck", "Read this", &pdf("deck.pdf", 60, 1 << 20), false).await;
+        let unheard = line.turn().await;
+        assert_eq!(native(&unheard.message).0, 1, "{:?}", unheard.message);
+        world.command("stop", "thread.interrupt", json!({ "thread": world.thread })).await;
+        let Some(HubFrame::Interrupt(stop)) = line.next(SOON).await else { panic!("not stopped") };
+        line.applied(&stop.id).await;
+        world.row_is("its turn ended, unheard", |row| row.turn.is_none()).await;
+        world.hub.settle().await;
+        world.command("next", "thread.send", json!({ "thread": world.thread, "text": "Something else" })).await;
+        let next = line.turn().await;
+        assert_ne!(next.id, unheard.id);
+        assert_eq!(native(&next.message).0, 0, "the premise: its file goes with it no more: {:?}", next.message);
+        if took {
+            line.applied(&unheard.id).await;
+        }
+        line.begin(&next, 4).await;
+        world.shows_open(true).await;
+        world.hub.settle().await;
+        world.send_file("rest", "And this", &pdf("rest.pdf", 50, 1 << 20), true).await;
+        let (count, notes) = native(&line.steer().await.message);
+        assert_eq!(count == 0, took, "took {took}: {notes}");
+        world.end().await;
+    }
+}
+
+/// A clip too large to copy whose smaller copy the model takes, in a turn
+/// and in a steer: a line that copies that copy alone is sent it, the clip
+/// by its path, and the copy's bytes count once however often the frame is
+/// made; one that does not is told the path alone, and nothing counts, also
+/// where the frame was made for the other kind of line first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clip_kept_by_its_path_is_made_for_its_line_and_its_copy_counted_once() {
+    let copies: Vec<&str> = TAKES_FILES.iter().copied().chain([STAGED_BY_PATH_FEATURE]).collect();
+    for (steers, still_copies) in [(false, true), (false, false), (true, true), (true, false)] {
+        let name = format!("by-path-{steers}-{still_copies}");
+        let world = World::with_files_on(&name, crate::attachments::HEARS_AND_WATCHES).await;
+        let (mut old, go) = world.dial_into_the_window(&copies).await;
+        world.up(&go).await;
+        if steers {
+            world.running(&mut old).await;
+        } else {
+            world.ran(&mut old).await;
+        }
+        let copy = pill_proto::Derivative { purpose: "preview".into(), mime: "video/mp4".into(), sha256: "cd".repeat(32), path: "/var/lib/pill-hub/uploads/cd/cdcd/IMG_2001-preview.mp4".into(), size: 8 << 20 };
+        let clip = pill_proto::AttachmentMeta { class: pill_proto::AttachmentClass::Video, derivatives: vec![copy.clone()], ..kept("IMG_2001.MOV", "video/quicktime", 140 << 20, None) };
+        world.send_file("clip", "Watch this", &clip, steers).await;
+        let by_copy = |message: &pill_proto::wire::TurnMessage| {
+            let (count, notes) = native(message);
+            assert_eq!((count, message.attachments[0].path.as_str()), (1, copy.path.as_str()), "{name}: {message:?}");
+            assert!(message.staged.len() == 1 && message.staged[0].original_by_path && message.staged[0].native_is_preview, "{name}: {:?}", message.staged);
+            assert_eq!(message.staged[0].preview_sha256.as_deref(), Some(copy.sha256.as_str()), "{name}");
+            assert!(notes.contains(&clip.path), "{name}: the clip by its path: {notes}");
+        };
+        let handed = |heard: HubFrame| match heard {
+            HubFrame::StartTurn(turn) => (turn.id, turn.message),
+            HubFrame::Steer(steer) => (steer.id, steer.message),
+            other => panic!("neither a turn nor a steer: {other:?}"),
+        };
+        let first = if steers { HubFrame::Steer(old.steer().await) } else { HubFrame::StartTurn(old.turn().await) };
+        let (id, message) = handed(first);
+        by_copy(&message);
+
+        // The line replaced before its node answered: the frame made again.
+        let live: &[ThreadId] = if steers { std::slice::from_ref(&world.thread) } else { &[] };
+        let (mut line, go) = world.dial_running_into_the_window(if still_copies { &copies } else { TAKES_FILES }, live).await;
+        world.up(&go).await;
+        let again = if steers { HubFrame::Steer(line.steer().await) } else { HubFrame::StartTurn(line.turn().await) };
+        if let HubFrame::StartTurn(turn) = &again {
+            line.begin(turn, 4).await;
+        } else {
+            line.applied(&id).await;
+        }
+        let (again, message) = handed(again);
+        assert_eq!(again, id, "{name}: the same frame");
+        if still_copies {
+            by_copy(&message);
+        } else {
+            let (count, notes) = native(&message);
+            assert!(count == 0 && message.staged.is_empty() && notes.contains("shared by path") && notes.contains(&clip.path), "{name}: its path alone: {message:?}");
+        }
+        world.shows_open(true).await;
+        world.hub.settle().await;
+
+        // 22 MiB in all: all of it left where only the path was told, and
+        // exactly 14 beside the 8 of the copy.
+        world.send_file("whole", "And this", &pdf("whole.pdf", 3, 22 << 20), true).await;
+        let steer = line.steer().await;
+        assert_eq!(native(&steer.message).0 == 1, !still_copies, "{name}: {:?}", steer.message);
+        line.applied(&steer.id).await;
+        world.hub.settle().await;
+        if still_copies {
+            world.send_file("rest", "And this", &pdf("rest.pdf", 3, 14 << 20), true).await;
+            let steer = line.steer().await;
+            assert_eq!(native(&steer.message).0, 1, "{name}: the copy counted once: {:?}", steer.message);
+        }
         world.end().await;
     }
 }
