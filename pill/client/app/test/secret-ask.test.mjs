@@ -331,8 +331,8 @@ test("every secret refusal says what happened and what becomes of the value", ()
   const gone = at("no secret is kept under `x`: paste it instead");
   assert.equal(gone.missing, true);
   assert.equal(gone.block, false);
-  // A login the Vault password locks, in the hub's own words (`unshown_kept`, crates/hub/src/vault.rs): emptied, as it
-  // would be refused the same again, and never blocked, as it is still there to pick.
+  // A login the Vault password locks, in the hub's own words (`unshown_kept_by_answer`, crates/hub/src/vault.rs): emptied,
+  // as it would be refused the same again, and never blocked, as it is still there to pick.
   const lockedLogin = "`BANK` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved";
   const hubSays = readFileSync(new URL("../../../crates/hub/src/vault.rs", import.meta.url), "utf8");
   assert.ok(hubSays.includes(lockedLogin.replace("`BANK`", "`{name}`")), "the hub still says it so");

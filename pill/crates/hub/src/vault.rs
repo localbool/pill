@@ -493,6 +493,11 @@ fn totp(raw: &str) -> Result<(Zeroizing<String>, Value), String> {
             }
         }
     }
+    totp_checked(&given)
+}
+
+/// A TOTP key checked and sealed.
+fn totp_checked(given: &TotpIn) -> Result<(Zeroizing<String>, Value), String> {
     let seed = base32(&given.secret).ok_or("a TOTP key is base32 (`A`-`Z`, `2`-`7`)")?;
     if seed.len() < 10 {
         return Err("a TOTP key is at least 16 base32 characters (80 bits)".into());
@@ -590,27 +595,37 @@ fn or_kept(its: &mut String, kept: &str) {
 /// as they are sealed), with what its form never showed of the kept one: a
 /// field it leaves out or blank stays as it was. A login's addresses are not
 /// shown either, so the one given goes first and the kept ones stay after
-/// it. Sealed again with its metadata; None where the kind has no such
-/// fields, or what is kept does not read as one. Refused where the two do
-/// not fit in one: nothing kept is ever left out unsaid.
+/// it. A TOTP key's seed, digits, period and algorithm are one key's, the
+/// answer's alone. Sealed again with its metadata; None where the kind has no
+/// such fields. Refused where what is kept does not read as its kind, or the
+/// two do not fit in one: nothing kept is ever left out unsaid.
 fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Zeroizing<String>, Value)>, String> {
     let unread = |_| "the answer is no secret of its kind".to_owned();
+    // The app tells it by "could not be read" (`client/app/src/asks/refusal.ts`).
+    let kept_unread = |_| "the kept secret could not be read".to_owned();
     let (sealed, meta) = match kind {
         SecretKind::Password => {
-            let Ok(kept) = serde_json::from_str::<PasswordIn>(kept) else { return Ok(None) };
+            let kept: PasswordIn = serde_json::from_str(kept).map_err(kept_unread)?;
             let mut login: PasswordIn = serde_json::from_str(given).map_err(unread)?;
             or_kept(&mut login.username, &kept.username);
             or_kept(&mut login.totp_uri, &kept.totp_uri);
             or_kept(&mut login.notes, &kept.notes);
             login.urls.extend(kept.all_urls());
-            login.urls = login.all_urls();
+            // Counted as they are kept: one written two ways is one.
+            let mut urls: Vec<String> = Vec::new();
+            for url in login.all_urls().iter().filter_map(|url| pill_vault_sync::normalize_url(url)) {
+                if !urls.contains(&url) {
+                    urls.push(url);
+                }
+            }
+            login.urls = urls;
             if login.urls.len() > LOGIN_URLS_MOST {
                 return Err(format!("a login keeps at most {LOGIN_URLS_MOST} urls, and this one has them already: leave its website blank"));
             }
             login_checked(&login, true)?
         }
         SecretKind::Card => {
-            let Ok(kept) = serde_json::from_str::<CardIn>(kept) else { return Ok(None) };
+            let kept: CardIn = serde_json::from_str(kept).map_err(kept_unread)?;
             let mut card: CardIn = serde_json::from_str(given).map_err(unread)?;
             or_kept(&mut card.billing_name, &kept.billing_name);
             or_kept(&mut card.billing_address, &kept.billing_address);
@@ -619,14 +634,18 @@ fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Ze
             card_checked(&card)?
         }
         SecretKind::Custom => {
-            let Ok(kept) = serde_json::from_str::<CustomIn>(kept) else { return Ok(None) };
+            let kept: CustomIn = serde_json::from_str(kept).map_err(kept_unread)?;
             let mut custom: CustomIn = serde_json::from_str(given).map_err(unread)?;
             for (key, value) in &kept.fields {
                 or_kept(custom.fields.entry(key.clone()).or_default(), value);
             }
             custom_checked(&custom, &[])?
         }
-        SecretKind::Generic | SecretKind::ApiKey | SecretKind::Totp => return Ok(None),
+        SecretKind::Totp => {
+            let kept: TotpIn = serde_json::from_str(kept).map_err(kept_unread)?;
+            totp_named(given, &kept.issuer, &kept.account)?
+        }
+        SecretKind::Generic | SecretKind::ApiKey => return Ok(None),
     };
     if sealed.len() > SECRET_VALUE_MOST {
         return Err(format!("a secret is at most {} KiB", SECRET_VALUE_MOST / 1024));
@@ -634,13 +653,23 @@ fn answered_over(kind: SecretKind, given: &str, kept: &str) -> Result<Option<(Ze
     Ok(Some((sealed, meta)))
 }
 
+/// A TOTP key's answer (`given`, as it is sealed) with the kept key's
+/// `issuer` and `account` where it leaves them blank, sealed again.
+fn totp_named(given: &str, issuer: &str, account: &str) -> Result<(Zeroizing<String>, Value), String> {
+    let mut key: TotpIn = serde_json::from_str(given).map_err(|_| "the answer is no secret of its kind".to_owned())?;
+    or_kept(&mut key.issuer, issuer);
+    or_kept(&mut key.account, account);
+    totp_checked(&key)
+}
+
 /// Whether a custom secret's answer (`given`, as it is sealed) fills every
 /// field noted of the one kept (`meta`), so that writing over it unopened
-/// loses none. Not told, it does not.
+/// loses none. Not told, or none noted (one is kept with a field at least),
+/// it does not.
 fn fills_every_field(given: &str, meta: Option<&Value>) -> bool {
     let Ok(given) = serde_json::from_str::<CustomIn>(given) else { return false };
     let Some(keys) = meta.and_then(|meta| meta["field_keys"].as_array()) else { return false };
-    keys.iter().all(|key| key.as_str().and_then(|key| given.fields.get(key)).is_some_and(|value| !value.trim().is_empty()))
+    !keys.is_empty() && keys.iter().all(|key| key.as_str().and_then(|key| given.fields.get(key)).is_some_and(|value| !value.trim().is_empty()))
 }
 
 /// A value given for a secret of `kind`, checked: the plain value for
@@ -2003,7 +2032,8 @@ impl WayIn {
     /// names none, and every field left out or blank ([`answered_over`]).
     /// Only over a secret of the same kind (either plain one is the other's):
     /// another kind's are none of them. Refused, with nothing written, where
-    /// they cannot be told: a locked one's, but for a kind with none to lose.
+    /// they cannot be told: a locked one's, but for a kind with none to lose
+    /// and a TOTP key, whose issuer and account are noted beside it.
     pub(crate) fn unshown_kept_by_answer(&self, name: &str, prior: Option<&str>, parsed: &mut Parsed) -> Result<(), Rejected> {
         let Some(typed) = self.kind_written_over(name)? else { return Ok(()) };
         let kind = parsed.typed.kind;
@@ -2014,10 +2044,18 @@ impl WayIn {
             parsed.typed.label.clone_from(&typed.label);
         }
         let Some(prior) = prior else {
+            if let (SecretKind::Totp, Some(meta)) = (kind, &typed.meta) {
+                if let (Some(issuer), Some(account)) = (meta["issuer"].as_str(), meta["account"].as_str()) {
+                    let (value, meta) = totp_named(&parsed.value, issuer, account).map_err(Rejected::invalid)?;
+                    parsed.value = value;
+                    parsed.typed.meta = Some(meta);
+                    return Ok(());
+                }
+            }
             // The app tells these by "locked by the Vault password"
             // (`client/app/src/asks/refusal.ts`).
             return match kind {
-                SecretKind::Generic | SecretKind::ApiKey | SecretKind::Totp => Ok(()),
+                SecretKind::Generic | SecretKind::ApiKey => Ok(()),
                 SecretKind::Custom if fills_every_field(&parsed.value, typed.meta.as_ref()) => Ok(()),
                 SecretKind::Password => Err(Rejected::not_allowed(format!(
                     "`{name}` is a login locked by the Vault password: its notes and TOTP key cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
@@ -2025,7 +2063,7 @@ impl WayIn {
                 SecretKind::Card => Err(Rejected::not_allowed(format!(
                     "`{name}` is a card locked by the Vault password: its billing details and notes cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
                 ))),
-                SecretKind::Custom => Err(Rejected::not_allowed(format!(
+                SecretKind::Custom | SecretKind::Totp => Err(Rejected::not_allowed(format!(
                     "`{name}` is locked by the Vault password and has fields this ask does not fill: they cannot be opened while locked, so it is not written over here; change it in Settings, Vault, then pick it as saved"
                 ))),
             };

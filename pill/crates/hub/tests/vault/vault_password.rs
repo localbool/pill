@@ -2722,6 +2722,190 @@ async fn an_answer_never_writes_over_what_a_locked_secret_may_lose() {
     h.hub.stop().await;
 }
 
+/// What is kept as `name` written over beneath the hub with `value`, still
+/// noted as it was, as an older hub or a damaged store left it.
+fn sealed_beneath(h: &Hubbed, name: &str, value: &str) {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    type Noted = (Option<String>, Option<String>, Option<String>);
+    let (kind, label, meta): Noted = db.query_row("SELECT kind, label, meta_json FROM secret_meta WHERE name = ?1", [name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+    h.hub.keys.put_secret(name, value, T0).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET kind = ?2, label = ?3, meta_json = ?4 WHERE name = ?1", rusqlite::params![name, kind, label, meta]).unwrap(), 1);
+}
+
+/// What is noted of `name` set to `meta` beneath the hub.
+fn noted_beneath(h: &Hubbed, name: &str, meta: Option<&str>) {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?2 WHERE name = ?1", rusqlite::params![name, meta]).unwrap(), 1);
+}
+
+/// Another TOTP seed than [`SEED`].
+const NEW_SEED: &str = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+
+/// A TOTP key written over by an answer keeps the issuer and account it
+/// leaves blank, locked or not, and nothing else of the old key: its digits,
+/// period and algorithm go with its seed. Locked with neither noted, it is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_totp_key_written_over_by_an_answer_keeps_its_issuer_and_account() {
+    let h = start_hub("vp-ask-totp-keeps").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let old = json!({ "secret": SEED, "issuer": "Bank", "account": "me", "digits": 8, "period": 60, "algorithm": "SHA256" }).to_string();
+    let save = || json!({ "name": "CODES", "kind": "totp", "label": "Codes", "value": old, "replace": true });
+    let kept_is = |issuer: &str, account: &str| {
+        let kept = sealed_as(&h, "CODES");
+        assert_eq!(kept, json!({ "v": 1, "kind": "totp", "secret": NEW_SEED, "issuer": issuer, "account": account, "digits": 6, "period": 30, "algorithm": "SHA1" }));
+        let told = listed(&h.list(None), "CODES").clone();
+        assert_eq!((&told["label"], &told["meta"]), (&json!("Codes"), &json!({ "issuer": issuer, "account": account, "digits": 6, "period": 30 })), "{told}");
+    };
+    // As the ask's form sends a bare key, and one of its two names given.
+    let blank = json!({ "v": 1, "kind": "totp", "secret": NEW_SEED, "issuer": "", "account": " ", "digits": 6, "period": 30, "algorithm": "SHA1" }).to_string();
+    let named = format!("otpauth://totp/you?secret={NEW_SEED}");
+    let answers = [(blank.as_str(), "me"), (NEW_SEED, "me"), (named.as_str(), "you")];
+
+    for (value, account) in answers {
+        h.send("secret.save", save()).await.expect("kept");
+        let ask = raise(&mut agent, secret_part("CODES", "totp")).unwrap();
+        h.send("ask.answer", written_over(&ask, value)).await.expect("written over");
+        kept_is("Bank", account);
+    }
+    for (value, account) in answers {
+        h.send("secret.save", save()).await.expect("kept");
+        h.enable().await;
+        assert!(h.hub.keys.test_secret("CODES").is_none(), "the premise: locked");
+        let ask = raise(&mut agent, secret_part("CODES", "totp")).unwrap();
+        h.send("ask.answer", written_over(&ask, value)).await.expect("written over, locked");
+        assert!(h.hub.keys.test_secret("CODES").is_none(), "locked still");
+        h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+        kept_is("Bank", account);
+    }
+
+    let before = h.hub.keys.test_secret("CODES").unwrap();
+    h.enable().await;
+    noted_beneath(&h, "CODES", None);
+    let ask = raise(&mut agent, secret_part("CODES", "totp")).unwrap();
+    let refused = h.send("ask.answer", written_over(&ask, SEED)).await.expect_err("what it would lose is not told");
+    assert!(matches!(&refused, Rejected::NotAllowed { .. }) && why(&refused).contains("locked by the Vault password"), "{refused:?}");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(h.hub.keys.test_secret("CODES").unwrap().0, before.0, "left as it was");
+    h.hub.stop().await;
+}
+
+/// A kept secret that opens but does not read as the kind it is noted as may
+/// hold what no form shows: an answer over it is refused, with nothing
+/// written and the ask left open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_never_writes_over_a_kept_secret_that_does_not_read() {
+    let h = start_hub("vp-ask-corrupt").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let custom = custom_of(json!({ "pin": "1111" }));
+    for (name, kind, value) in [("SHOP", "password", form_login("me", "second-0123")), ("TRIPS", "card", CARD.to_owned()), ("BANK", "custom", custom), ("CODES", "totp", SEED.to_owned())] {
+        h.send("secret.save", json!({ "name": name, "kind": kind, "value": value })).await.expect("kept");
+        let part = if kind == "custom" { custom_part(&["pin"]) } else { secret_part(name, kind) };
+        for corrupt in [r#"{"v":1,"notes":"cut sho"#, r#"{"username":7,"cardholder":7,"fields":7,"secret":7}"#] {
+            sealed_beneath(&h, name, corrupt);
+            let before = h.hub.keys.test_secret(name).unwrap();
+            let ask = raise(&mut agent, part.clone()).unwrap();
+            let refused = h.send("ask.answer", written_over(&ask, &value)).await.expect_err("never written over unread");
+            // The app tells it by these words (`client/app/src/asks/refusal.ts`).
+            assert!(why(&refused).contains("the kept secret could not be read"), "{name}: {refused:?}");
+            assert_eq!(h.hub.keys.test_secret(name).unwrap(), before, "{name}: nothing was written");
+            assert_eq!(h.client().ask_row(&ask)["state"], "open");
+        }
+    }
+    h.hub.stop().await;
+}
+
+/// A locked custom secret with no field noted is one whose fields are not
+/// told, never one with none to lose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_never_writes_over_a_locked_custom_secret_with_no_field_noted() {
+    let h = start_hub("vp-ask-no-keys").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    h.send("secret.save", json!({ "name": "BANK", "kind": "custom", "value": custom_of(json!({ "user": "me", "pin": "0000" })) })).await.expect("kept");
+    let first = h.hub.keys.test_secret("BANK").unwrap().0;
+    h.enable().await;
+    for meta in [Some(r#"{"field_keys":[]}"#), Some("{}"), None] {
+        noted_beneath(&h, "BANK", meta);
+        let ask = raise(&mut agent, custom_part(&["pin"])).unwrap();
+        let refused = h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": "1111" })))).await.expect_err("never written over unseen");
+        assert!(matches!(&refused, Rejected::NotAllowed { .. }) && why(&refused).contains("locked by the Vault password"), "{meta:?}: {refused:?}");
+        assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    }
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap().0, first, "left as it was");
+    h.hub.stop().await;
+}
+
+/// A login's addresses are counted as they are kept, not as they were
+/// written: one of a full login's own, given again, is no 33rd. A new one is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_a_full_login_has_already_is_no_other() {
+    let h = start_hub("vp-ask-urls-written").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    h.send("secret.save", json!({ "name": "BANK", "kind": "password", "value": form_login("me", "first-0123") })).await.expect("kept");
+    let written: Vec<String> = (0..32).map(|i| format!("https://Site{i}.Example.com")).collect();
+    sealed_beneath(&h, "BANK", &json!({ "v": 2, "kind": "password", "username": "me", "password": "first-0123", "urls": written }).to_string());
+    let before = h.hub.keys.test_secret("BANK").unwrap();
+    let form = |url: &str| json!({ "username": "me", "password": "second-0123", "url": url }).to_string();
+
+    let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+    let refused = h.send("ask.answer", written_over(&ask, &form("https://one-more.example.com"))).await.expect_err("no room");
+    assert!(why(&refused).contains("at most 32 urls"), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written");
+
+    h.send("ask.answer", written_over(&ask, &form("https://site5.example.com/"))).await.expect("written over");
+    let kept = sealed_as(&h, "BANK");
+    let urls: Vec<String> = std::iter::once(5).chain((0..32).filter(|i| *i != 5)).map(|i| format!("https://site{i}.example.com/")).collect();
+    assert_eq!((&kept["password"], &kept["urls"]), (&json!("second-0123"), &json!(urls)));
+    h.hub.stop().await;
+}
+
+/// A login kept in the old form, with its one `url`, keeps that address when
+/// an answer writes over it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_logins_one_address_is_kept_by_an_answer() {
+    let h = start_hub("vp-ask-v1-login").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    h.send("secret.save", json!({ "name": "BANK", "kind": "password", "value": form_login("me", "first-0123") })).await.expect("kept");
+    let (old, new) = ("https://old.example.com/", "https://new.example.org/");
+    for (url, urls) in [("", json!([old])), (new, json!([new, old]))] {
+        sealed_beneath(&h, "BANK", &json!({ "v": 1, "kind": "password", "username": "me", "password": "first-0123", "url": old }).to_string());
+        let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+        h.send("ask.answer", written_over(&ask, &json!({ "username": "", "password": "second-0123", "url": url }).to_string())).await.expect("written over");
+        let kept = sealed_as(&h, "BANK");
+        assert_eq!((&kept["username"], &kept["password"], &kept["urls"]), (&json!("me"), &json!("second-0123"), &urls));
+        assert_eq!(listed(&h.list(None), "BANK")["meta"]["urls"], urls);
+    }
+    h.hub.stop().await;
+}
+
+/// An answer and what is kept, each within a secret's most, that are past it
+/// once in one: refused, with nothing written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_and_what_is_kept_stay_within_a_secrets_most() {
+    let h = start_hub("vp-ask-too-big").await;
+    let (_, thread) = h.project_and_thread();
+    let long = "x".repeat(40 * 1024);
+    h.send("secret.save", json!({ "name": "BANK", "kind": "custom", "value": custom_of(json!({ "user": long })) })).await.expect("kept");
+    let before = h.hub.keys.test_secret("BANK").unwrap();
+    let ask = raise(&mut h.thread(&thread), custom_part(&["pin"])).unwrap();
+    let refused = h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": long })))).await.expect_err("80 KiB");
+    assert!(why(&refused).contains("at most 64 KiB"), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), before, "nothing was written");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    h.send("ask.answer", written_over(&ask, &custom_of(json!({ "pin": "1111" })))).await.expect("written over");
+    assert_eq!(sealed_as(&h, "BANK")["fields"], json!({ "user": long, "pin": "1111" }));
+    h.hub.stop().await;
+}
+
 /// Gap 3, P2-8: a spend raised outside any thread is its project's: any of
 /// its threads pays with it by naming the ask, and no other project's. One
 /// nothing could use is told so before a password is asked for.
