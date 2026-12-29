@@ -772,7 +772,10 @@ impl Hub {
                     probation_most: gateway::PROBATION_MOST,
                     port_retry: gateway::PORT_RETRY,
                 };
-                let kept = gateway::Kept::start(keeping, feed)?;
+                // Nothing needs its loopback listener before the sandbox
+                // links and the Agent-Managed servers' tunnels are there to
+                // be asked, below.
+                let kept = gateway::Kept::start_until_needed(keeping, feed)?;
                 // `/healthz` says where its replacement after an update is
                 // (`gateway_upgrade`), for the watchdog's probation.
                 kept.publish();
@@ -1178,6 +1181,11 @@ impl Hub {
             // more.
             let agent_nodes = places.agent_nodes.clone();
             kept.on_tunnel_address(move |_| agent_nodes.gateway_moved());
+            // Those two are all that need it on loopback: one that runs
+            // without is started again for it only while a sandbox is awake
+            // or a server is attached over SSH. Each says when one comes.
+            let (links, agent_nodes) = (Arc::downgrade(&sandbox_links), places.agent_nodes.clone());
+            kept.loopback_needed_when(move || agent_nodes.need_gateway() || links.upgrade().is_some_and(|links| links.need_gateway()));
             // And it is at another address for every node too, unless they
             // reach it by one of their own: told at once.
             if config.models_address.is_none() {

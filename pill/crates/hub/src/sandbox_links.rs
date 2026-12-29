@@ -213,6 +213,9 @@ pub struct Store {
     /// Told which threads' sandboxes are awake as each changes, under this
     /// file's lock ([`Store::note`]). Set once as the hub starts.
     ledger: std::sync::OnceLock<Arc<Scheduler>>,
+    /// Told after each change of how a thread's sandbox stands, with this
+    /// file's lock let go of. Set once as the hub starts.
+    changed: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// Whether a sandbox standing so takes room at its provider: being made,
@@ -293,7 +296,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        Ok(Store { conn: Mutex::new(conn), ledger: std::sync::OnceLock::new() })
+        Ok(Store { conn: Mutex::new(conn), ledger: std::sync::OnceLock::new(), changed: std::sync::OnceLock::new() })
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -318,10 +321,20 @@ impl Store {
         scheduler.threads_changed();
     }
 
+    /// `thread`'s sandbox stands another way, as just written over `conn`,
+    /// still locked: the scheduler is told ([`Store::note_room`]), then
+    /// whoever else is ([`Store::changed`]).
+    fn note(&self, conn: std::sync::MutexGuard<'_, Connection>, thread: &ThreadId) {
+        self.note_room(conn, thread);
+        if let Some(changed) = self.changed.get() {
+            changed();
+        }
+    }
+
     /// Tells the scheduler how `thread`'s sandbox stands, as just written
     /// over `conn`, still locked: the two never disagree. Whoever waits for
     /// room it made is told once that lock is let go.
-    fn note(&self, conn: std::sync::MutexGuard<'_, Connection>, thread: &ThreadId) {
+    fn note_room(&self, conn: std::sync::MutexGuard<'_, Connection>, thread: &ThreadId) {
         let Some(scheduler) = self.ledger.get() else { return };
         let Ok(row) = conn.query_row("SELECT provider_id, state, still_runs FROM thread_sandboxes WHERE thread_id = ?1", [thread.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?))).optional() else { return };
         let at = row.filter(|(_, state, still_runs)| takes_room(BindingState::parse(state), *still_runs)).and_then(|(provider, ..)| SandboxProviderId::parse(&provider).ok());
@@ -433,6 +446,13 @@ impl Store {
     /// made one there. Err where it could not be read, never taken for none.
     fn any_at(&self, provider: &SandboxProviderId) -> Result<bool, String> {
         self.conn().query_row("SELECT EXISTS (SELECT 1 FROM thread_sandboxes WHERE provider_id = ?1)", params![provider.as_str()], |row| row.get(0)).map_err(|e| e.to_string())
+    }
+
+    /// Whether any thread's sandbox is awake: being made, running or waking.
+    /// Err where it could not be read, never taken for none.
+    fn any_awake(&self) -> Result<bool, String> {
+        let [a, b, c] = [BindingState::Creating, BindingState::Running, BindingState::Waking].map(BindingState::as_str);
+        self.conn().query_row("SELECT EXISTS (SELECT 1 FROM thread_sandboxes WHERE state IN (?1, ?2, ?3))", params![a, b, c], |row| row.get(0)).map_err(|e| e.to_string())
     }
 
     pub fn put(&self, b: &Binding) -> Result<(), String> {
@@ -1964,9 +1984,32 @@ impl SandboxLinks {
         self.tunnel.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// Set once, as the hub starts: the gateway it keeps.
+    /// Set once, as the hub starts: the gateway it keeps. It is told from
+    /// then on as a thread's sandbox is made, wakes or sleeps
+    /// ([`SandboxLinks::gateway_may_be_needed`]).
     pub fn set_kept_gateway(&self, kept: &Arc<crate::gateway::Kept>) {
         let _ = self.kept_gateway.set(Arc::downgrade(kept));
+        let kept = Arc::downgrade(kept);
+        let _ = self.store.changed.set(Box::new(move || {
+            if let Some(kept) = kept.upgrade() {
+                kept.loopback_may_be_needed();
+            }
+        }));
+    }
+
+    /// Whether a thread's sandbox is awake, so its model requests come to
+    /// the gateway on loopback: yes too where that could not be read.
+    pub(crate) fn need_gateway(&self) -> bool {
+        self.store.any_awake().unwrap_or(true)
+    }
+
+    /// Something that reaches the gateway on loopback may have come: the
+    /// hub's own looks again at whether it is to have a listener there
+    /// ([`crate::gateway::Kept::loopback_may_be_needed`]).
+    pub(crate) fn gateway_may_be_needed(&self) {
+        if let Some(kept) = self.kept_gateway.get().and_then(std::sync::Weak::upgrade) {
+            kept.loopback_may_be_needed();
+        }
     }
 
     /// Whether the hub's own gateway is to be had on loopback
@@ -8954,6 +8997,44 @@ pub(crate) mod tests {
         assert!(!String::from_utf8_lossy(&text).contains("PILL_SANDBOX_SECRET"));
         store.remove(&b.thread);
         assert!(store.get(&b.thread).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox being made, running or waking needs the gateway; one asleep
+    /// or let go does not. Each change is told once written, and may be
+    /// asked of as it is told.
+    #[test]
+    fn a_sandbox_needs_the_gateway_only_while_it_is_awake_and_each_change_is_told() {
+        let dir = std::env::temp_dir().join(format!("pill-sandbox-awake-{}-{}", std::process::id(), crate::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Store::open(&dir.join("sandbox_threads.db")).unwrap());
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let (into, asked) = (told.clone(), Arc::downgrade(&store));
+        let _ = store.changed.set(Box::new(move || into.lock().unwrap().push(asked.upgrade().unwrap().any_awake().unwrap())));
+        assert_eq!(store.any_awake(), Ok(false), "none kept");
+        let mut ids = pill_proto::IdGen::new();
+        let b = Binding {
+            thread: ids.id(1),
+            provider: ids.id(1),
+            sandbox_id: String::new(),
+            link: ids.id(1),
+            state: BindingState::Creating,
+            isolated: false,
+            inbound: DEFAULT_INBOUND.into(),
+            last_active_at: 10,
+            created_at: 10,
+            secret_key: "sandbox_thread:x".into(),
+            closed: false,
+            fresh: false,
+            workspace: String::new(),
+        };
+        store.put(&b).unwrap();
+        store.set_state(&b.thread, BindingState::Running);
+        assert!(store.sleep_if_idle(&b.thread, 10));
+        store.set_state(&b.thread, BindingState::Waking);
+        store.let_go(&b.thread, BindingState::Destroying);
+        store.remove(&b.thread);
+        assert_eq!(*told.lock().unwrap(), [true, true, false, true, false, false]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
