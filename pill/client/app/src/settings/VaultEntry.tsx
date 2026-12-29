@@ -11,13 +11,16 @@
 // With sync off (`vaultSyncEnabled`) there is no conflict, nothing of a source, and Access for cards alone. A synced login
 // has no Edit and no Delete either: the hub would delete it in its manager.
 //
+// One the hub could not read the sync of (`provenance_unread`) says so where its state would stand, and nothing it would have
+// to guess: no time, no direction. It is never changed here; it is deleted here only where no source the hub has would hold it.
+//
 // On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
 // earlier versions lists them (`VaultAuthor.tsx`).
 
 import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, buildPayload, cardMetaOf, entryFacts, entryHosts, entryTitle, lastSyncWords, loginDeletes, loginDirection, loginEdits, payloadText } from "@pill/sync";
+import { KIND_NAMES, PROVIDER_INFO, buildLoginEdit, buildPayload, cardMetaOf, entryFacts, entryHosts, entryTitle, fromManager, lastSyncWords, loginDeletes, loginDirection, loginEdits, payloadText } from "@pill/sync";
 import type { SecretFieldSpec, VaultEntry } from "@pill/sync";
 import { useModel } from "../model";
 import { phone } from "../route";
@@ -303,6 +306,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const isLogin = () => entry().kind === "password";
   const isCard = () => entry().kind === "card";
   const synced = () => !!entry().source_id;
+  const unread = () => entry().provenance_unread === true;
   const gone = () => entry().sync_state === "tombstoned" || entry().upstream_deleted === true;
   const conflict = () => vaultSyncEnabled() && entry().sync_state === "conflict";
   const sourcesIn = useSourcesIn();
@@ -313,13 +317,13 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   // Changed here: whatever Pill keeps itself, of any kind; a synced login only where its manager takes the change back
   // (`loginEdits`: never pull only, live fetched, or 1Password's, which a write would cost its passkey). What a login's sheet
   // cannot show (notes, a code key), the hub carries over; of any other kind it keeps what is sent (`startOf`).
-  const editable = () => !gone() && !conflict() && (!synced() || (vaultSyncEnabled() && !entry().read_only && loginEdits(source()) !== "none"));
+  const editable = () => !unread() && !gone() && !conflict() && (!synced() || (vaultSyncEnabled() && !entry().read_only && loginEdits(source()) !== "none"));
   const [sheet, setSheet] = createSignal<"" | "resolve" | "delete">("");
   // The entry as it was when Edit or Replace was pressed: one read again meanwhile (an agent's write, a source that synced)
   // never writes over what is being typed.
   const [changing, setChanging] = createSignal<VaultEntry | null>(null);
   // A key has no grants: who reaches it is who may use it. A synced one is the workspace's, and stays so.
-  const scope = () => (agentWritesOn() && !synced() && ["api_key", "generic", "custom"].includes(entry().kind) ? entry().owner : undefined);
+  const scope = () => (agentWritesOn() && !fromManager(entry()) && ["api_key", "generic", "custom"].includes(entry().kind) ? entry().owner : undefined);
   const [delBusy, setDelBusy] = createSignal(false);
   const [delWhy, setDelWhy] = createSignal("");
   // Which opening of Delete an answer belongs to: one that comes after Cancel, or once the page is left, is said where the
@@ -485,10 +489,10 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
         <AuthorFacts entry={entry()} />
       </dl>
 
-      <Show when={vaultSyncEnabled() && synced()}>
+      <Show when={vaultSyncEnabled() && fromManager(entry())}>
         <dl class="vt-facts" data-vault="provenance" aria-label={t("settings.vaultSources.sync")}>
           <Fact name={t("settingsInline.harnesses.source")}>
-            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : t("settings.vaultEntry.gone")}>
+            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : t(unread() ? "settings.desktopIntegrationSection.unknown" : "settings.vaultEntry.gone")}>
               {(s) => (
                 <button type="button" class="vt-stat-b" data-detail-key={`vault:src:${s().id}`} onClick={() => props.go("vault", ["sources", s().id])}>
                   <ManagerGlyph provider={s().provider} />
@@ -499,9 +503,11 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
             </Show>
           </Fact>
           <Fact name={t("settings.vaultSources.sync")}>
-            <span class={syncStateBad(entry().sync_state) ? "fault" : undefined}>{syncStateWords(entry().sync_state) || t("settings.pillRouter.synced2")}</span>
-            <span class="num">{syncSaid(lastSyncWords(entry().synced_at, clock()))}</span>
-            <span>{syncSaid(loginDirection(source(), entry()))}</span>
+            <span class={syncStateBad(entry()) ? "fault" : undefined}>{syncStateWords(entry()) || t("settings.pillRouter.synced2")}</span>
+            <Show when={!unread()}>
+              <span class="num">{syncSaid(lastSyncWords(entry().synced_at, clock()))}</span>
+              <span>{syncSaid(loginDirection(source(), entry()))}</span>
+            </Show>
           </Fact>
         </dl>
       </Show>
@@ -519,7 +525,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       <Confirm
         open={sheet() === "delete"}
         title={t("settings.vaultEntry.delete2", { entryTitle: entryTitle(entry()) })}
-        lead={synced() && source() ? t("settings.vaultEntry.leavesVault", { name: PROVIDER_INFO[source()!.provider].name }) : t("settings.vaultEntry.leavesVaultPermissionsNothingCan")}
+        lead={synced() && source() ? t("settings.vaultEntry.leavesVault", { name: PROVIDER_INFO[source()!.provider].name }) : t(unread() && !synced() ? "settings.vaultEntry.leavesVaultMayReturn" : "settings.vaultEntry.leavesVaultPermissionsNothingCan")}
         ok={t("settings.vaultEntry.delete", { noun: noun() })}
         danger
         busy={delBusy()}

@@ -18,6 +18,7 @@ const HAN = /\p{Script=Han}/u;
 function drawnBySync() {
   const out = new Set();
   for (const table of [V.ACCESS_WORDS, V.KIND_NAMES, V.HEALTH_WORDS, V.SYNC_STATE_WORDS, V.SYNC_ERROR_WORDS, V.PROBE_WORDS]) for (const w of Object.values(table)) if (w) out.add(w);
+  out.add(V.SYNC_UNREAD_WORDS);
   for (const f of Object.values(V.SCOPE_FIELDS)) for (const w of [f.name, f.hint]) if (w !== "Work/Cloud") out.add(w);
   for (const fields of Object.values(V.CREDENTIAL_FIELDS)) for (const f of fields) for (const w of [f.label, f.hint]) if (w) out.add(w);
   for (const p of Object.values(V.PROVIDER_INFO)) if (p.twoWay) out.add(p.twoWay);

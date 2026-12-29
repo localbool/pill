@@ -123,6 +123,8 @@ export interface VaultEntry {
   source_id?: string;
   provider?: VaultProvider;
   sync_state?: SyncState;
+  /** Synced, though the hub cannot read how it stands (SEC-7A): no `sync_state`, at times no `source_id`. Never the owner's own, nor synced and well. */
+  provenance_unread?: boolean;
   read_only?: boolean;
   synced_at?: number;
   external_updated_at?: number;
@@ -1105,6 +1107,10 @@ export const SYNC_STATE_WORDS: Readonly<Record<SyncState, string>> = {
   tombstoned: "No longer in source",
   failed: "Failed",
 };
+/** In its place, for one whose state the hub could not read (`provenance_unread`). */
+export const SYNC_UNREAD_WORDS = "Status unknown";
+/** Whether an entry came from a password manager, its source known or not. */
+export const fromManager = (e: Pick<VaultEntry, "source_id" | "provenance_unread">): boolean => !!e.source_id || e.provenance_unread === true;
 
 // ---- One an agent made, and its earlier versions (AVW-1, AVW-2) ----
 

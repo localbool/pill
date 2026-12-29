@@ -1071,6 +1071,7 @@ export const settingsInline = english("settingsInline", {
   "sync.conflict": "Conflict",
   "sync.gone": "No longer in source",
   "sync.failed": "Failed",
+  "sync.unread": "Status unknown",
   "sync.pullOnly": "Pull only",
   "sync.twoWay": "Two-way",
   "sync.deletesOnly": "Deletes only",

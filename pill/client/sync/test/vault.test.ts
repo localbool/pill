@@ -11,7 +11,7 @@ import {
   capGrant, capText, currencyDigits, majorText, minorFromInput,
   buildPayload, cardBrand, cardLabel, cardMetaOf, cardNumberProblem, cvvProblem, expiryProblem, expiryText, fieldSpecsOf,
   formatCardNumber, formatExpiry, luhnOk, nameFromLabel, parseExpiry, parseOtpauth, payloadText, policyFor, totpProblem,
-  CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, VAULT_PROVIDERS, SCOPE_FIELDS, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, machineTakes, policyCleared, policyKept, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith,
+  CONNECT_WAYS, CREDENTIAL_FIELDS, PROVIDER_INFO, VAULT_PROVIDERS, SCOPE_FIELDS, buildCredential, conflictPushes, directionLocked, loginDeletes, loginEdits, fromManager, machineTakes, policyCleared, policyKept, scopeNameProblem, wayWritesBack, keepItemsAllowed, probesOf, pruneNodeSettings, readinessChips, scheduleWith,
   sourceWritesBack, syncErrorQuiet, wayHasCredential, wayOfSource,
   buildLoginEdit, buildSourceAdd, domainFromInput, domainOk, entryAddresses, entryHosts, entryInFilter, entrySearchText, loginPolicyFor, providerOfName, scheduleWords,
   sourceHealth, sourceTokens, sourcesOf, syncErrorWords,
@@ -574,6 +574,7 @@ test("a change its manager would refuse is never offered: edits, deletes and a c
   assert.equal(loginEdits(src("bitwarden", { mode: "jit_metadata" })), "none", "a live-fetched value was never here");
   assert.equal(loginEdits(src("bitwarden", { settings: { auth: "secrets_manager" } })), "none");
   assert.equal(loginEdits(null), "none");
+  assert.ok(fromManager({ source_id: "vs_a" }) && fromManager({ provenance_unread: true }) && !fromManager({}), "one whose source could not be read is still its manager's");
   assert.ok(loginDeletes(src("onepassword")) && loginDeletes(src("bitwarden")));
   assert.ok(!loginDeletes(src("apple_passwords")) && !loginDeletes(src("keeper")) && !loginDeletes(src("onepassword", { direction: "pull_only" })));
   assert.ok(conflictPushes(src("bitwarden"), {}));

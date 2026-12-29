@@ -21,7 +21,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { ACCESS_WORDS, HEALTH_WORDS, entryFacts, entryInFilter, entryInTab, entryTitle, lastSyncWords, sourceHealth, sourceNeeds } from "@pill/sync";
+import { ACCESS_WORDS, HEALTH_WORDS, entryFacts, entryInFilter, entryInTab, entryTitle, fromManager, lastSyncWords, sourceHealth, sourceNeeds } from "@pill/sync";
 import type { EntryFacts, PolicyMode, SecretKind, SourceNeed, VaultEntry, VaultFilter, VaultSource, VaultTab } from "@pill/sync";
 import { useModel } from "../model";
 import { phone } from "../route";
@@ -88,7 +88,7 @@ const SORTS: ReadonlyArray<{ value: SortBy; name: string }> = [
 const tabsNow = () => (vaultSyncEnabled() ? TABS : TABS.filter((t) => t.id !== "sources"));
 const tab = (): TabId => (vaultTab() === "sources" && !vaultSyncEnabled() ? "all" : vaultTab());
 /** A synced entry's state, in words, while sync is on: off, nothing here could act on it. */
-const stateOf = (e: VaultEntry): string => (vaultSyncEnabled() ? syncStateWords(e.sync_state) : "");
+const stateOf = (e: VaultEntry): string => (vaultSyncEnabled() ? syncStateWords(e) : "");
 
 /** An entry with all its row says and sorts by, worked out once per read of the vault. */
 interface Line extends Indexed {
@@ -135,10 +135,10 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   const under = (): VaultTab => (tab() === "sources" ? "all" : (tab() as VaultTab));
 
   const fromOf = (e: VaultEntry): string => {
-    if (vaultSyncEnabled() && e.source_id) return sourceLabel(e, sources());
+    if (vaultSyncEnabled() && fromManager(e)) return sourceLabel(e, sources());
     if (agentMade(e)) return makerOf(e, m.projects());
     // A synced one with sync off says nothing of its manager, nor that it was typed here.
-    return !agentWritesOn() ? t("settings.vaultList.pill") : e.source_id ? "" : t("settings.vaultSources.manual");
+    return !agentWritesOn() ? t("settings.vaultList.pill") : fromManager(e) ? "" : t("settings.vaultSources.manual");
   };
   // Worked out once per read of the vault, in title order; each key typed walks it.
   const all = createMemo((): Line[] => vaultIndex(vaultEntries() ?? []).map((x) => ({ ...x, facts: entryFacts(x.e), from: fromOf(x.e) })));
@@ -180,7 +180,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   });
   const count = (id: TabId) => (id === "sources" ? sources().length : counts()[id]);
   /** Where an entry came from has a column, once anything came from somewhere. */
-  const columns = createMemo(() => all().some((x) => agentMade(x.e) || (vaultSyncEnabled() && !!x.e.source_id)));
+  const columns = createMemo(() => all().some((x) => agentMade(x.e) || (vaultSyncEnabled() && fromManager(x.e))));
 
   /** The sources that have something in the list: a filter is offered over two or more. */
   const holders = createMemo(() => sources().filter((s) => all().some((x) => x.e.source_id === s.id)));
@@ -204,7 +204,7 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
       g.lines.push(x);
     };
     for (const x of found()) {
-      if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, t("settings.vaultList.agent", { from: x.from }), x) : put((vaultSyncEnabled() && x.e.source_id) || "pill", x.from, x);
+      if (by === "source") agentMade(x.e) ? put(`agent:${x.e.created_by_project ?? ""}`, t("settings.vaultList.agent", { from: x.from }), x) : put((vaultSyncEnabled() && (x.e.source_id || (fromManager(x.e) && `unread:${x.e.provider ?? ""}`))) || "pill", x.from, x);
       else if (by === "access") isAlways(x.e) ? put("always", t("settings.vaultList.alwaysAllowed"), x) : mayUse(x.e).hidden ? put("hidden", t("settings.vaultList.hiddenProjects"), x) : put("ask", syncSaid(ACCESS_WORDS.ask_each_time), x);
       else entryInTab(x.e, "passwords") ? put("passwords", t("settings.vaultList.passwords"), x) : entryInTab(x.e, "cards") ? put("cards", t("settings.vaultList.cards"), x) : put("keys", t("settingsInline.vaultList.keys"), x);
     }
@@ -729,7 +729,7 @@ function Heads(props: { all: number; chosen: number; onAll: () => void; from: bo
 }
 
 /** A synced entry's state where it is not synced and well: a word beside its name. */
-const State = (props: { e: VaultEntry }): JSX.Element => <Show when={stateOf(props.e)}>{(w) => <span class={syncStateBad(props.e.sync_state) ? "vt-r-st fault" : "vt-r-st"}>{w()}</span>}</Show>;
+const State = (props: { e: VaultEntry }): JSX.Element => <Show when={stateOf(props.e)}>{(w) => <span class={syncStateBad(props.e) ? "vt-r-st fault" : "vt-r-st"}>{w()}</span>}</Show>;
 
 /**
  * Words with a shorter way to say them where their column is narrow (`--vt-w-alw`, vault-list.css): one is drawn, the whole
@@ -785,7 +785,7 @@ function EntryRow(props: { x: Line; a: Allowed; sources: VaultSource[]; from: bo
       </td>
       <Show when={props.from}>
         <td role="cell" class="vt-c-src">
-          <Show when={agentMade(e())} fallback={<Show when={vaultSyncEnabled() && !!e().source_id && e().provider} fallback={<Show when={props.marks}>{<span class="vt-gl" aria-hidden="true" />}</Show>}>{(p) => <ManagerGlyph provider={p()} />}</Show>}>
+          <Show when={agentMade(e())} fallback={<Show when={vaultSyncEnabled() && fromManager(e()) && e().provider} fallback={<Show when={props.marks}>{<span class="vt-gl" aria-hidden="true" />}</Show>}>{(p) => <ManagerGlyph provider={p()} />}</Show>}>
             <AuthorChip by="agent" />
           </Show>
           <span class="vt-src-t">{props.x.from}</span>

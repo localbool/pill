@@ -5,7 +5,7 @@
 
 import { Show, createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { BRAND_NAMES, SYNC_STATE_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
+import { BRAND_NAMES, SYNC_STATE_WORDS, SYNC_UNREAD_WORDS, authorshipOf, isVaultProvider, kindOf, sourcesOf } from "@pill/sync";
 import type { CardMeta, Row, SecretAuthor, SecretKind, SyncState, VaultEntry, VaultSource } from "@pill/sync";
 import { lineDown, link, status, useRow, useRowsLoaded } from "../sync";
 import { hasFeature } from "../features";
@@ -38,6 +38,7 @@ export function entryOf(raw: unknown): VaultEntry | null {
     ...(typeof o.source_id === "string" && o.source_id ? { source_id: o.source_id } : {}),
     ...(isVaultProvider(o.provider) ? { provider: o.provider } : {}),
     ...(typeof o.sync_state === "string" && Object.hasOwn(SYNC_STATE_WORDS, o.sync_state) ? { sync_state: o.sync_state as SyncState } : {}),
+    ...(o.provenance_unread === true ? { provenance_unread: true } : {}),
     ...(o.read_only === true ? { read_only: true } : {}),
     ...(typeof o.synced_at === "number" && o.synced_at > 0 ? { synced_at: o.synced_at } : {}),
     ...(typeof o.external_updated_at === "number" && o.external_updated_at > 0 ? { external_updated_at: o.external_updated_at } : {}),
@@ -293,7 +294,8 @@ export function namedEntry(name: string, kind: SecretKind, label = ""): VaultEnt
   return { name, kind, ...(title !== name ? { label: title } : {}) };
 }
 
+type Standing = Pick<VaultEntry, "sync_state" | "provenance_unread">;
 /** A synced item's state when it is not synced and well, in words: "" for one with nothing to say. */
-export const syncStateWords = (state: SyncState | undefined): string => (state ? syncSaid(SYNC_STATE_WORDS[state]) : "");
-/** Whether a synced item's state is wrong, not only on its way. */
-export const syncStateBad = (state: SyncState | undefined): boolean => state === "conflict" || state === "failed";
+export const syncStateWords = (e: Standing): string => (e.provenance_unread ? syncSaid(SYNC_UNREAD_WORDS) : e.sync_state ? syncSaid(SYNC_STATE_WORDS[e.sync_state]) : "");
+/** Whether a synced item's state is wrong, or not known, and not only on its way. */
+export const syncStateBad = (e: Standing): boolean => e.provenance_unread === true || e.sync_state === "conflict" || e.sync_state === "failed";

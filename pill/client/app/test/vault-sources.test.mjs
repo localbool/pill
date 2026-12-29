@@ -269,7 +269,7 @@ test("P2-4, M12: Push and Delete only where the hub takes them; an upstream told
   assert.match(c, /upstream\(\)!\.gone \? "Remove from Pill" : `Keep \$\{manager\(\)\} version`/, "keeping one that is gone is removing it: the press says so");
   const v = code("settings/VaultEntry.tsx");
   assert.match(v, /const deletable = \(\) => !synced\(\) \|\| \(vaultSyncEnabled\(\) && \(source\(\) \? !entry\(\)\.read_only && loginDeletes\(source\(\)\) : sourcesIn\(\)\)\);/, "a source not read yet is never taken for one that is gone");
-  assert.match(v, /const editable = \(\) => !gone\(\) && !conflict\(\) && \(!synced\(\) \|\| \(vaultSyncEnabled\(\) && !entry\(\)\.read_only && loginEdits\(source\(\)\) !== "none"\)\);/, "Edit or Replace, whatever the kind and with sync off too, wherever it is the owner's own, else only where the manager takes it (P1-3: the hub keeps what is not shown)");
+  assert.match(v, /const editable = \(\) => !unread\(\) && !gone\(\) && !conflict\(\) && \(!synced\(\) \|\| \(vaultSyncEnabled\(\) && !entry\(\)\.read_only && loginEdits\(source\(\)\) !== "none"\)\);/, "Edit or Replace, whatever the kind and with sync off too, wherever it is the owner's own, else only where the manager takes it (P1-3: the hub keeps what is not shown)");
   assert.match(v, /\(deletable\(\) \? \[\{ value: "delete", label: `Delete \$\{noun\(\)\}`/);
 });
 

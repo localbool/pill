@@ -41,6 +41,7 @@ export const SYNC_SAYS = {
   Conflict: "settingsInline.sync.conflict",
   "No longer in source": "settingsInline.sync.gone",
   Failed: "settingsInline.sync.failed",
+  "Status unknown": "settingsInline.sync.unread",
   // Which way a login goes, and when a source syncs next (`loginDirection`, `nextSyncWords`).
   "Pull only": "settingsInline.sync.pullOnly",
   "Two-way": "settingsInline.sync.twoWay",

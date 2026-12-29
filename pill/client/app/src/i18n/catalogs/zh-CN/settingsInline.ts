@@ -1069,6 +1069,7 @@ export const settingsInline: Translated<typeof en> = {
   "sync.conflict": "冲突",
   "sync.gone": "来源中已不存在",
   "sync.failed": "失败",
+  "sync.unread": "状态未知",
   "sync.pullOnly": "仅拉取",
   "sync.twoWay": "双向",
   "sync.deletesOnly": "仅同步删除",

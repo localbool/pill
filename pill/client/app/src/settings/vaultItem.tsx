@@ -4,7 +4,7 @@
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES, PROVIDER_INFO, entryFacts, entryTitle } from "@pill/sync";
+import { KIND_NAMES, PROVIDER_INFO, entryFacts, entryTitle, fromManager } from "@pill/sync";
 import type { SecretKind, VaultEntry, VaultSource } from "@pill/sync";
 import { Ic } from "../ui";
 import { toast } from "../kit/Toast";
@@ -74,7 +74,7 @@ export const sourceLabel = (e: Pick<VaultEntry, "source_id" | "provider">, sourc
 
 /** The manager an item came from, by its mark alone: nothing for the owner's own. */
 export const FromMark = (props: { e: VaultEntry; sources: readonly VaultSource[] }): JSX.Element => (
-  <Show when={props.e.source_id && props.e.provider}>
+  <Show when={fromManager(props.e) && props.e.provider}>
     <span class="vi-from" title={sourceLabel(props.e, props.sources)}>
       <ManagerGlyph provider={props.e.provider!} />
       <span class="u-sr">{sourceLabel(props.e, props.sources)}</span>

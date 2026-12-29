@@ -2135,6 +2135,7 @@ export const settings = english("settings", {
   "vaultEntry.delete2": "Delete {entryTitle}?",
   "vaultEntry.leavesVault": "It leaves the vault and {name}.",
   "vaultEntry.leavesVaultPermissionsNothingCan": "It leaves the vault with its permissions. Nothing can bring it back.",
+  "vaultEntry.leavesVaultMayReturn": "It leaves the vault with its permissions. The next sync may add it back.",
   "vaultEntry.code": "Code",
 
   "vaultLockParts.alwaysAllowPaused": "Always allow paused",

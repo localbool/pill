@@ -2136,6 +2136,7 @@ export const settings: Translated<typeof en> = {
   "vaultEntry.delete2": "刪除{entryTitle}？",
   "vaultEntry.leavesVault": "它會從保險庫和{name}中移除。",
   "vaultEntry.leavesVaultPermissionsNothingCan": "它及其權限會從保險庫中移除，且無法還原。",
+  "vaultEntry.leavesVaultMayReturn": "它及其權限會從保險庫中移除。下次同步可能會重新加入它。",
   "vaultEntry.code": "驗證碼",
 
   "vaultLockParts.alwaysAllowPaused": "「一律允許」已暫停",

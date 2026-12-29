@@ -28,6 +28,7 @@
 //   folded away, on another tab or synced since is never among them; the bar says whose grant and of how many at every width;
 // - an item is called not found only by a read that was one; one replaced keeps its name, its label, a code its issuer;
 // - an ask lets go of an item picked and no longer offered, and says the vault is locked as the hub says it;
+// - a login whose sync the hub could not read says so, offers no Edit, and Delete only where no source of it is known;
 // - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
@@ -533,6 +534,50 @@ test("the open item deleted with others closes its panel and lets its address go
   assert.ok(await toastSays("1 deleted"));
   assert.deepEqual(await wentTo(), []);
   assert.ok(await has(".vt-ins .vt-detail"));
+});
+
+test("a login whose sync the hub could not read says so, never Synced nor typed here; no Edit, and Delete only where no source is known", async () => {
+  /** `name` as the hub lists it with its provenance unread: `known`, whose source it still told. */
+  const unread = (name, known) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"]; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => { if (e.name !== ${J(name)}) return e; const { sync_state, synced_at, source_id, ...rest } = e; return { ...rest, provider: rest.provider ?? "onepassword", provenance_unread: true, read_only: true, ...(${J(!!known)} ? { source_id } : {}) }; }) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  const FACTS = '.vt-facts[data-vault="provenance"]';
+  const facts = () => run(`[...document.querySelectorAll(${J(`${FACTS} dd`)})].map((d) => [...d.children].filter((c) => c.getClientRects().length).map((c) => c.textContent.trim()).join("|") || d.textContent.trim())`);
+  const menu = async () => {
+    if (!(await has(".vt-more-b"))) return [];
+    await click(".vt-more-b");
+    await until(`document.querySelector(".u-menu-i")`);
+    const said = await run(`[...document.querySelectorAll(".u-menu-i")].map((x) => x.textContent.trim())`);
+    await key("Escape");
+    return said;
+  };
+  for (const [name, known] of [["kpx/print-server", true], ["kpx/print-server", false], ["GITHUB_LOGIN", false]]) for (const width of [1440, 390]) {
+    const at = `${name}, its source ${known ? "known" : "not known"}, ${width}`;
+    await open({ kept: "1", path: name }, width);
+    assert.ok(await until(`document.querySelector(".vt-edit-b")`), `${at}: the premise, read it has Edit`);
+    await unread(name, known);
+    assert.ok(await until(`document.querySelector(${J(`${FACTS} .fault`)})?.textContent === "Status unknown"`), at);
+    assert.ok(!(await has(".vt-edit-b")), `${at}: no Edit`);
+    const [source, sync] = await facts();
+    assert.equal(sync, "Status unknown", `${at}: no time and no direction, which would be guesses`);
+    assert.match(source, name === "GITHUB_LOGIN" ? /^1Password$/ : /KeePassXC/, at);
+    assert.equal((await menu()).includes("Delete login"), !known, `${at}: Delete`);
+  }
+  // Deleted, it says what the hub does: its manager still has it.
+  await run(`document.querySelector(".vt-more-b").click()`);
+  await until(`document.querySelector(".u-menu-i")`);
+  await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Delete login").click()`);
+  assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes("The next sync may add it back.")`));
+  assert.ok(!(await run(`document.querySelector(".u-confirm").textContent.includes("Nothing can bring it back")`)));
+  // In the table: the same words beside its name, and its manager's in place of Manual.
+  await open({ kept: "1" });
+  await unread("GITHUB_LOGIN", false);
+  const row = `.vt-r[data-secret="GITHUB_LOGIN"]`;
+  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Status unknown"`));
+  assert.equal(await words(`${row} .vt-src-t`), "1Password");
+  // With sync off it is changed by no one still, and nothing of a source is said.
+  await open({ gate: "off", path: "GITHUB_LOGIN" });
+  await unread("GITHUB_LOGIN", false);
+  assert.ok(await gone(".vt-edit-b"));
+  assert.ok(!(await has(FACTS)));
 });
 
 test("an item that came to be synced is never deleted with the rest", async () => {
