@@ -1971,8 +1971,17 @@ account, it is marked still, for a new token is revoked with the old. Once it
 has signed in as another account, the shared one is taken out of the profile,
 the log SQLite keeps beside its database emptied, then the mark goes, and its
 sign-out revokes as any does. While another program reads that database its log
-cannot be emptied: the mark stays until the next sign-in. No other built-in's
-sign-out is held back this way.
+cannot be emptied: the mark stays until the next sign-in.
+
+A Google Cloud profile that was signed in on its own is held to the same as it
+is signed out. Where any account in it is also one the machine's own `gcloud`
+is signed in to, whatever its case, `gcloud` is not run: Pill's copy goes, every
+account in the profile with it, and nothing is revoked at Google. Another
+account that was in the profile stays valid there until it is revoked at Google.
+Where the accounts of either cannot be read, nothing is revoked either, and the
+sign-out says so. With no account in both, or no `gcloud` sign-in on the
+machine, `gcloud auth revoke --all` runs. No other built-in's sign-out is held
+back this way.
 
 Where the machine is gone or silent before it says how an adoption went, the
 profile may have either sign-in: it is kept as not checked yet, under no

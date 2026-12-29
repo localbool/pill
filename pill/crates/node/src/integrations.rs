@@ -3833,13 +3833,17 @@ impl Runner {
         {
             return refused(&why);
         }
-        // This machine's own sign-in too: its copy goes, and nothing is
-        // revoked.
+        // An account this machine's own CLI is signed in to too: Pill's copy
+        // goes, and nothing is revoked.
         if step == pill_proto::integrations_exec::OwnerStep::Logout {
             let started = std::time::Instant::now();
-            match local_signin::sign_out_shared(self, &run.integration_id, &run.profile) {
+            let here = match local_signin::signs_out_here(self, &run.integration_id, &run.profile).await {
+                Ok(Some(here)) => local_signin::sign_out_here(self, &run.integration_id, &run.profile).map(|()| Some(here)),
+                other => other,
+            };
+            match here {
                 Ok(None) => {}
-                Ok(Some(said)) => return IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: said.to_owned(), duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), ..IntegrationRunOutput::default() }),
+                Ok(Some(here)) => return IntegrationResult::Ran(IntegrationRunOutput { exit_code: Some(0), stdout: here.said().to_owned(), duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), ..IntegrationRunOutput::default() }),
                 Err(why) => return refused(&why),
             }
         }

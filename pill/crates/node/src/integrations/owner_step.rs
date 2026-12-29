@@ -429,34 +429,28 @@ impl Runner {
         {
             return refused(&why);
         }
-        // This machine's own sign-in too: its copy goes, and nothing is
-        // revoked. No program runs, so its session has ended as it starts;
-        // it has its place first, for one refused removes nothing.
+        // An account this machine's own CLI is signed in to too: Pill's copy
+        // goes, and nothing is revoked. No program runs, so its session has
+        // ended as it starts; it has its place first, for one refused removes
+        // nothing.
         if step == OwnerStep::Logout {
-            match super::local_signin::is_shared(self, &run.integration_id, &run.profile) {
-                Ok(false) => {}
-                Ok(true) => {
+            match super::local_signin::signs_out_here(self, &run.integration_id, &run.profile).await {
+                Ok(None) => {}
+                Ok(Some(here)) => {
                     let session = match self.owner_step_native(session_id, run, &[]) {
                         Ok(session) => session,
                         Err(refused) => return *refused,
                     };
-                    match super::local_signin::sign_out_shared(self, &run.integration_id, &run.profile) {
-                        Ok(Some(said)) => {
-                            if let Some(change) = change {
-                                change.finish().await;
-                            }
-                            session.say(said, OwnerStepParsed::default());
-                            session.end(OwnerStepSessionState::Done, Some(0), None);
-                            return IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() };
-                        }
-                        // Not marked after all: its own program's session
-                        // takes the place.
-                        Ok(None) => sessions().remove(session_id),
-                        Err(why) => {
-                            sessions().remove(session_id);
-                            return refused(&why);
-                        }
+                    if let Err(why) = super::local_signin::sign_out_here(self, &run.integration_id, &run.profile) {
+                        sessions().remove(session_id);
+                        return refused(&why);
                     }
+                    if let Some(change) = change {
+                        change.finish().await;
+                    }
+                    session.say(here.said(), OwnerStepParsed::default());
+                    session.end(OwnerStepSessionState::Done, Some(0), None);
+                    return IntegrationResult::OwnerStepStarted { session_id: session_id.to_owned() };
                 }
                 Err(why) => return refused(&why),
             }

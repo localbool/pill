@@ -94,7 +94,13 @@ screen.
   is refused. Signed in again as the shared account (compared whatever its case), the profile stays marked and its
   sign-out stays local. Signed in as another, the shared account is first taken out of the profile's `credentials.db`,
   whatever its token, then the mark goes, so `--all` never reaches the shared one. A profile that never used this
-  machine's sign-in is not marked: signed in here as the account the member's own gcloud uses, its sign-out ends both.
+  machine's sign-in is not marked: as it is signed out, the accounts in its `credentials.db` are compared, whatever their
+  case, with every account in this machine's own (`~/.config/gcloud`, or where `CLOUDSDK_CONFIG` says). With one in both,
+  no `gcloud` is run: Pill's copy is removed as above, every account in the profile with it, and nothing is revoked,
+  another account's sign-in included, which stays valid at Google until it is revoked there. The same where either
+  database is there and cannot be read, or another person may write to it. With no account in both, or no gcloud sign-in
+  on this machine, `auth revoke --all` runs. Names alone are read from this machine's own, from a private copy that is
+  removed at once.
 - `CLOUDSDK_CORE_CHECK_GCE_METADATA=false` (`env_overrides`): on a Google Cloud VM, `gcloud` never falls back to
   the VM's own service account from its metadata server. With nobody signed in to the profile, a call fails.
 - An agent never signs in, out or as another account: `auth` and `--account` stay
