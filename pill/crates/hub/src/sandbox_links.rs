@@ -5760,15 +5760,20 @@ impl SandboxLinks {
         }
     }
 
-    /// `thread` is on no link any more, `link`, its own, let go for good. The
-    /// runner hears so where that is what ran it, a turn open or none
-    /// ([`Msg::LinkGone`]): of a thread at rest nothing else would tell it.
+    /// `thread` is on no link any more, `link`, its own, let go for good.
     fn unlink(&self, thread: &ThreadId, link: &NodeId) {
-        let ran_there = self.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(link);
+        let ran_there = self.ran_on(thread, link);
         self.transcripts.set(thread, Meta::Link(None));
         if ran_there {
             let _ = self.runner.send(Msg::LinkGone { thread: thread.clone() });
         }
+    }
+
+    /// Whether `link` is what `thread` runs on, a turn open or none: the
+    /// runner hears so as it is let go ([`Msg::LinkGone`]), since of a thread
+    /// at rest nothing else would tell it then.
+    fn ran_on(&self, thread: &ThreadId, link: &NodeId) -> bool {
+        self.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(link)
     }
 
     /// The helpers run over `link` are no longer its.
@@ -5915,6 +5920,11 @@ impl SandboxLinks {
         self.forget_stop_failed(&b.thread);
         self.forget_upgrade_hold(&b.thread);
         let _ = self.keys.drop_secret(&b.secret_key);
+        // The thread is left on the link, for the away wait to end a turn
+        // open there; what it made at rest waits for no away wait.
+        if self.ran_on(&b.thread, &b.link) {
+            let _ = self.runner.send(Msg::LinkGone { thread: b.thread.clone() });
+        }
     }
 
     /// `b`'s sandbox, let go while awake (`still_runs`), counted as awake

@@ -442,10 +442,10 @@ pub enum Msg {
     /// Only `turn`, the one running when it went: never a newer one.
     SandboxGone { thread: ThreadId, turn: Option<pill_proto::TurnId>, link: NodeId, why: String },
     /// The cloud sandbox link the thread ran over is let go for good, a turn
-    /// open there or none, and the thread is on it no longer: no away wait
-    /// of the link's finds it ([`Runner::on_away`]), so what its calls made
-    /// between turns took is given back now
-    /// ([`crate::ops::HubOps::node_gone`]).
+    /// open there or none. The thread is mostly on it no longer, so no away
+    /// wait of the link's finds it ([`Runner::on_away`]), and where one would
+    /// there is nothing to wait for: what its calls made between turns took
+    /// is given back now ([`crate::ops::HubOps::node_gone`]).
     LinkGone { thread: ThreadId },
     /// A harness's usage-limit watch looks again ([`crate::limit_watch`]):
     /// on its cadence (`periodic`, which arms the next look), or at once

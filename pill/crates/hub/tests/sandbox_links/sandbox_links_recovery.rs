@@ -550,6 +550,30 @@ impl Setup {
         conn
     }
 
+    /// Waits until `thread`, its last piece `last`, and `asker` (itself, or a
+    /// helper over the same link) are at rest. A helper's end may wake its
+    /// parent, whichever of the two the hub takes to have ended first: a turn
+    /// `thread` is woken for meanwhile is run to its end.
+    async fn rests(&mut self, conn: &mut Conn, thread: &ThreadId, mut last: u64, asker: &ThreadId) {
+        let until = tokio::time::Instant::now() + WITHIN;
+        loop {
+            let woken = conn.until("a turn it is woken for", |f| if let HubFrame::StartTurn(turn) = f { Some(turn.clone()) } else { None });
+            if let Ok(turn) = tokio::time::timeout(Duration::from_millis(1_000), woken).await {
+                assert_eq!(&turn.thread, thread, "{:?}", turn.message.text);
+                conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+                conn.send(&NodeFrame::Entry(mark_piece(thread, last + 1, started()))).await;
+                last = conn.finish(thread, last + 1).await;
+                continue;
+            }
+            let at_rest = |view: Option<pill_hub::transcripts::ThreadView>| view.is_some_and(|v| !v.turn_open);
+            let (parent, helper) = (self.member.thread(thread.as_str()), self.member.thread(asker.as_str()));
+            if parent.0["state"] == "warm" && parent.1["ended_seq"].as_u64() >= Some(last) && helper.0["state"] != "running" && at_rest(self.hub.transcripts.view(thread)) && at_rest(self.hub.transcripts.view(asker)) {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < until, "left at work: {} {}, {}", parent.0, parent.1, helper.0);
+        }
+    }
+
     async fn waits_for_pickup(&self, thread: &ThreadId) {
         wait_for("the cut turn kept to take up", || self.hub.transcripts.view(thread).is_some_and(|v| v.pending_recovery.is_some())).await;
     }
@@ -1635,13 +1659,7 @@ impl Waits {
             conn.finish(&asker, 1).await;
         }
         let last = conn.finish(&thread, seq).await;
-        s.member.at_rest(thread.as_str(), last - 1, WITHIN);
-        wait_for("whoever asks to be at rest", || s.hub.transcripts.view(&asker).is_some_and(|v| !v.turn_open)).await;
-        let at_rest = tokio::time::Instant::now() + WITHIN;
-        while s.state(&asker) == "running" {
-            assert!(tokio::time::Instant::now() < at_rest, "the asker's turn was left running");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        s.rests(&mut conn, &thread, last, &asker).await;
         conn.tool(&asker, "c-wait", "op_wait", json!({ "id": consult, "wait_ms": 120_000 })).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         Waits { s, _tick, conn, thread, asker, laptop, job, consult }
@@ -1659,24 +1677,30 @@ impl Waits {
     }
 }
 
-/// #88513 P2-1: a thread at rest whose sandbox is let go for good (its
-/// member stopped it, or its provider lost it) is told what an `op_wait` it
-/// made there between turns took, or still waited for: its link is no longer
-/// among what any away wait looks at, and nothing over it says so. Once.
+/// #88513 P2-1: a thread at rest whose sandbox is let go for good is told
+/// what an `op_wait` it made there between turns took, or still waited for,
+/// at once: nothing over its link says so, and mostly no away wait looks at
+/// it. Once. Let go each way there is: its member kills it (`teardown`), its
+/// member's stop finds it gone at its provider (`expire_gone`), and its
+/// dropped link, dialled again, does (`expire`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wait_between_turns_is_let_go_with_its_sandbox_and_its_thread_told() {
-    for (how, in_flight) in [("stopped", true), ("stopped", false), ("lost", true), ("lost", false)] {
+    for (how, in_flight) in [("killed", true), ("killed", false), ("gone", true), ("gone", false), ("lost", true), ("lost", false)] {
         let mut w = Waits::open(&format!("sbx-wait-{how}-{in_flight}"), false).await;
         let (thread, sandbox) = (w.thread.clone(), w.conn.sandbox.clone());
         if !in_flight {
             settles(&mut w.laptop, &w.job).await;
             w.answered().await;
         }
-        if how == "stopped" {
-            w.s.member.done("sandbox.stop", json!({ "provider": w.s.provider.id, "sandbox": sandbox, "kill": true }));
+        if how != "killed" {
+            std::fs::remove_dir_all(w.s.here.join("boxes").join(&sandbox)).unwrap();
+        }
+        if how != "lost" {
+            // Refused, where it is gone: said so, and let go all the same.
+            let stopped = w.s.member.cmd("sandbox.stop", json!({ "provider": w.s.provider.id, "sandbox": sandbox, "kill": how == "killed" }));
+            assert_eq!(stopped.is_ok(), how == "killed", "{stopped:?}");
         } else {
             let links = w.s.hub.sandbox_links.clone();
-            std::fs::remove_dir_all(w.s.here.join("boxes").join(&sandbox)).unwrap();
             drop(w.conn);
             wait_for("the dropped link to be seen", || links.live(&thread).is_none()).await;
             assert!(links.redial_for_tests(&thread, &w.s.provider, EnsureOpts::default()).await.is_err(), "{how}: found gone");
