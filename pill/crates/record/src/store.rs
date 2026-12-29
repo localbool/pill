@@ -1902,6 +1902,14 @@ impl SqliteStore {
         Ok(ctx::list::<IntegrationProfileRow>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?)
     }
 
+    /// The connection of `integration`, if it is connected: it has one at most
+    /// (`r_integration_connection_one`). Read as its profiles are
+    /// ([`SqliteStore::integration_profiles_of`]): another integration's that
+    /// does not read is no error here, and its own is.
+    pub fn integration_connection_of(&self, integration: &str) -> Result<Option<IntegrationConnectionRow>, StoreError> {
+        Ok(ctx::list::<IntegrationConnectionRow>(&self.conn, "integration_id = ?", &[Sql::Text(integration.to_owned())])?.into_iter().next())
+    }
+
     /// Whether `integration` had a connection that was removed since: the
     /// marker it leaves (`gone`), never one there now. Told by the row's own
     /// columns, so one whose body does not read is told all the same.

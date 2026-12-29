@@ -1969,7 +1969,8 @@ impl WayIn {
     /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
     /// follows it (no machine of its own) and signs in there. The record
-    /// holds it to what moved: a field given as it was moves nothing.
+    /// holds it to what moved: a field given as it was moves nothing. Refused
+    /// where one of those rows does not read, never for another integration's.
     async fn mark_moves_unchecked(&self, command: &mut Command) -> Result<(), Rejected> {
         use pill_proto::{IntegrationConnectionField, IntegrationConnectionRow, IntegrationProfileField, IntegrationProfileRow};
         let failed = |err: crate::record::RecordError| Rejected::Failed { error: err.to_string() };
@@ -2010,7 +2011,7 @@ impl WayIn {
                     .record
                     .read(move |store| {
                         let Some(connection) = store.find::<IntegrationConnectionRow>(id.as_str())? else { return Ok(None) };
-                        let following: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == connection.integration_id && p.node_id.is_none()).collect();
+                        let following: Vec<IntegrationProfileRow> = store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|p| p.node_id.is_none()).collect();
                         Ok(Some((connection.integration_id, following)))
                     })
                     .await
