@@ -940,6 +940,20 @@ STUB
 chmod +x "$tmp/7z/7z"
 export INSIDE="$tmp/inside"
 for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+# PATH as it was, less any 7-Zip of this machine's: a folder with one is
+# stood in for by links to all else in it.
+no7z=""
+while IFS= read -r d; do
+  if [ -e "$d/7z" ] || [ -e "$d/7zz" ]; then
+    farm="$(mktemp -d "$tmp/no7z.XXXXXX")"
+    ln -s "$d"/* "$farm/"
+    rm -f "$farm/7z" "$farm/7zz"
+    d="$farm"
+  fi
+  no7z="${no7z:+$no7z:}$d"
+done <<<"$(tr ':' '\n' <<<"$PATH")"
+mkdir -p "$tmp/7zz"
+cp "$tmp/7z/7z" "$tmp/7zz/7zz"
 PATH="$tmp/7z:$PATH"
 windist() { # dir [missing] [crt-dll]
   local d="$1" v=0.1.1-redpill.2 top f
@@ -1045,6 +1059,15 @@ says "  ... said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899: fo
 exits "  ... as it is in one" 0 check_dist_of 1
 winsums "$tmp/winonly" https://releases.pill.dev
 exits "  ... one that looks at the live site passes both" 0 check_dist_of 0
+PATH="$no7z" exits "with no 7-Zip the installer is not passed for a publish" 1 check_dist_of 0
+says "  ... saying what is needed" "$tmp/err" "no 7-Zip (7z or 7zz) here to check v0.1.1-redpill.2's Windows installer with"
+PATH="$no7z" exits "  ... a dry run goes on" 0 check_dist_of 1
+says "  ... and says so" "$tmp/err" "notice: no 7-Zip (7z or 7zz) here"
+PATH="$tmp/7zz:$no7z" exits "7-Zip by its other name, 7zz, will do" 0 check_dist_of 0
+says_not "  ... with no notice" "$tmp/err" "no 7-Zip"
+mv "$tmp/inside/Pill.exe" "$tmp/Pill.exe"
+PATH="$tmp/7zz:$no7z" exits "  ... and is what looks in the installer" 1 check_dist_of 0
+mv "$tmp/Pill.exe" "$tmp/inside/Pill.exe"
 exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
 says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
 says "  ... shipped with them" "$tmp/out" "--include-windows"
@@ -1331,6 +1354,13 @@ holds "  ... with nothing of Windows" sh -c '[ -n "$1" ] && case "$1" in *window
 : >"$log"
 FAKE_SIGN_DROP_ARTIFACT=pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe exits "  ... a manifest with no installer is refused" 1 "${winpub[@]}" --include-windows
 says_not "  ... nothing published" "$log" "PUBLISHED"
+: >"$log"
+exits "  ... with no 7-Zip here is refused" 1 "${winpub[@]/#PATH=*/PATH=$bin:$no7z}" --include-windows
+says "  ... before anything is built" "$tmp/err" "7-Zip (7z or 7zz) is needed to publish with --include-windows"
+check "  ... no call to sign or publish" sh -c "! grep -Eq '^(home-rust new|pill-release sign)|PUBLISHED' '$log'"
+: >"$log"
+exits "  ... which a publish without Windows does not need" 0 "${winpub[@]/#PATH=*/PATH=$bin:$no7z}"
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
 winsums "$tmp/winpub" https://test.invalid
 : >"$log"
 exits "  ... an app that looks elsewhere for its updates is refused" 1 "${winpub[@]}" --include-windows

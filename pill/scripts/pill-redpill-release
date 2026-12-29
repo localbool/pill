@@ -151,13 +151,15 @@
 #                         from there with the pill-v<v>-windows-x86_64.sums
 #                         they were built with. Each is held to its SHA-256
 #                         and to needing no C runtime DLL
-#                         (pill/scripts/check-windows-crt.py), and named in
-#                         the manifest (windows, x86_64: cli and desktop).
-#                         Redpill alone, never the public stable. A publish
-#                         refuses an app built to look for its updates
-#                         anywhere but https://releases.pill.dev (a dry run
-#                         warns). Without this flag no Windows file is built
-#                         or named, and any in --dist is left out
+#                         (pill/scripts/check-windows-crt.py; a publish needs
+#                         7-Zip here, 7z or 7zz, to look in the installer),
+#                         and named in the manifest (windows, x86_64: cli
+#                         and desktop). Redpill alone, never the public
+#                         stable. A publish refuses an app built to look
+#                         for its updates anywhere but
+#                         https://releases.pill.dev (a dry run warns).
+#                         Without this flag no Windows file is built or
+#                         named, and any in --dist is left out
 #   --feed-out <dir>      with --dry-run: keep what was signed in <dir> (new,
 #                         or empty), laid out as publish would upload it
 #                         (v<v>/, channels/): served somewhere private, it is
@@ -300,8 +302,8 @@
 #      and a changelog outside the checkout that differs from
 #      pill/changelog/redpill.json gets a notice to copy it there and commit
 #      it, so the web app bundles the same notes
-#   3. the key there, and (to publish) the R2 keys and aws there: checked,
-#      not yet read
+#   3. the key there, and (to publish) the R2 keys and aws there, and 7-Zip
+#      with --include-windows: checked, not yet read
 #   3a. the brand icon gate (pill/scripts/check-brand-icons.mjs): every icon
 #      and mark in this checkout is as its master, and in --dist's --commit
 #      when that is not what is checked out. Every run past --print-next has
@@ -570,15 +572,20 @@ is_windows_file() { # name
   return 1
 }
 
+# The 7-Zip here, by either of its names (Homebrew's sevenzip has 7zz alone);
+# fails when there is none.
+seven_zip() { command -v 7z || command -v 7zz; }
+
 # Fails unless <dir>'s Windows files are exactly a release's two, each the
 # bytes its build summed (<sums>, build-release.sh's), and nothing in them
-# needs a C runtime DLL: in the installer too, unpacked where 7z is; where it
-# is not, that is the build's to have checked (build-windows-desktop.sh
-# unpacks it), and the sums say it is that build's. The app it installs looks
-# for its updates at the live site, unless this is a dry run (<dry> 1), which
-# may be for a test of them: that is said.
+# needs a C runtime DLL: in the installer too, unpacked with 7-Zip. With none
+# here a publish is refused; a dry run (<dry> 1) says so and goes on, as its
+# build checked that too (build-windows-desktop.sh unpacks it) and the sums
+# say it is that build's. The app it installs looks for its updates at the
+# live site, unless this is a dry run, which may be for a test of them: that
+# is said.
 check_windows_dist() { # dir version sums dry
-  local dir="$1" v="$2" sums="$3" dry="$4" f want base inside
+  local dir="$1" v="$2" sums="$3" dry="$4" f want base inside zip
   [ -f "$sums" ] || fail "no pill-v$v-windows-x86_64.sums beside the Windows files: nothing says what was built"
   for f in "$dir"/*; do
     is_windows_file "$(basename "$f")" || continue
@@ -592,14 +599,16 @@ check_windows_dist() { # dir version sums dry
   done <<<"$(windows_files "$v")"
   python3 -I "$here/check-windows-crt.py" "$dir/pill-v$v-windows-x86_64.tar.gz" "$dir/pill-desktop-v$v-windows-x86_64.exe" >&2 \
     || fail "a Windows program of v$v needs a C runtime DLL, or could not be read (above)"
-  if command -v 7z >/dev/null 2>&1; then
+  if zip="$(seven_zip)"; then
     inside="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-inside.XXXXXX")" || fail "no folder to unpack the Windows installer in"
-    7z x -y -bd -o"$inside" "$dir/pill-desktop-v$v-windows-x86_64.exe" >/dev/null && [ -f "$inside/Pill.exe" ] \
+    "$zip" x -y -bd -o"$inside" "$dir/pill-desktop-v$v-windows-x86_64.exe" >/dev/null && [ -f "$inside/Pill.exe" ] \
       && python3 -I "$here/check-windows-crt.py" "$inside" >&2 \
       || { rm -rf "$inside"; fail "a program in v$v's Windows installer needs a C runtime DLL, or could not be read (above)"; }
     rm -rf "$inside"
+  elif [ "$dry" != 1 ]; then
+    fail "no 7-Zip (7z or 7zz) here to check v$v's Windows installer with: a publish needs it"
   else
-    say "notice: no 7z here: what is in v$v's Windows installer was checked by its build alone, whose it is by its SHA-256"
+    say "notice: no 7-Zip (7z or 7zz) here: what is in v$v's Windows installer was checked by its build alone, whose it is by its SHA-256"
   fi
   base="$(sed -n 's/^# updates from //p' "$sums")"
   [ "$base" = https://releases.pill.dev ] || [ "$dry" = 1 ] || fail "this Windows app looks for its updates at ${base:-an unknown address}: for a test, never a release"
@@ -732,7 +741,7 @@ pack_web_ui() { # dist version work-dir
 # app given. A release file is one of a name this checkout's pill-release
 # knows (`classify` in pill/crates/release/src/bin/pill-release.rs: a new kind
 # there is a line here), the desktop app and its installers too, which a
-# Redpill release has none of but in a Windows dry run or a --dist that brings
+# Redpill release has only with --include-windows or from a --dist that brings
 # them. `pill-release sign` leaves out a file its build does not know,
 # with a line on stderr and success, and a build of the same version may still
 # be of an older commit: only the manifest says what a release ships.
@@ -1952,6 +1961,7 @@ if [ "$dry" = 0 ] && [ "$print_job" = 0 ]; then
     fail "$n is needed to publish (or --r2-keychain <service>); nothing was built or uploaded"
   done
   command -v aws >/dev/null 2>&1 || fail "aws (the CLI) is needed to publish to R2"
+  [ "$include_windows" = 0 ] || seven_zip >/dev/null || fail "7-Zip (7z or 7zz) is needed to publish with --include-windows: it unpacks the installer to check it; nothing was built or uploaded"
 fi
 
 # Antigravity's installed-app OAuth client secret, which pill-hub is built
