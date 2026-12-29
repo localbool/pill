@@ -4,6 +4,7 @@
 
 import { PairError, PairLinkError, isLanHost, isLoopbackHost, isTailnetHost, pageIsSecure, pair, pairRelay, parsePairLink, relayLineUrl, relaySocket, signOutDevice, withScheme } from "@pill/sync";
 import { isConnectOnly } from "../platform";
+import { offerUnpaired } from "../i18n/store";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/home";
 import { desktopWorkspace, thisWord } from "../shell/workspace";
@@ -93,9 +94,10 @@ export function appOnly(fault: Fault | null): boolean {
 /**
  * What an address gives a device: its hub's line and the device's token, or what is wrong. `bare`: the hub's line
  * alone is enough (a pairing link brings the token), so an answer without a device token is still one. `signal` gives
- * the ask up: it ends as `unreachable` with nothing logged, and whoever gave it up reads no answer from it.
+ * the ask up: it ends as `unreachable` with nothing logged, and whoever gave it up reads no answer from it. `languages`
+ * is told, of a hub that answered, whether it offers the app's languages (`offerUnpaired`).
  */
-export async function ask(address: string, bare = false, signal?: AbortSignal): Promise<Config | Fault> {
+export async function ask(address: string, bare = false, signal?: AbortSignal, languages?: (offered: boolean) => void): Promise<Config | Fault> {
   let base: URL;
   try {
     // Typed without a scheme: plain http for this machine, the local network and a Tailscale address, https otherwise.
@@ -129,13 +131,14 @@ export async function ask(address: string, bare = false, signal?: AbortSignal): 
     warn(`: ${e instanceof Error ? e.message : String(e)}`);
     return e instanceof SyntaxError ? "wrong" : "unreachable";
   }
-  const c = got as (Partial<Config> & { restarting?: unknown }) | null;
+  const c = got as (Partial<Config> & { restarting?: unknown; i18n_chinese?: unknown }) | null;
   // The watchdog's answer while the hub starts again: a hub, not reached yet.
   if (c?.restarting === true) return "unreachable";
   if (!c || typeof c.url !== "string") {
     warn(" gives no hub address");
     return "wrong";
   }
+  if (!signal?.aborted) languages?.(c.i18n_chinese === true);
   // The hub itself: its address, and never a token by it. This screen pairs with a link from a signed-in one.
   if (!bare && typeof c.token !== "string") return "notPaired";
   const url = hubFeedAt(c.url, base);
@@ -290,7 +293,7 @@ export async function pairWith(link: Link, address = location.origin, onWaiting?
       }
       if (givenUp()) return null;
     }
-    const at = await ask(address, true, signal);
+    const at = await ask(address, true, signal, offerUnpaired);
     if (givenUp()) return null;
     // Nothing answers at this machine's own address: the link is another computer's.
     if (typeof at === "string") return near === "here" && at === "unreachable" ? "nearOnly" : at;

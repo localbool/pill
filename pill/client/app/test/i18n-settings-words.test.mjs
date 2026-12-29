@@ -227,7 +227,11 @@ test("the label saved on a profile is the same in every language, and follows it
   for (const locale of CHINESE) assert.deepEqual(await inLocale(locale, read), read(), locale);
   // Both places that save one use it: a translated label is one nothing here could read back.
   assert.match(source("settings/integrations/ExtensionPairSetup.tsx"), /const account = savedLabel\(b, x\.hostName\(\)\);/);
-  assert.match(source("settings/integrations/SetupKinds.tsx"), /account: \(\) => \(x\.entry\.local \? savedLabel\(name, x\.hostName\(\)\) : ""\)/);
+  assert.match(source("settings/integrations/SetupKinds.tsx"), /account: \(\) => \(x\.entry\.local \? savedLabel\(inEnglishName\(x\.entry\), x\.hostName\(\)\) : ""\)/);
+  // One whose name is a description, said in Chinese on its own page: the label has the English one.
+  const mail = { id: "emails", name: "电子邮件", en: { name: "Email", line: "" }, local: true, auth: "local_permission" };
+  assert.equal(C.savedLabel(C.inEnglishName(mail), "Mac Studio"), "Email on Mac Studio");
+  assert.equal(C.inEnglishName(imessage), "iMessage");
 });
 
 test("a line is closed once, with the stop of the language it ends in", () => {

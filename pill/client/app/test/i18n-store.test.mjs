@@ -253,6 +253,67 @@ test("a sign-out takes the language and its mark with it", async () => {
   assert.equal(await S.setLocalePref("zh-CN"), false, "none is offered until a hub says so again");
 });
 
+test("before a pairing the hub's `/pill.json` says it: the device's language at once, nothing kept, and the welcome has the last word", async () => {
+  leave();
+  S.forgetLocale();
+  await settle();
+  const stands = () => [S.activeLocale(), attrs.get("lang"), S.localePref(), kept.size];
+  nav.languages = ["zh-TW", "en"];
+  S.offerUnpaired(false);
+  await settle();
+  assert.deepEqual(stands(), ["en", "en", "auto", 0], "a hub that says nothing of it");
+  S.offerUnpaired(true);
+  await S.localeSettled();
+  await settle();
+  assert.deepEqual(stands(), ["zh-TW", "zh-Hant", "auto", 0]);
+  assert.equal(await S.setLocalePref("zh-CN"), false, "no choice is made before a hub is joined");
+  // Another language chosen on the device meanwhile, and the hub of a newer link, which offers none.
+  nav.languages = ["zh-CN"];
+  for (const f of heard.languagechange ?? []) f();
+  await settle();
+  if (heard.languagechange) assert.equal(S.activeLocale(), "zh-CN");
+  S.offerUnpaired(false);
+  await settle();
+  assert.deepEqual(stands(), ["en", "en", "auto", 0]);
+  // Paired: the page stays as it is until the welcome, and then goes by that alone.
+  for (const [says, after] of [[true, ["zh-CN", "zh-Hans", "auto", 1]], [false, ["en", "en", "auto", 0]]]) {
+    S.offerUnpaired(true);
+    setOffered(null);
+    await settle();
+    leave = S.connectLocale({ offered, pref: row, save: async () => {} });
+    await settle();
+    assert.deepEqual(stands(), ["zh-CN", "zh-Hans", "auto", 0], "no English between, and still nothing kept");
+    setOffered(says);
+    await settle();
+    assert.deepEqual(stands(), after, `the welcome says ${says}`);
+    // In an app that has a hub, another one's word changes nothing: it may be pairing with that one.
+    S.offerUnpaired(!says);
+    await settle();
+    assert.deepEqual(stands(), after);
+    leave();
+    S.forgetLocale();
+    await settle();
+  }
+});
+
+test("before a pairing, a choice left by another hub counts for nothing: it is the device's own language", async () => {
+  leave();
+  S.forgetLocale();
+  kept.set(S.SYNCED_KEY, "zh-TW");
+  const at = new URL(import.meta.resolve("../src/i18n/store.ts"));
+  const F = await import(`${at.href}?start=unpaired`);
+  nav.languages = ["en-GB"];
+  F.offerUnpaired(true);
+  await settle();
+  assert.equal(F.activeLocale(), "en");
+  F.offerUnpaired(false);
+  nav.languages = ["zh-CN"];
+  F.offerUnpaired(true);
+  await F.localeSettled();
+  await settle();
+  assert.deepEqual([F.activeLocale(), kept.get(S.SYNCED_KEY), kept.has(S.ENABLED_KEY)], ["zh-CN", "zh-TW", false]);
+});
+
 test("a start waits for the words of the language last spoken, and says English where they do not come", async () => {
   const fresh = async (chunks) => {
     Object.assign(__chunks, { fail: new Set(chunks), gate: null });

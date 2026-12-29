@@ -23,6 +23,7 @@ import {
   LOCKS,
   GENERATED_PATHS,
   MOBILE_PKG,
+  NATIVE_I18N,
   mobileTestReads,
   ICONS_PATH,
   PILL_DEPLOY_SURFACE,
@@ -743,7 +744,7 @@ test("planVerification: what the web app does in an older mobile app is run agai
   const [guard, older] = ["mobile web UI: the bridge of the apps it is offered to", "mobile web UI: in an app older than it"];
   const planned = (files, fs = fakeFs(tree)) => planVerification(files, fs).filter((s) => s.name === guard || s.name === older);
   for (const file of [
-    `${pkg}/src/platform/native.ts`, `${pkg}/src/platform/index.ts`, `${pkg}/src/platform/New.ts`, `${pkg}/src/files/relayStream.ts`, `${pkg}/src/shell/mobileOtaBoot.ts`, `${pkg}/src/shell/mobileOtaLogic.ts`,
+    `${pkg}/src/platform/native.ts`, `${pkg}/src/platform/index.ts`, `${pkg}/src/platform/New.ts`, `${pkg}/src/files/relayStream.ts`, `${pkg}/src/i18n/t.ts`, `${pkg}/src/shell/mobileOtaBoot.ts`, `${pkg}/src/shell/mobileOtaLogic.ts`,
     "pill/client/sync/src/plainWay.ts",
     `${pkg}/${path}`, `${pkg}/test/ts.mjs`, `${pkg}/tools/list-unit-tests.mjs`, `${pkg}/tools/run-directly.mjs`,
     "pill/mobile/bridge-contract.json", "pill/mobile/ota-compat.json", "pill/mobile/native-shells.json", "pill/mobile/scripts/swift-source.mjs", "pill/mobile/scripts/kotlin-source.mjs", MOBILE_OTA_COMPAT,
@@ -761,11 +762,13 @@ test("planVerification: what the web app does in an older mobile app is run agai
   const imports = [...guardSrc.matchAll(/^import .* from "(\.[^"]+)";$/gm)].map((m) => resolve(root, dirname(MOBILE_OTA_COMPAT), m[1]).slice(root.length + 1));
   assert.ok(imports.length >= 4, imports.join());
   for (const file of imports) assert.match(file, MOBILE_OLD_APP.by, file);
-  // And every module the test loads the web app by, with all they load in turn.
+  // And every module the test loads the web app by, with all they load in turn: not past the language's own store, which
+  // `test/ts.mjs` stands in for (LOCALE_STORE).
   const loaded = new Set();
   const load = (at) => {
     if (loaded.has(at)) return;
     loaded.add(at);
+    if (at === `${pkg}/src/i18n/store.ts`) return;
     for (const [, spec] of readFileSync(resolve(root, at), "utf8").matchAll(/^(?:import|export)\s+(?!type\b)[^;"]*?from "(\.[^"]+)";/gm)) {
       const path = resolve(root, dirname(at), spec.replace(/\.js$/, "")).slice(root.length + 1);
       load([`${path}.ts`, `${path}/index.ts`].find((p) => existsSync(resolve(root, p))) ?? assert.fail(`${at}: ${spec}`));
@@ -886,6 +889,25 @@ test("planVerification: a change to pill-deploy, macos-sign.sh, boat-rust-env.sh
   }
   const { [PILL_DEPLOY_TEST]: _t, ...noSuite } = tree;
   assert.deepEqual(planVerification(["pill/scripts/pill-deploy"], fakeFs(noSuite)), [], "a tree without the suite plans nothing for it");
+});
+
+test("planVerification: the desktop's Chinese alone runs the phones' check of it, and never beside all of theirs", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  const tree = { [`${MOBILE_PKG}/package.json`]: JSON.stringify({ scripts: { test: "node --test scripts/*.test.mjs" } }), [`${MOBILE_PKG}/${NATIVE_I18N.test}`]: "" };
+  const fs = fakeFs(tree);
+  const ours = (files, at = fs) => planVerification(files, at).filter((s) => s.keys?.includes(`mobile:${MOBILE_PKG}`));
+  const want = { name: "pill/mobile: the desktop's Chinese as the phones say it", cwd: "pill/mobile", cmd: "node --test scripts/native-i18n.test.mjs", keys: ["mobile:pill/mobile"] };
+  const said = ["pill/desktop/chinese/tauri.macos.json", "pill/desktop/chinese/tauri.windows.json", "pill/desktop/macos/zh-Hans.lproj/InfoPlist.strings", "pill/desktop/windows/TradChinese.nsh", "pill/desktop/src/i18n.rs", "pill/desktop/src/oauth_capture.rs"];
+  for (const file of said) assert.deepEqual(ours([file]), [want], file);
+  assert.deepEqual(ours(said), [want], "once");
+  assert.deepEqual(ours([said[0], "pill/mobile/capacitor.config.ts"]).map((s) => s.name), ["pill/mobile: static checks"], "all of theirs have it");
+  for (const file of ["pill/desktop/src/main.rs", "pill/desktop/tauri.conf.json", "pill/desktop/windows/installer-hooks.nsh", "pill/desktop/src/i18n.rs.md"]) assert.deepEqual(ours([file]), [], file);
+  assert.deepEqual(ours(said, fakeFs({})), [], "a tree without the check");
+  // The real check reads every desktop file it is planned for by name, and needs no node_modules.
+  const real = readFileSync(join(root, MOBILE_PKG, NATIVE_I18N.test), "utf8");
+  const reads = [...real.matchAll(/read\("\.\.\/(desktop\/[^"]+)"\)/g)].map((m) => `pill/${m[1]}`);
+  assert.ok(reads.length >= 2 && reads.every((f) => NATIVE_I18N.by.test(f)), reads.join());
+  for (const [, from] of real.matchAll(/^import .* from "([^"]+)";$/gm)) assert.match(from, /^(?:node:|\.)/, from);
 });
 
 test("planVerification: any pill/mobile change but Markdown no check reads runs the mobile shell's static checks, as CI does (#26759 P3-4)", () => {

@@ -25,7 +25,7 @@ async function hubHas(app, want) {
 }
 
 test("a hub that does not offer it: no row, no find, no Chinese asked for, on a device in Chinese", { timeout: 180_000 }, async (t) => {
-  delete process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-i18n_chinese" });
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     await app.send("Emulation.setLocaleOverride", { locale: "zh-CN" });

@@ -143,19 +143,38 @@ test("why a target takes no run now: each reason the hub gives, by its words in 
     "no Lab sandbox is connected for threads yet; jobs run in one made on demand": "尚无可运行会话的 Lab 沙箱，作业会按需新建沙箱运行",
     "none of its sandbox providers runs threads": "其沙箱提供商都不能运行会话",
     "Lab is paused by its operator (maintenance)": "Lab 已被运营方暂停",
-    "/opt/lab cannot be run": "无法运行其沙箱插件",
+    "its plugin cannot be run on the hub's machine (/opt/lab)": "无法运行其沙箱插件",
+    "pill-sandbox-e2b is not installed on the hub's machine (it is not on the hub's PATH)": "中枢所在机器未安装 pill-sandbox-e2b",
     "this thread runs on Studio and stays there": "此会话固定在 Studio 上运行",
     "a thread inside an Isolated VM cannot move out or start tasks outside an Isolated VM: ask your project's Hive": "隔离 VM 中的会话不能移出",
-    "Lab: /opt/lab cannot be run; Cloud: Cloud is paused by its operator (quota)": "Lab：无法运行其沙箱插件；Cloud：Cloud 已被运营方暂停",
+    "Lab: its plugin cannot be run on the hub's machine (/opt/lab); Cloud: Cloud is paused by its operator (quota)": "Lab：无法运行其沙箱插件；Cloud：Cloud 已被运营方暂停",
+    "E2B: pill-sandbox-e2b is not installed on the hub's machine (it is not on the hub's PATH); Lab: its plugin cannot be run on the hub's machine (/opt/lab)": "E2B：中枢所在机器未安装 pill-sandbox-e2b；Lab：无法运行其沙箱插件",
+    "Lab: Lab is paused by its operator (quota; back at 5); Cloud: Cloud is paused by its operator (quota)": "Lab：Lab 已被运营方暂停；Cloud：Cloud 已被运营方暂停",
+    "Lab: its plugin cannot be run on the hub's machine (/opt/lab)": "Lab：无法运行其沙箱插件",
   };
   for (const words of Object.keys(SAYS)) assert.equal(R.reasonSaid(words), words, "in English, as the hub wrote it");
   await inLocale("zh-CN", () => {
     for (const [words, said] of Object.entries(SAYS)) assert.equal(R.reasonSaid(words), said);
     assert.equal(R.reasonSaid("quota exceeded for org 12"), "quota exceeded for org 12", "a plugin's own words stand");
+    for (const half of ["Lab: quota exceeded; Cloud: Cloud is paused by its operator (quota)", "Lab: its plugin cannot be run on the hub's machine (/opt/lab); Cloud: quota exceeded"]) assert.equal(R.reasonSaid(half), half, "never half in one language");
   });
   // Worded otherwise there, it would be English here: told by this.
-  const hub = ["proto/src/targets.rs", "hub/src/targets.rs"].map((f) => readFileSync(join(SRC, "../../../crates", f), "utf8")).join("\n");
-  for (const words of ['"the hub is paused"', '"{} is offline"', '"{} is paused"', '"{} is off"', '"no {} sandbox is connected yet"', '"no {} sandbox is connected for threads yet; jobs run in one made on demand"', '"none of its sandbox providers runs threads"', '"{} is paused by its operator ({why})"', '"this thread runs on {name} and stays there"', '"a thread inside an Isolated VM cannot move out']) assert.ok(hub.includes(words), words);
+  const hub = ["proto/src/targets.rs", "hub/src/targets.rs", "hub/src/sandboxes.rs"].map((f) => readFileSync(join(SRC, "../../../crates", f), "utf8")).join("\n");
+  for (const words of ['"the hub is paused"', '"{} is offline"', '"{} is paused"', '"{} is off"', '"no {} sandbox is connected yet"', '"no {} sandbox is connected for threads yet; jobs run in one made on demand"', '"none of its sandbox providers runs threads"', '"{} is paused by its operator ({why})"', '"this thread runs on {name} and stays there"', '"a thread inside an Isolated VM cannot move out', `"its plugin cannot be run on the hub's machine ({})"`, `"{program} is not installed on the hub's machine (it is not on the hub's PATH)"`]) assert.ok(hub.includes(words), words);
+});
+
+test("why a machine runs no Isolated VM: each sentence of the node's, as its source has it", async () => {
+  const R = await load("settings/targetReason.ts");
+  const { settingsInline: en } = await load("i18n/catalogs/en/settingsInline.ts");
+  const whys = Object.entries(en).filter(([k]) => k.startsWith("vmWhy.")).map(([, words]) => words);
+  const node = ["driver", "darwin", "krun", "linux", "image", "mod"].map((f) => readFileSync(join(SRC, "../../../crates/node/src/vm", `${f}.rs`), "utf8")).join("\n");
+  assert.ok(whys.length >= 21, String(whys.length));
+  for (const words of whys) assert.ok(node.includes(JSON.stringify(words)), words);
+  // Every reason the node names as a constant and says when it looks is one of them.
+  for (const [, words] of node.matchAll(/^pub const (?:NOT_ANSWERING|CANNOT_HERE|NO_HARDWARE|NOT_ALLOWED|NO_SHARING|NO_RUNTIME|NO_WHP|NO_CONFINEMENT|NOT_INSTALLED|OTHER_ARCH|INCOMPLETE|NO_BZIMAGE|DOWNLOADING_\w+|\w+_NOT_DOWNLOADED|NO_GUEST_HARNESS|HARNESS_NOT_SET_UP): &str = "([^"]+)";$/gm)) assert.ok(whys.includes(words), words);
+  for (const words of whys) assert.equal(R.reasonSaid(words), words, "in English, as the node wrote it");
+  for (const l of ["zh-CN", "zh-TW"]) await inLocale(l, () => whys.forEach((words) => assert.match(R.reasonSaid(words), HAN, words)));
+  assert.match(readFileSync(join(SRC, "settings/IsolatedVms.tsx"), "utf8"), /return v\(\)\.reason \? reasonSaid\(v\(\)\.reason!\)/);
 });
 
 test("a pull request card's buttons, and the marks round what a screen says, are the app's language's", async () => {
@@ -172,6 +191,9 @@ test("a text's width where it cannot be measured: a Chinese character is two Lat
   const W = await load("i18n/spacing.ts");
   assert.equal(W.ems("We ship Fridays"), "We ship Fridays".length * 0.54);
   assert.equal(W.ems("每周五发布"), 5 * 1.08);
+  // An emoji is as wide as a Chinese character, as `.length` had it before: a line of them is never set too large to fit.
+  assert.deepEqual(["🎉🎉🎉🎉", "⭐⏰", "🇨🇳", "Ship 🚀", "Pill™ ©®"].map(W.letters), [8, 4, 4, 7, 8]);
+  assert.equal(W.cutTo("🎉".repeat(20), 22), "🎉".repeat(11));
   assert.deepEqual([W.cutTo("Prices include tax now", 22), W.cutTo("价格都含税请记住这件事情吧", 22), W.cutTo("GitHub 上的发布检查清单都要看", 22)], ["Prices include tax now", "价格都含税请记住这件事", "GitHub 上的发布检查清"]);
   for (const [f, of] of [["onboarding/flow/Backdrop.tsx", /ems\(b\.says\)/], ["kit/Crumbs.tsx", /letters\(c\.label\) \* 6/], ["usage/UsageChart.tsx", /letters\(label\(\)\) \* 3\.[45]/]]) assert.match(readFileSync(join(SRC, f), "utf8"), of, f);
 });

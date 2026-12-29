@@ -164,7 +164,7 @@ export const said: Said = {
   openbao: ["从团队的 Vault 服务器读取密码和密钥"],
   opencolorio: ["检查色彩配置、风格和显示变换", "色彩管线检查"],
   opengrep: ["用你自己的规则查找源代码中的安全漏洞"],
-  openscad: ["用代码构建 3D 零件，检查配合并导出打印"],
+  openscad: ["用代码做 3D 零件，检查配合，导出打印文件"],
   opentimelineio: ["读取、调整和检查剪辑时间线"],
   opentofu: ["用文件编写云端配置，先规划再应用"],
   "osv-scanner": ["检查依赖项是否有已知漏洞"],

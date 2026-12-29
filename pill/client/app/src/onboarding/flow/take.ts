@@ -440,6 +440,8 @@ export class Take {
     this.due = [];
     this.waiting.clear();
     this.back = act === "meet";
+    // What was half typed is gone from the middle one with the first screen.
+    this.typing = false;
     this.moved = this.landed = false;
     this.parted = was === "join" || (this.parted && act === "meet");
     if (!this.laid) return;

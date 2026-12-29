@@ -4,7 +4,8 @@
 //
 // It speaks anything but English only where the hub says `feat:i18n_chinese`. That is remembered (`ENABLED_KEY`), as the
 // choice is (`SYNCED_KEY`), so the next start speaks it from its first frame (`public/boot-guard.js`), and one with
-// neither kept is as it always was.
+// neither kept is as it always was. A screen not paired yet has no welcome: its hub says it in `/pill.json`, and the
+// sign-in and pairing screens speak the device's language by that alone, with nothing kept (`offerUnpaired`).
 //
 // A switch loads nothing again and never shows two languages: the page stays whole in the old one until the new one's
 // words are in, then changes in one flush (`draw`).
@@ -51,6 +52,8 @@ const keep = (key: string, value: string | null): void => {
 const named = (v: unknown): SupportedLocale | null => (isUiLocale(v) ? v : null);
 
 let enabled = read(ENABLED_KEY) !== null;
+/** Whether the hub this screen is signing in to offers them, as `/pill.json` said it: until its welcome does, and never kept. */
+let unpaired = false;
 /** What the hub last said the member chose; null is System. */
 let held: SupportedLocale | null = named(read(SYNCED_KEY));
 /** A choice being made here, until its hub has answered; `pref` null is System. */
@@ -77,7 +80,8 @@ export const wordsMissing = missing;
 localeReadBy(active);
 
 const chosen = (): SupportedLocale | null => (choosing ? choosing.pref : held);
-const comesTo = (choice: SupportedLocale | null): SupportedLocale => (enabled ? resolveLocale(choice, deviceLanguages()) : "en");
+/** No choice counts before a hub is joined: it is the device's own language there. */
+const comesTo = (choice: SupportedLocale | null): SupportedLocale => (enabled || unpaired ? resolveLocale(enabled ? choice : null, deviceLanguages()) : "en");
 
 /** The nearest box round `el` that scrolls. */
 function scrollerOf(el: Element): Element | null {
@@ -212,6 +216,8 @@ export function connectLocale(adapter: LocaleSync): () => void {
         // Not said yet: what this device last knew stays, so a reload never flashes English.
         if (offered === null) return;
         enabled = offered;
+        // The welcome has the last word: what `/pill.json` said is over.
+        unpaired = false;
         keep(ENABLED_KEY, offered ? "1" : null);
         if (offered && said !== undefined) held = said;
         follow();
@@ -227,6 +233,17 @@ export function connectLocale(adapter: LocaleSync): () => void {
   };
 }
 
+/**
+ * What the hub this screen asks to sign in to says of the app's languages in `/pill.json`, there being no welcome yet: the
+ * device's own language where it offers them, else English. For the sign-in and pairing screens alone, so nothing is kept
+ * for the next start, and an app that has a hub already (it may be pairing with another) goes on as it is.
+ */
+export function offerUnpaired(offered: boolean): void {
+  if (sync || unpaired === offered) return;
+  unpaired = offered;
+  follow();
+}
+
 /** A choice not answered yet is let go of: it was for the hub this screen was on, never for the next. */
 export function dropLocaleChoice(): void {
   choices++;
@@ -240,7 +257,7 @@ export function forgetLocale(): void {
   choices++;
   choosing = null;
   held = null;
-  enabled = false;
+  enabled = unpaired = false;
   setPref("auto");
   keep(SYNCED_KEY, null);
   keep(ENABLED_KEY, null);
@@ -270,5 +287,5 @@ export function startLocale(): void {
   if (enabled) follow();
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   // System follows the device: another language chosen there is this page's at once.
-  window.addEventListener("languagechange", () => void (enabled && chosen() === null && follow()));
+  window.addEventListener("languagechange", () => void ((enabled ? chosen() === null : unpaired) && follow()));
 }

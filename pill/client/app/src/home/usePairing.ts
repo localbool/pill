@@ -11,6 +11,7 @@
 
 import { createSignal, onCleanup } from "solid-js";
 import type { Accessor } from "solid-js";
+import { offerUnpaired } from "../i18n/store";
 import { ask, linkSpent, pairWith, relayAsk } from "./pair";
 import type { Config, Fault, Link } from "./pair";
 import type { RelayAsk } from "./relayLink";
@@ -138,10 +139,13 @@ export function usePairing(on: { paired: (got: Config) => void; failed?: (fault:
       began = performance.now();
       on.trying?.(true);
       setStage({ at: "connecting" });
-      void ask(address, false, signal).then((got) => {
+      let offers = false;
+      void ask(address, false, signal, (offered) => (offers = offered)).then((got) => {
         if (over()) return;
         if (typeof got === "string") return stop({ at: "fault", fault: got });
         stop({ at: "paired" });
+        // Signed in to that hub: its word on the app's languages, until its welcome says.
+        offerUnpaired(offers);
         on.paired(got);
       });
     },

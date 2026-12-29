@@ -42,9 +42,9 @@ export const FEATURES_STUB = { "../../features": "const hasFeature = (id) => typ
 
 /**
  * The app's language with no page (`i18n/store.ts` keeps it on the device, by the hub, in signals): what `i18n/current.ts`
- * reads, English until a test says another (`localeReadBy`).
+ * reads, English until a test says another (`localeReadBy`). What a hub says of it before any pairing goes to `__unpaired`.
  */
-const LOCALE_STORE = 'export { localeNow as activeLocale } from "./current";';
+const LOCALE_STORE = 'export { localeNow as activeLocale } from "./current"; export const offerUnpaired = (offered) => void globalThis.__unpaired?.push(offered);';
 
 export async function load(path, stubs = {}) {
   return (await loadMany([path], stubs))[0];

@@ -1357,6 +1357,15 @@ function rosterGuardMain(opts, repo) {
 
 /** The mobile shell's package: its static checks run on any change under it (planVerification). */
 export const MOBILE_PKG = "pill/mobile";
+/**
+ * Its check that the phones and the desktop say one thing one way in Chinese: a change to the desktop's words alone
+ * plans it, by itself (planVerification). `by`: the words the check reads, what macOS and the Windows installer say, and
+ * the configs that put those in a build.
+ */
+export const NATIVE_I18N = Object.freeze({
+  test: "scripts/native-i18n.test.mjs",
+  by: /^pill\/desktop\/(?:chinese\/|macos\/[^/]+\.lproj\/|windows\/[^/]+Chinese\.nsh$|src\/(?:i18n|oauth_capture)\.rs$)/,
+});
 /** What holds the web app to the native bridge of the oldest mobile app it is offered to (planVerification). */
 export const MOBILE_OTA_COMPAT = "pill/scripts/check-mobile-ota-compat.mjs";
 
@@ -1365,7 +1374,7 @@ export const MOBILE_OLD_APP = Object.freeze({
   pkg: "pill/client/app",
   test: "src/platform/otaCompat.test.mjs",
   // The bridge, what the test loads with it (client/sync's too), the registries, and the guard with all it reads them by.
-  by: /^pill\/(?:client\/sync\/src\/(?:plainWay|tailnet|pill_link\/curve25519)\.ts$|client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|shell\/(?:mobileOta|workspace\.ts$))|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
+  by: /^pill\/(?:client\/sync\/src\/(?:plainWay|tailnet|pill_link\/curve25519)\.ts$|client\/app\/(?:src\/(?:platform\/(?!.*\.test\.mjs$)|platform\/otaCompat\.test\.mjs$|files\/relayStream\.ts$|i18n\/[^/]+\.ts$|shell\/(?:mobileOta|workspace\.ts$))|test\/ts\.mjs$|tools\/(?:list-unit-tests|run-directly)\.mjs$)|mobile\/(?:bridge-contract|ota-compat|native-shells)\.json$|mobile\/scripts\/(?:swift|kotlin)-source\.mjs$|scripts\/check-mobile-ota-compat\.mjs$)/,
 });
 
 /** The external agents' skill: its one built file is committed, so what it is built from plans its check (touchesAgentSkill). */
@@ -1487,6 +1496,9 @@ export function planVerification(files, fs, plan = {}) {
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
     const forceCi = files.includes(`${MOBILE_PKG}/package.json`) || files.includes(`${MOBILE_PKG}/package-lock.json`);
     if (cmd) add({ name: `${MOBILE_PKG}: static checks`, cwd: MOBILE_PKG, cmd, pkg: MOBILE_PKG, forceCi, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
+  } else if (files.some((f) => NATIVE_I18N.by.test(f)) && fs.exists(`${MOBILE_PKG}/${NATIVE_I18N.test}`)) {
+    // The desktop's Chinese alone: the one check of pill/mobile's that reads it. It imports nothing installed.
+    add({ name: `${MOBILE_PKG}: the desktop's Chinese as the phones say it`, cwd: MOBILE_PKG, cmd: `node --test ${sh(NATIVE_I18N.test)}`, keys: [`mobile:${MOBILE_PKG}`] });
   }
 
   // The native bridge as both apps and the web app have it, and the web app in an app older than it: a change to the web

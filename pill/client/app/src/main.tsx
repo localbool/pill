@@ -120,9 +120,9 @@ import { appearanceListed, appearanceOffered, changeAppearance, changeDevice, co
 import { joinAppearance } from "./appearance/hub";
 import "./i18n/catalogs/en/boot";
 import { catalogFailed } from "./i18n/catalogs";
-import { htmlLangFor } from "./i18n/detect";
+import { deviceLanguages, htmlLangFor, resolveLocale } from "./i18n/detect";
 import { joinLocale } from "./i18n/hub";
-import { activeLocale, localeSettled, startLocale } from "./i18n/store";
+import { activeLocale, localeSettled, offerUnpaired, startLocale } from "./i18n/store";
 import { t } from "./i18n/t";
 import { render } from "@solidjs/web";
 import { App, firstScreen, frameReady, screensReady } from "./App";
@@ -243,6 +243,10 @@ function openedLink(): Link | null {
   return takeOpenedLink(location, (url) => replaceAddress(url));
 }
 
+/** Whether the hub at this page's own address offers the app's languages: what the sign-in page speaks by, before any pairing. */
+let ownOffers = false;
+const askOwn = () => ask(location.origin, false, undefined, (offered) => offerUnpaired((ownOffers = offered)));
+
 /** The sign-in page and the pairing screen: fetched only by a screen that is not signed in. */
 const signInPage = () => import("./home/SignIn");
 
@@ -270,7 +274,7 @@ async function config(): Promise<Config | Fault | { link: Link }> {
   if (link) return { link };
   // Bundled mobile shells (capacitor://localhost on iOS, https://localhost on Android) never host a hub at their own origin.
   if (!shouldProbeOwnOrigin()) return "missing";
-  const got = await ask(location.origin);
+  const got = await askOwn();
   if (typeof got !== "string") holdHub(got);
   return got;
 }
@@ -318,6 +322,10 @@ async function main() {
   }
   const c = await config();
   if (typeof c === "string" || "link" in c) {
+    // Opened from a pairing link, this page's own address is asked meanwhile (below).
+    const own = typeof c === "string" ? Promise.resolve(c) : shouldProbeOwnOrigin() ? askOwn() : Promise.resolve<Fault>("missing");
+    // On a device in Chinese the answer is waited for a moment, as it may say which language the page opens in.
+    if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
     const [{ Pairing, SignIn, linkIn }] = await Promise.all([signInPage(), localeSettled()]);
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
     // pairing screen first. A phone's page as the window is now, and again whenever it crosses the width.
@@ -330,7 +338,6 @@ async function main() {
     // that is not known yet: this page's own address is asked meanwhile, and stays empty until the answer is in, so
     // a sign-in page opened before it (a pairing cancelled) never shows this page's address as
     // a hub's. A link the hub refuses lands on the sign-in page only once the answer is in.
-    const own = typeof c === "string" ? Promise.resolve(c) : shouldProbeOwnOrigin() ? ask(location.origin) : Promise.resolve<Fault>("missing");
     const [address, setAddress] = createSignal(typeof c === "string" && !appOnly(c) ? location.host : "");
     const settled = own.then((got) => {
       setAddress(typeof got === "string" && appOnly(got) ? "" : location.host);
@@ -376,6 +383,8 @@ async function main() {
       if (finished) return;
       finished = true;
       holdHub(got);
+      // Through a relay its hub was asked nothing: English until its welcome says.
+      if (got.mode === "relay") offerUnpaired(false);
       offLinks();
       narrow.removeEventListener("change", turned);
       window.removeEventListener("hashchange", opened);
@@ -427,6 +436,7 @@ async function main() {
                 void settled.then(() => {
                   // Cancelled, or replaced by a newer link, while this page's own address was asked: nothing to say.
                   if (finished || pairing() !== p) return;
+                  offerUnpaired(ownOffers);
                   // Refused before anything was asked (a plain tailnet link on this https page): the fault is said under
                   // the address the link named, not this page's own.
                   if (why === "mixedContent") setAddress(hostOf(p.at) ?? address());
@@ -440,6 +450,8 @@ async function main() {
                 setPairing((cur) => (cur === p ? null : cur));
                 // Flushed, as `pairAnew` is: a refusal said in this same moment finds the pairing gone, and says nothing.
                 flush();
+                // Back on this page's own hub, whatever the other one offers.
+                if (!pairing()) offerUnpaired(ownOffers);
               }}
               onTrying={(now) => (p.trying = now)}
             />

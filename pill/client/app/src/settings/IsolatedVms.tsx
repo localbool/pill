@@ -14,6 +14,7 @@ import { plainWords } from "../shell/refusals";
 import { unlistedTarget } from "../thread/execLocation";
 import { failoverSaid, offeredChain } from "../thread/failover";
 import { targetSaid } from "../thread/targetSaid";
+import { reasonSaid } from "./targetReason";
 import { Ic, iso, str } from "../ui";
 import { Seg } from "../kit/Field";
 import { Skeleton } from "../kit/States";
@@ -332,7 +333,7 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   };
   const stops = () => v().active.filter((x) => x.state !== "stopping");
   const why = () => {
-    if (!v().available) return v().reason || t("settings.isolatedVms.machineCantRunIsolatedVms");
+    if (!v().available) return v().reason ? reasonSaid(v().reason!) : t("settings.isolatedVms.machineCantRunIsolatedVms");
     if (stand().state !== "no_room") return undefined;
     const total = Number((cap()?.host as Row | null | undefined)?.total_ram_mb ?? 0);
     return t("settings.isolatedVms.machineHasGbMemoryIsolated", { gbOf: gbOf(total, true) });

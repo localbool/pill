@@ -684,7 +684,8 @@ test("Android alone gives the page its way to a plain hub, and only a whole answ
     assert.ok(i > 0, what);
     return i;
   };
-  assert.ok(at("openedLink()") < at("plainWay?.()") && at("plainWay?.()") < at("await ask("), "after the link leaves the address, before a hub is asked");
+  assert.ok(at("openedLink()") < at("plainWay?.()") && at("plainWay?.()") < at("await askOwn("), "after the link leaves the address, before a hub is asked");
+  assert.match(main, /const askOwn = \(\) => ask\(location\.origin,/);
   assert.match(readFileSync(resolve(HERE, "../sync.ts"), "utf8"), /\.\.\.\(plainWay \? \{ plainWay \} : \{\}\)/);
 });
 

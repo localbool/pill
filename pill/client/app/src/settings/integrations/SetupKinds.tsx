@@ -27,7 +27,7 @@ import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, inEnglishName, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { APP_ORIGIN, OAUTH_BOUNCE_PATH, connectedBounceOrigin } from "./oauthBounce";
@@ -3192,7 +3192,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
   const connectIt = () =>
     void x.run({
       step: "probe",
-      account: () => (x.entry.local ? savedLabel(name, x.hostName()) : ""),
+      account: () => (x.entry.local ? savedLabel(inEnglishName(x.entry), x.hostName()) : ""),
       fail: () => t("settingsInline.setupKinds.didNotAnswer", { name, hostName: x.hostName() }),
       // What is the machine's own has no account to name a profile after: it goes by the machine, and is not asked.
       made: () => ({ ...(x.entry.local ? { lead: "Connected to ", given: x.hostName() } : {}), ...(x.again ? { toast: t("settingsInline.setupKinds.allowedAgain", { name }) } : {}) }),

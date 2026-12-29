@@ -543,6 +543,11 @@ pub struct HubIds {
     /// the hub takes direct end-to-end streams ([`crate::e2e`]): a screen
     /// pins it over a way it already trusts, and checks it on `/e2e`.
     pub e2e_key: Option<String>,
+    /// The hub offers the app's languages
+    /// ([`pill_proto::ui_prefs::I18N_CHINESE_FEATURE`]): `/pill.json` says
+    /// so, to a screen not paired yet, whose welcome is still to come. Where
+    /// it does not, `/pill.json` says nothing of it.
+    pub i18n_chinese: bool,
     /// This machine's node runs under the hub now: `/healthz`'s
     /// `local_node`. Set once the hub starts it, cleared first thing when a
     /// demotion stops it and when that node is revoked
@@ -571,7 +576,8 @@ impl HubIds {
         LocalNodeNow { runs, connected: runs && self.local_link.connected() }
     }
 
-    /// `/pill.json`'s body: where the feed is, and the keys there are.
+    /// `/pill.json`'s body: where the feed is, the keys there are, and
+    /// whether the app's languages are offered.
     pub fn pill_json(&self) -> Vec<u8> {
         let mut body = serde_json::json!({ "url": "/" });
         if let Some(key) = &self.hub_key {
@@ -579,6 +585,9 @@ impl HubIds {
         }
         if let Some(key) = self.relay_hub_key.as_ref().filter(|_| self.relay_on.load(Ordering::Relaxed)) {
             body["relay_hub_key"] = serde_json::Value::from(key.as_str());
+        }
+        if self.i18n_chinese {
+            body[pill_proto::ui_prefs::I18N_CHINESE_FEATURE] = serde_json::Value::Bool(true);
         }
         serde_json::to_vec(&body).unwrap_or_else(|_| br#"{"url":"/"}"#.to_vec())
     }
@@ -1576,7 +1585,7 @@ mod tests {
 
     #[tokio::test]
     async fn pill_json_says_which_hub_this_is_by_its_public_keys_alone() {
-        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None };
+        let ids = HubIds { hub_key: Some("hpk_0123456789abcdef0123".into()), relay_hub_key: Some("A".repeat(43)), relay_on: Arc::new(AtomicBool::new(true)), e2e_key: Some("A".repeat(43)), i18n_chinese: false, local_node: Arc::new(AtomicBool::new(true)), local_link: Arc::default(), runner_health: None };
         let relay_on = ids.relay_on.clone();
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (head, body) = asked(&front, &get("GET", "/pill.json")).await;
@@ -1591,6 +1600,22 @@ mod tests {
         let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids: HubIds { hub_key: Some("hpk_x".into()), ..HubIds::default() }, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
         let (_, body) = asked(&front, &get("GET", "/pill.json")).await;
         assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), serde_json::json!({ "url": "/", "hub_key": "hpk_x" }));
+    }
+
+    /// A screen not paired yet has no welcome to read the features of: a hub
+    /// that offers the app's languages says so here, and one that does not
+    /// says what it always did, to the byte.
+    #[tokio::test]
+    async fn pill_json_says_the_apps_languages_only_where_they_are_offered() {
+        let said = |i18n_chinese| async move {
+            let ids = HubIds { hub_key: Some("hpk_x".into()), i18n_chinese, ..HubIds::default() };
+            let front = Front { app: None, version: "0.0.0".into(), fleet: None, ids, streams: None, gzipped: GzipCache::default(), remote_mcp_oauth: None };
+            asked(&front, &get("GET", "/pill.json")).await.1
+        };
+        let (off, on) = (said(false).await, said(true).await);
+        assert!(!off.contains("i18n") && off.len() == r#"{"url":"/","hub_key":"hpk_x"}"#.len(), "{off}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&off).unwrap(), serde_json::json!({ "url": "/", "hub_key": "hpk_x" }));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&on).unwrap(), serde_json::json!({ "url": "/", "hub_key": "hpk_x", "i18n_chinese": true }));
     }
 
     /// While the hub starts, `/healthz` says the part it is in and how long

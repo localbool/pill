@@ -392,3 +392,33 @@ test("moved to the other device's Pill, unless another tab signed this browser i
   assert.deepEqual(await run(true, () => Promise.reject(new Error("away"))), ["drop got", "reload"]);
   assert.deepEqual(await run(true, () => new Promise(() => {})), ["drop got", "reload"], "never held up");
 });
+
+test("a hub says in `/pill.json` whether it offers the app's languages: told as it answers, by a pairing and by a sign-in at its address", async () => {
+  const was = globalThis.fetch;
+  const said = (globalThis.__unpaired = []);
+  let body = { url: "/" };
+  globalThis.fetch = async () => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    const asked = async (bare) => {
+      const told = [];
+      const got = await P.ask("https://studio.example", bare, undefined, (offered) => told.push(offered));
+      return [typeof got === "string" ? got : "hub", told];
+    };
+    assert.deepEqual([await asked(true), await asked(false)], [["hub", [false]], ["notPaired", [false]]]);
+    body = { url: "/", i18n_chinese: true };
+    assert.deepEqual([await asked(true), await asked(false)], [["hub", [true]], ["notPaired", [true]]]);
+    // Only its own word, and only a hub's.
+    body = { url: "/", i18n_chinese: "yes" };
+    assert.deepEqual(await asked(true), ["hub", [false]]);
+    for (body of [{ restarting: true, i18n_chinese: true }, { i18n_chinese: true }]) assert.deepEqual((await asked(true))[1], []);
+    assert.deepEqual(said, [], "asked alone, nothing on the page changes");
+    globalThis.__line = async () => new Promise(() => {});
+    body = { url: "/", i18n_chinese: true };
+    void P.pairWith({ k: KEY, t: "pd_languages" }, "https://studio.example");
+    await tick();
+    assert.deepEqual(said, [true]);
+  } finally {
+    globalThis.fetch = was;
+    delete globalThis.__unpaired;
+  }
+});

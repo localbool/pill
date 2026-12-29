@@ -96,3 +96,19 @@ fn only_pill_json_is_readable_from_another_origin_and_never_with_credentials() {
         assert!(!head.contains("access-control-"), "{auth:?} -> {head}");
     }
 }
+
+/// A screen not paired yet speaks its device's language where the hub offers
+/// it: the hub says so beside its key, and one that does not, a public build
+/// told nothing, says nothing of it (above).
+#[test]
+fn a_hub_that_offers_the_apps_languages_says_so_before_any_pairing() {
+    for (told, offers) in [("i18n_chinese", true), ("redpill", true), ("redpill,-i18n_chinese", false)] {
+        let scratch = Scratch::new("pill-json-languages");
+        let clients = format!("127.0.0.1:{}", free_port());
+        let _hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", clients.as_str()), ("PILL_HUB_FEATURES", told)]);
+        wait("the clients' address", Duration::from_secs(30), || asked(&clients, &request("GET", "/healthz", "")));
+        let (_, body) = asked(&clients, &request("GET", "/pill.json", "")).expect("an answer");
+        let said: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(said.get("i18n_chinese"), offers.then_some(&serde_json::Value::Bool(true)), "{told}: {body}");
+    }
+}

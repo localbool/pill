@@ -118,6 +118,21 @@ test("the app's own line follows its language, whenever that comes: no capsule i
   assert.deepEqual(all(away).map((c) => c.words), Array(9).fill(ZH));
 });
 
+test("a line half typed is over with its screen: back on it, the middle one follows the language with the others", () => {
+  const [EN, ZH] = ["We ship Fridays", "每周五发布"];
+  const t = take(FLOORS.desktop);
+  t.tell(EN, true);
+  run(t, 4);
+  t.type("Prices");
+  t.go("name");
+  run(t, 2);
+  t.go("meet");
+  run(t, 4);
+  t.reword(ZH);
+  run(t, 2);
+  assert.deepEqual([t.pill, ...t.others].map((c) => c.words), Array(9).fill(ZH));
+});
+
 test("what the member said is never put in another language: told, or only typed", () => {
   const [EN, ZH] = ["We ship Fridays", "每周五发布"];
   const told = take(FLOORS.desktop);
