@@ -58,7 +58,7 @@ use std::time::Duration;
 use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -3863,6 +3863,11 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // Held to the live manifest's levels too: a connection kept before the
     // record kept them, and a legacy grant past them, run no higher.
     tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own_tier, &argv).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
+    // A secret lease could write where only the profile's own sign-in keeps
+    // the run to reads: refused before anything is read, sent or spent.
+    if secret_lease.is_some() && read_only_unlisted(&entry.tier_rules(), tier, own_tier) {
+        return Err(vault_lease::read_only_takes_none(entry.name()));
+    }
     // A metered render is tracked, estimated and carded, never run from
     // here: said only to a thread that may run it (one not connected or
     // below its level is told that above), before anything is sent or spent.

@@ -8604,6 +8604,15 @@ pub fn tier_allows_offered(
     tier_allows(rules, granted, own, caller)
 }
 
+/// Whether a run at `granted` (held to an offered level already), of a
+/// profile whose own tier is `own`, is kept to reads by its sign-in or its
+/// program alone: at `read_only`, where the integration lists no read-only
+/// commands, [`tier_allows`] lets every one through. A credential from
+/// elsewhere (a leased value) could write there, so such a run is given none.
+pub fn read_only_unlisted(rules: &IntegrationTierRules, granted: CapabilityTier, own: CapabilityTier) -> bool {
+    granted.min(own) == CapabilityTier::ReadOnly && rules.read_only.is_none()
+}
+
 /// The tier a call needs under `rules` and the levels offered: the least
 /// offered grant [`tier_allows_offered`] lets run it; none when no offered
 /// level does.
@@ -12716,6 +12725,25 @@ mod tests {
         let bare = IntegrationTierRules::default();
         assert!(tier_allows(&bare, CapabilityTier::ReadOnly, CapabilityTier::ReadOnly, &v(&["anything"])).is_ok());
         assert!(tier_allows(&bare, CapabilityTier::ReadOnly, CapabilityTier::Standard, &v(&["anything"])).is_err());
+    }
+
+    /// A run that only its sign-in keeps to reads is known: at read-only,
+    /// by its grant or its profile, with no read-only list.
+    #[test]
+    fn a_read_only_run_with_no_list_is_held_by_its_sign_in_alone() {
+        use CapabilityTier::{Admin, ReadOnly, Standard};
+        let bare = IntegrationTierRules::default();
+        let standard_listed = IntegrationTierRules { standard: Some(vec![v(&["x"])]), ..IntegrationTierRules::default() };
+        let listed = IntegrationTierRules { read_only: Some(vec![v(&["list"])]), ..IntegrationTierRules::default() };
+        // A list of nothing runs nothing: still a list.
+        let none_listed = IntegrationTierRules { read_only: Some(Vec::new()), ..IntegrationTierRules::default() };
+        for (granted, own) in [(ReadOnly, ReadOnly), (ReadOnly, Admin), (Standard, ReadOnly), (Admin, ReadOnly)] {
+            assert!(read_only_unlisted(&bare, granted, own) && read_only_unlisted(&standard_listed, granted, own), "{granted:?}/{own:?}");
+            assert!(!read_only_unlisted(&listed, granted, own) && !read_only_unlisted(&none_listed, granted, own), "{granted:?}/{own:?}");
+        }
+        for (granted, own) in [(Standard, Standard), (Standard, Admin), (Admin, Admin)] {
+            assert!(!read_only_unlisted(&bare, granted, own), "{granted:?}/{own:?}");
+        }
     }
 
     #[test]

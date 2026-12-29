@@ -31,7 +31,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{env_name_ok, ephemeral_env_reserved, host_matches_allowlist, lease_env_never_taken, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
+use pill_proto::integrations_exec::{env_name_ok, ephemeral_env_reserved, host_matches_allowlist, lease_env_never_taken, read_only_unlisted, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
 use pill_proto::*;
 use serde_json::Value;
 
@@ -924,10 +924,18 @@ pub(super) fn vault_takes_none(name: &str) -> String {
     format!("{name} is read for a lease by the hub alone: a lease is given to the run that uses it")
 }
 
+/// Why a read-only run of an integration that lists no read-only commands is
+/// never given a lease ([`read_only_unlisted`]): its sign-in alone keeps it
+/// to reads, and a leased value could stand in for that sign-in.
+pub(super) fn read_only_takes_none(name: &str) -> String {
+    format!("{name} lists no read-only commands, so only its own sign-in keeps a read-only run to reads, and a leased value could take that sign-in's place: a secret lease is never given to a read-only run of it")
+}
+
 /// Why no run of `entry` could ever be given a leased value, or none in
 /// `env`: what its manifest alone settles, whatever its profile, its call or
-/// its machine. A program that may keep it, a vault and an MCP server take
-/// none. Any other is held to the run's own check
+/// its machine. A program that may keep it, a vault, an MCP server and one
+/// that offers read-only alone with no list of reads
+/// ([`read_only_takes_none`]) take none. Any other is held to the run's own check
 /// ([`ephemeral_env_reserved`]) with only its program and its secrets'
 /// variables. A run sets more, checked as it is made ([`lease_for_exec`]):
 /// what its manifest overrides (`runtime.env_overrides`) and what its
@@ -945,6 +953,11 @@ fn never_takes(entry: &Entry, env: Option<&str>) -> Option<String> {
     }
     if super::is_mcp(entry) {
         return Some(format!("{name} is an MCP server, used through its MCP tools: a secret lease is given to a program's run or a job, never to it"));
+    }
+    // The most any run of it is at.
+    let most = super::effective_tier(entry, CapabilityTier::Admin).unwrap_or(CapabilityTier::Admin);
+    if read_only_unlisted(&entry.tier_rules(), most, CapabilityTier::Admin) {
+        return Some(read_only_takes_none(name));
     }
     let env = env.filter(|env| env.len() <= SECRET_ENV_MOST && env_name_ok(env) && !lease_env_never_taken(Some(&entry.id), env))?;
     let run = IntegrationRunSpec {
@@ -2498,6 +2511,14 @@ mod tests {
             }
             for id in ["bitwarden", "openbao"] {
                 assert!(of(id, env).is_some_and(|why| why.contains("by the hub alone")), "{id}");
+            }
+            // Read-only alone, with no list of reads: no run may take one.
+            for id in ["google-places", "lighthouse"] {
+                assert!(of(id, env).is_some_and(|why| why.contains("lists no read-only commands")), "{id}");
+            }
+            // One that offers more is left to its run, whose level decides.
+            for id in ["digitalocean", "hetzner-cloud", "linode"] {
+                assert_eq!(of(id, env), None, "{id}");
             }
         }
         let (mut servers, mut own, mut planned) = (0, 0, 0);

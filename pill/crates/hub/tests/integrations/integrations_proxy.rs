@@ -5124,6 +5124,58 @@ async fn a_read_only_call_takes_no_stdin_unless_its_manifest_opts_in() {
     let _ = (&w.hub, &w.laptop_id);
 }
 
+/// `#63294` Minor 1: an integration that lists no read-only commands runs
+/// any of them for a read-only profile, whose own sign-in cannot write. A
+/// secret lease could take that sign-in's place, so such a run is given
+/// none, whatever the grant: refused before the lease is looked at or the
+/// machine is asked. With a list, or above read-only, it goes on to the
+/// lease's own checks (this one is made up).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_only_run_only_its_sign_in_holds_takes_no_secret_lease() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_VAULT_LEASE_FEATURE];
+    let mut w = World::open_with("integrations-proxy-read-only-lease", &features, Runs::Laptop, |hub, plugins, _studio| {
+        levelled(plugins, "unlisted", &["read_only", "standard"], None);
+        levelled(plugins, "listed", &["read_only", "standard"], Some(json!([["pr", "list"]])));
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    for integration in ["unlisted", "listed"] {
+        w.client.done("integration.connect", json!({ "integration_id": integration, "default_node": studio }));
+        for (name, slug, own) in [("Viewer", "viewer", "read_only"), ("Work", "work", "standard")] {
+            let made = w.client.created("integration.profile_add", json!({ "integration_id": integration, "name": name, "slug": slug, "account_label": "octo", "capability_tier": own }));
+            w.hub.signed_in(&made);
+        }
+        w.grant(integration, "standard");
+    }
+    let lease = json!({ "ask": pill_proto::IdGen::new().id::<pill_proto::AskId>(now_ms()), "lease_id": "a-made-up-lease", "env": "OTHER_TOKEN" });
+    const NONE: &str = "a secret lease is never given to a read-only run of it";
+    const ON_TO_ITS_CHECKS: &str = "the secret lease was not given";
+
+    // Its sign-in alone holds it: a write is sent, so no lease goes with it.
+    let write = ["pr", "merge", "7"];
+    let call = w.call(EXEC_TOOL, json!({ "integration": "unlisted", "profile": "viewer", "args": write })).await;
+    let order = w.studio_runs_for(&call, "").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.argv == words(&write)), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+    for args in [&write[..], &["pr", "list"]] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": "unlisted", "profile": "viewer", "args": args, "secret_lease": lease })).await;
+        assert!(why.contains(NONE) && !why.contains(ON_TO_ITS_CHECKS), "{args:?}: {why}");
+    }
+
+    // Its list holds it, or it may write: the lease itself is checked.
+    for (integration, profile) in [("listed", "viewer"), ("listed", "work"), ("unlisted", "work")] {
+        let why = w.refused(EXEC_TOOL, json!({ "integration": integration, "profile": profile, "args": ["pr", "list"], "secret_lease": lease })).await;
+        assert!(why.contains(ON_TO_ITS_CHECKS) && !why.contains(NONE), "{integration}/{profile}: {why}");
+    }
+    // A write its list does not name is refused for that, as with no lease.
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "listed", "profile": "viewer", "args": write, "secret_lease": lease })).await;
+    assert!(why.contains("is not one of this integration's read-only commands"), "{why}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), w.studio.until("an order", order_of)).await.is_err(), "refused before the studio is asked");
+    let _ = (&w.hub, &w.laptop_id);
+}
+
 /// itm_01MA4GA4HYNECNNGM1250FCF4P: a hosted MCP server (`remote_mcp`) is
 /// called by the hub itself, never by the machine its connection names,
 /// so the catalog offers it to a thread on another machine as its MCP
