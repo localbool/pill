@@ -1892,7 +1892,8 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
 }
 /* A member's own theme may have a ground of the other tone than its mode's name (`data-ground` on the root, theme.ts).
    What dims, lifts and edges its page is then the ground's tone, as Pill's own Dark or Light has it. Said only where
-   the two differ, so every other theme is drawn by the rules above alone. */
+   the two differ, so every other theme is drawn by the rules above alone. The app's own parts say theirs beside
+   their own rules (places.css, app.css). */
 html[data-ground="ink"][data-mode="paper"],
 html[data-ground="ink"][data-mode="paper"] .pd[data-mode="paper"] {
   --_sheet-edge: inset 0 1px 0 color-mix(in srgb, var(--u-text) 10%, transparent);
@@ -1901,24 +1902,11 @@ html[data-ground="paper"][data-mode="ink"],
 html[data-ground="paper"][data-mode="ink"] .pd[data-mode="ink"] {
   --_sheet-edge: inset 0 0 0 0 transparent;
 }
-html[data-ground="ink"][data-mode="paper"]:not([data-u-at="phone"]) .u-sheet-in,
-html[data-ground="ink"][data-mode="paper"] .pcf {
+html[data-ground="ink"][data-mode="paper"]:not([data-u-at="phone"]) .u-sheet-in {
   box-shadow: inset 0 0 0 1px var(--u-rule), var(--u-shadow-window);
 }
-html[data-ground="paper"][data-mode="ink"]:not([data-u-at="phone"]) .u-sheet-in,
-html[data-ground="paper"][data-mode="ink"] .pcf {
+html[data-ground="paper"][data-mode="ink"]:not([data-u-at="phone"]) .u-sheet-in {
   box-shadow: var(--u-shadow-window);
-}
-html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"],
-html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.s10h, .s10e),
-html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"],
-html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.s10h, .s10e) {
-  --shade: var(--u-shade);
-}
-html[data-ground="ink"][data-mode="paper"] .scr[data-mode="paper"] :is(.pdk, .srw .veil),
-html[data-ground="paper"][data-mode="ink"] .scr[data-mode="ink"] :is(.pdk, .srw .veil) {
-  background: var(--u-scrim);
-  backdrop-filter: none;
 }
 .u-grab {
   display: none;

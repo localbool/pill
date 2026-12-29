@@ -198,12 +198,13 @@ test("any theme at all: its shade is never lighter than its page, and a fault th
 });
 
 test("the page's stylesheet: what goes by a theme's ground is said only where that is not its mode's tone", () => {
-  const css = readFileSync(new URL("../src/design/unified.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  // The kit's parts in the kit's file, the app's own beside their own rules (unified-tokens.test.mjs holds the first).
+  const css = ["unified", "places", "app"].map((f) => readFileSync(new URL(`../src/design/${f}.css`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")).join("\n");
   const rules = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]).filter(([sel, body]) => sel.includes("data-ground") && /--_sheet-edge:|--shade:|box-shadow:|var\(--u-scrim\)/.test(body) && !sel.includes(".u-toast"));
-  assert.equal(rules.length, 6, "the block is there, whole");
+  assert.equal(rules.length, 9, "every one is there");
   // A selector's commas, never one inside `:is(…)`.
   const heads = rules.flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
-  assert.equal(heads.length, 14);
+  assert.equal(heads.length, 16);
   for (const s of heads) {
     const [, ground, mode] = /^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]/.exec(s) ?? [];
     assert.ok(ground && mode && ground !== mode, `${s}: a ground and the other mode`);
@@ -213,8 +214,9 @@ test("the page's stylesheet: what goes by a theme's ground is said only where th
   // Both ways round, each part: a dark page in Light is edged, a light one in Dark is not; both dim by the scrim.
   const of = (ground, part) => rules.filter(([sel]) => sel.split(/,(?![^(]*\))/).some((s) => s.includes(`data-ground="${ground}"`) && s.includes(part))).map(([, body]) => body).join("");
   for (const part of [".u-sheet-in", ".pcf"]) {
-    assert.match(of("ink", part), /box-shadow: inset 0 0 0 1px var\(--u-rule\), var\(--u-shadow-window\)/, part);
-    assert.match(of("paper", part), /box-shadow: var\(--u-shadow-window\)/, part);
+    assert.match(of("ink", part), /box-shadow: ?inset 0 0 0 1px var\(--u-rule\), ?var\(--u-shadow-window\)/, part);
+    assert.match(of("paper", part), /box-shadow: ?var\(--u-shadow-window\)/, part);
   }
-  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil"]) assert.match(of(ground, part), /background: var\(--u-scrim\)/, `${ground} ${part}`);
+  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil"]) assert.match(of(ground, part), /background: ?var\(--u-scrim\)/, `${ground} ${part}`);
+  for (const ground of ["ink", "paper"]) assert.match(of(ground, ".s10h"), /--shade: ?var\(--u-shade\)/, ground);
 });
