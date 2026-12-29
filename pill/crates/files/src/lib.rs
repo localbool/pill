@@ -756,8 +756,9 @@ impl Whereabouts {
 
     /// [`Whereabouts::other_names`], for a place in the folder `own` by its path:
     /// not those it has only as `own` itself has another, in a folder mounted
-    /// elsewhere with `own` in it. By `own`'s own mount, or by one of what is in
-    /// it, it is found there for itself.
+    /// elsewhere with `own` in it: those are [`Whereabouts::carried_from`]'s. By
+    /// `own`'s own mount, or by one of what is in it, it is found there for
+    /// itself.
     pub fn names_past(&self, own: &Path) -> impl Iterator<Item = &Path> {
         #[cfg(target_os = "linux")]
         {
@@ -791,6 +792,57 @@ impl Whereabouts {
     #[cfg(target_os = "linux")]
     fn carried_with(&self, own: &Path, on: &Path, other: &Path) -> bool {
         self.path.strip_prefix(own).ok().and_then(|rest| before(other, rest)).is_some_and(|own| own != on && own.starts_with(on))
+    }
+
+    /// Where the folder `own` is found too, for a place in it with nothing
+    /// mounted between, only as a folder that holds `own` is mounted there: each
+    /// after where that is mounted ([`Whereabouts::names_past`] leaves these
+    /// out). What is saved in `own` is saved there, so whose that makes it is
+    /// for the caller to say, by the folder found there
+    /// ([`Whereabouts::found_with`]).
+    pub fn carried_from(&self, own: &Path) -> Vec<(PathBuf, PathBuf)> {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(rest) = self.path.strip_prefix(own).ok().filter(|_| self.stays_in(own)) else { return Vec::new() };
+            let carried = self.apart().iter().filter(|(on, other)| self.carried_with(own, on, other));
+            each_once(carried.filter_map(|(on, other)| Some((on.clone(), before(other, rest)?.to_path_buf()))))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = own;
+            Vec::new()
+        }
+    }
+
+    /// The folder highest up that `there`, another path to the folder `own`, is
+    /// found by with it: each folder between is the one of that name above `own`
+    /// (`/mnt/home` for `/mnt/home/.pill/node/threads/x`, the home mounted
+    /// there). So what is below it on the way says no more than `own`'s own path
+    /// does. `there` itself, where `own` alone is mounted there, or where it is
+    /// not known what the folder above is.
+    pub fn found_with(&self, there: &Path, own: &Path) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            let mounts = &self.look.mounts;
+            let lies = |path: &Path| mounts.lies(path).map(|lies| mounts.aliases(&lies)).unwrap_or_default();
+            let same = |one: &Path, other: &Path| {
+                let (one, other) = (lies(one), lies(other));
+                one.first().is_some_and(|at| other.contains(at)) || other.first().is_some_and(|at| one.contains(at))
+            };
+            let (mut there, mut own) = (there, own);
+            while let (Some(above), Some(own_above)) = (there.parent(), own.parent()) {
+                if there.file_name() != own.file_name() || !same(above, own_above) {
+                    break;
+                }
+                (there, own) = (above, own_above);
+            }
+            there.to_path_buf()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = own;
+            there.to_path_buf()
+        }
     }
 
     /// Whether `inner` is this place or lies inside it, by any name, mounted
@@ -829,7 +881,7 @@ impl Whereabouts {
     /// nothing of whose all on it is. With `past`, a folder it is in by its path,
     /// only by what is mounted below that one ([`Whereabouts::leaves_for`]), and
     /// by where that one, or a folder in it, is mounted itself: not a folder
-    /// that holds it ([`Whereabouts::names_past`]).
+    /// that holds it ([`Whereabouts::carried_from`]).
     /// Whose that makes it, is the caller's to say.
     pub fn mounted_at(&self, past: Option<&Path>) -> Vec<PathBuf> {
         #[cfg(target_os = "linux")]
@@ -1318,8 +1370,9 @@ impl Mounts {
     }
 
     /// The folder a layer named `layer` is, links followed: looked for once
-    /// ([`Mounts::now`]), and as it is named where it cannot be, or where it is
-    /// another machine's, which may never answer.
+    /// ([`Mounts::now`]), and as it is named where it cannot be (a container is
+    /// told its layers by the host's paths), or where it is another machine's,
+    /// which may never answer.
     fn found(&self, layer: &Path) -> PathBuf {
         let named = without_dots(layer);
         if self.passed(&named).last().is_some_and(|(_, mount)| mount.far) {
@@ -1329,7 +1382,7 @@ impl Mounts {
         if let Some(known) = found.get(layer) {
             return known.clone();
         }
-        let Ok(real) = std::fs::canonicalize(layer) else { return named };
+        let real = std::fs::canonicalize(layer).unwrap_or(named);
         found.insert(layer.to_path_buf(), real.clone());
         real
     }
@@ -4427,6 +4480,65 @@ mod whereabouts_tests {
         let far = format!("{text}33 30 0:70 / {} rw - nfs4 server:/a rw\n", dir.display());
         assert_eq!(layer(&Mounts::read(far.as_bytes())), [PathBuf::from("/a/link")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nor is a layer that is not there looked for again while the mounts are the
+    /// same: a container is told tens of them by the host's paths.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_layer_that_is_not_there_is_looked_for_once() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("pill-files-layer-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("then")).unwrap();
+        let gone = dir.join("gone");
+        let mounts = Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n");
+        assert_eq!(mounts.found(&gone), gone);
+        std::os::unix::fs::symlink(dir.join("then"), &gone).unwrap();
+        assert_eq!(mounts.found(&gone), gone);
+        assert_eq!(Mounts::read(b"30 1 8:1 / / rw - ext4 /dev/a rw\n").found(&gone), dir.join("then"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where a folder that holds another is mounted, that one is found too, by
+    /// the folder highest up that is the same on both ways: with a disk of its
+    /// own on the way, and by an overlay's layer.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_is_found_where_one_that_holds_it_is_mounted() {
+        const DISK: &str = "30 1 8:1 / / rw - ext4 /dev/a rw\n";
+        let carried = |more: &str, path: &str| {
+            let (here, own) = (place(&format!("{DISK}{more}"), path), Path::new("/home/pill/threads/own"));
+            let all = here.carried_from(own);
+            assert_eq!(here.names_past(own).count(), 0, "{path}: {more}");
+            let shown = |path: &Path| path.display().to_string();
+            all.iter().map(|(on, there)| [shown(on), shown(there), shown(&here.found_with(there, own))]).collect::<Vec<_>>()
+        };
+        let none: [[&str; 3]; 0] = [];
+        for path in ["/home/pill/threads/own", "/home/pill/threads/own/a/b"] {
+            assert_eq!(carried("", path), none);
+            for on in ["/home/pill/integrations", "/home/.aws/keys", "/etc/cron.d", "/mnt/x"] {
+                // `threads`, by itself and as an overlay's layer; the data; the home.
+                let own = format!("{on}/own");
+                assert_eq!(carried(&format!("31 30 8:1 /home/pill/threads {on} rw - ext4 /dev/a rw\n"), path), [[on, &own, on]]);
+                let made = format!("31 30 8:2 / /home/pill/threads rw - ext4 /dev/b rw\n32 30 0:60 / {on} rw - overlay overlay rw,lowerdir=/low,upperdir=/home/pill/threads,workdir=/w\n");
+                assert_eq!(carried(&made, path), [[on, &own, on]]);
+            }
+            for (from, on, there) in [("/home/pill", "/home/.aws/keys", "/home/.aws/keys/threads/own"), ("/home", "/etc/cron.d", "/etc/cron.d/pill/threads/own"), ("/home", "/mnt/home", "/mnt/home/pill/threads/own")] {
+                assert_eq!(carried(&format!("31 30 8:1 {from} {on} rw - ext4 /dev/a rw\n"), path), [[on, there, on]]);
+                // `threads` a disk of its own, mounted there with the rest.
+                let threads = there.strip_suffix("/own").unwrap();
+                let disk = format!("31 30 8:2 / /home/pill/threads rw - ext4 /dev/b rw\n32 30 8:1 {from} {on} rw - ext4 /dev/a rw\n33 32 8:2 / {threads} rw - ext4 /dev/b rw\n");
+                assert_eq!(carried(&disk, path), [[threads, there, on]]);
+                // Or alone, where nothing else of the home is.
+                let alone = format!("31 30 8:2 / /home/pill/threads rw - ext4 /dev/b rw\n33 30 8:2 / {threads} rw - ext4 /dev/b rw\n");
+                assert_eq!(carried(&alone, path), [[threads, there, threads]]);
+            }
+            // The whole machine says nothing.
+            assert_eq!(carried("31 30 8:1 / /mnt/host rw - ext4 /dev/a rw\n", path), none);
+        }
+        // Not of a place that is in the folder by its path alone.
+        let given = "31 30 8:3 / /home/pill/threads/own/given rw - ext4 /dev/c rw\n32 30 8:1 /home /mnt/home rw - ext4 /dev/a rw\n";
+        assert_eq!(carried(given, "/home/pill/threads/own/given/a"), none);
     }
 
     /// A folder in another has the names it is mounted by itself, or with a
