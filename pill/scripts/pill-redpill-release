@@ -153,10 +153,11 @@
 #                         and to needing no C runtime DLL
 #                         (pill/scripts/check-windows-crt.py), and named in
 #                         the manifest (windows, x86_64: cli and desktop).
-#                         Private pre-releases alone: it needs --dry-run, so
-#                         nothing of Windows' is ever uploaded. Without it no
-#                         Windows file is built or named, and any in --dist is
-#                         left out
+#                         Redpill alone, never the public stable. A publish
+#                         refuses an app built to look for its updates
+#                         anywhere but https://releases.pill.dev (a dry run
+#                         warns). Without this flag no Windows file is built
+#                         or named, and any in --dist is left out
 #   --feed-out <dir>      with --dry-run: keep what was signed in <dir> (new,
 #                         or empty), laid out as publish would upload it
 #                         (v<v>/, channels/): served somewhere private, it is
@@ -1489,7 +1490,7 @@ brings back 384 MiB at most, less than the release and an image together), with 
 "
   fi
   ship="pill/scripts/pill-redpill-release --version $version --dist <dir>/.pill-redpill-out/ship/dist --commit $full"
-  [ "${include_windows:-0}" != 1 ] || ship="$ship --include-windows --dry-run --feed-out <a new folder>"
+  [ "${include_windows:-0}" != 1 ] || ship="$ship --include-windows"
   case "${gate_scope:-skip}" in
     skip) ;;
     *)
@@ -1679,9 +1680,6 @@ commit_given=0
 # it did not build (Linux's cua/ Cua Driver, say) would ship without it.
 [ "$allow_missing" = 0 ] || [ "$dry" = 1 ] \
   || die "--allow-missing needs --dry-run: a real release ships every program (Linux's cua/ Cua Driver too), so a build may leave none out; nothing was built"
-# Windows is a private pre-release: nothing of it goes to the live channel.
-[ "$include_windows" = 0 ] || [ "$dry" = 1 ] || [ "$print_job" = 1 ] \
-  || die "--include-windows needs --dry-run: Windows is a private pre-release, and no file of it is published (--feed-out <dir> keeps the signed files, to serve privately); nothing was built"
 if [ -n "$feed_out" ]; then
   [ "$dry" = 1 ] || die "--feed-out needs --dry-run: a publish uploads its feed"
   [ -n "$dist" ] || [ "$build" = 1 ] || die "--feed-out keeps what is signed: give --dist or --build"

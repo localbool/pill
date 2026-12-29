@@ -30,8 +30,9 @@
 #            Mac's arch alone (PILL_MACOS_ARCHES, Redpill builds alone)
 #   windows  x86_64 (MSVC), cross-built on Linux with cargo-xwin and Clang 19
 #            (pins: pill/scripts/ci/check-windows-msvc.sh, whose setup is run
-#            here): private pre-releases alone (pill-redpill-release
-#            --include-windows), in no public release. Every program, the
+#            here): Redpill releases alone, when asked for
+#            (pill-redpill-release --include-windows), never the public
+#            stable. Every program, the
 #            Isolated VM's (pill/crates/node/vm/krun/build-windows.sh) among
 #            them, links the C runtime in (+crt-static): one that imports its
 #            DLLs, or whose imports cannot be read, fails the build
