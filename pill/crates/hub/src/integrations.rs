@@ -8092,9 +8092,21 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
     // by whichever way it came (his own screen's call by name, his yes to a
     // thread's ask, his direct word): what it bounds of its data goes once
     // it is done, its scope read before (a removed plugin's entry is gone
-    // after). On the heap: held across the step's await.
+    // after). Not read, it is refused with nothing changed: done, that data
+    // would stay with nobody told of it. On the heap: held across the step's
+    // await.
     let letting_go = match crate::retention::setup_letting_go(name, args) {
-        Some(command) => Box::pin(crate::retention::bound_scope(way, command)).await,
+        Some(command) => match Box::pin(crate::retention::bound_scope(way, command)).await {
+            Ok(bound) => bound,
+            Err(err) => {
+                // Told to the owner alone, as the step itself would.
+                if let Err(refused) = owner_only(way, actor, name).await {
+                    return Some(Err(refused));
+                }
+                eprintln!("pill-hub: `{name}` was refused, as what it lets go of could not be read: {err}");
+                return Some(Err(pill_proto::Rejected::Failed { error: err.to_string() }));
+            }
+        },
         None => None,
     };
     let done = Box::pin(unrecorded_step(way, actor, name, args)).await?;
@@ -9206,6 +9218,11 @@ pub struct WipeTarget {
 ///
 /// On every machine still paired that each was `used` on, moved since or not
 /// ([`used_places`]), and the one it is on now.
+///
+/// Another integration's profile or connection that does not read is no error
+/// here: neither leaves anything by it. One of its own is, never nothing left.
+/// But for a Git account's, whose profiles are looked for in every
+/// integration's: any that does not read may be one.
 pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_places::Used]) -> Result<Vec<WipeTarget>, pill_record::StoreError> {
     let (connection, profiles): (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>) = match command {
         Command::IntegrationProfileRemove(remove) => (None, store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect()),
@@ -9449,9 +9466,11 @@ impl WipeTarget {
 
     /// Whether its slug on its machine is another profile's by now, or this
     /// one's again after a change: a wipe would take what that one keeps.
+    /// Another integration's profile or connection that does not read is no
+    /// error here: neither can have it. One of its own is.
     fn taken(&self, store: &SqliteStore) -> Result<bool, pill_record::StoreError> {
-        let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == self.integration_id && row.slug == self.profile) else { return Ok(false) };
-        let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+        let Some(row) = store.integration_profiles_of(&self.integration_id)?.into_iter().find(|row| row.slug == self.profile) else { return Ok(false) };
+        let connection = store.integration_connection_of(&row.integration_id)?;
         let here = pair_node(connection.as_ref(), Some(&row)).as_ref() == Some(&self.node);
         Ok(here && (row.id.as_str() != self.id || Some(pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row)) != self.at))
     }
@@ -9554,7 +9573,8 @@ fn removal_wipe(way: &WayIn, files: &crate::files::Files, target: WipeTarget, tu
 /// another's under that slug has it wiped first by itself, from the moment the
 /// record says so ([`crate::files::Files::may_go`]). An error where the record
 /// does not read: never nothing left, which would rename it with what it leaves
-/// known to nobody.
+/// known to nobody. Another integration's profile or connection that does not is
+/// no error here, as neither is renamed.
 pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Result<Renaming, Rejected> {
     let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Ok(Renaming::default()) };
     if update.slug.is_none() {
@@ -18581,7 +18601,7 @@ pub(crate) mod tests {
         let Actor::Member { member } = &actor else { panic!("{actor:?}") };
         crate::remote_mcp_oauth::tests::another_profile(&hub.way, member, "better-stack").await;
         let path = hub.config.record_path();
-        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_keys(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
         let left = |command: &Command| {
             let command = command.clone();
             hub.record.read(move |store| wipe_targets(store, &command, &[]))
@@ -18610,6 +18630,49 @@ pub(crate) mod tests {
                 let said = left(command).await;
                 set(table, "better-stack", "substr(body, 2)");
                 assert_eq!(said.unwrap_or_else(|why| panic!("{case}: another's {table}: {why}")), whole, "{case}: another's {table}");
+            }
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether a slug is another profile's by now is read past another
+    /// integration's profile and connection that do not read: neither can have
+    /// it. One of its own that does not read is an error, never "not taken",
+    /// which would have what is kept there wiped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whether_a_slug_is_taken_is_read_past_another_integrations_rows() {
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        let (dir, hub, actor, _, row) = wiped_hub("taken-past").await;
+        let Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        crate::remote_mcp_oauth::tests::another_profile(&hub.way, member, "better-stack").await;
+        let path = hub.config.record_path();
+        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+        let id = row.id.clone();
+        let unchanged = hub.record.read(move |store| wipe_target(store, &store.find::<IntegrationProfileRow>(id.as_str())?.unwrap())).await.unwrap().unwrap();
+        let cases = [
+            ("its own, unchanged", unchanged.clone(), false),
+            ("another profile's", WipeTarget { id: "ipf_01ARZ3NDEKTSV4RRFFQ69G5F05".into(), ..unchanged.clone() }, true),
+            ("nobody's", WipeTarget { profile: "operations".into(), ..unchanged }, false),
+        ];
+        for (case, target, taken) in cases {
+            let read = || {
+                let target = target.clone();
+                hub.record.read(move |store| target.taken(store))
+            };
+            assert_eq!(read().await.unwrap(), taken, "{case}: the premise");
+            for table in ROWS {
+                set(table, "better-stack", "'~' || body");
+                let said = read().await;
+                set(table, "better-stack", "substr(body, 2)");
+                assert_eq!(said.unwrap_or_else(|why| panic!("{case}: another's {table}: {why}")), taken, "{case}: another's {table}");
+            }
+            // Its connection is read only for a profile that has the slug.
+            for table in ROWS.into_iter().filter(|table| case != "nobody's" || *table == ROWS[0]) {
+                set(table, "github", "'~' || body");
+                let said = read().await;
+                set(table, "github", "substr(body, 2)");
+                assert!(said.is_err(), "{case}: its own {table}: {said:?}");
             }
         }
         hub.stop().await;

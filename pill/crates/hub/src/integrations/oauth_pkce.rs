@@ -3349,7 +3349,7 @@ pub(crate) mod tests {
 
     // ------------------------------------- a level changed as it signs in
 
-    use crate::remote_mcp_oauth::tests::{another_profile, at, both, caller_gone, in_keys, in_line, never_let_go, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
+    use crate::remote_mcp_oauth::tests::{another_profile, at, both, caller_gone, in_keys, in_line, in_one_row, never_let_go, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
 
     /// A hub with a Zoho Cliq profile, and a sign-in of it traded already:
     /// what is left is [`keep`]. Its machine is away, so one kept says so.
@@ -4750,8 +4750,8 @@ pub(crate) mod tests {
             keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
             another_profile(way, member, "better-stack").await;
             let path = keeping.hub.config.record_path();
-            let spoil = |table: &str, integration: &str| in_keys(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
-            let mend = |table: &str, integration: &str| in_keys(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+            let spoil = |table: &str, integration: &str| in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+            let mend = |table: &str, integration: &str| in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
             let change = |id: String| way.apply(Envelope::new(id, Actor::Member { member: member.clone() }, away()));
             const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
 

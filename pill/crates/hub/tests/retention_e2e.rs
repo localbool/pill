@@ -1125,7 +1125,7 @@ async fn a_long_id_plugins_calls_go_by_the_profiles_the_record_holds() {
             ("integration.profile_secret_clear", json!({ "integration_id": id, "profile_id": "one-that-is-not-there" })),
         ] {
             let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
-            let scope = w.hub.record.read(move |store| Ok(scope_of(store, &command))).await.unwrap().unwrap_or_else(|| panic!("{len}: {name} lets go of nothing"));
+            let scope = w.hub.record.read(move |store| scope_of(store, &command)).await.unwrap().unwrap_or_else(|| panic!("{len}: {name} lets go of nothing"));
             assert!(scope.profile.is_none(), "{len}: {name}: {scope:?}");
             let mut held: Vec<&str> = scope.held.profiles.iter().map(|p| p.slug.as_str()).collect();
             held.sort_unstable();

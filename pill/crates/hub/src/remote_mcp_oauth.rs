@@ -3098,14 +3098,14 @@ async fn narrow_in_turn(way: Arc<WayIn>, envelope: pill_proto::Envelope, profile
         return applied;
     }
     // Its sign-in let go: what a retention-bound integration lets Pill keep
-    // of that profile's data goes with it.
+    // of that profile's data goes with it. Not read, nothing is purged: it
+    // could take a sibling's.
     let id = profile.clone();
-    let scope = way
-        .record
-        .read(move |store| Ok(store.find::<pill_proto::IntegrationProfileRow>(id.as_str())?.map(|row| crate::retention::profile_scope(store, &row))))
-        .await
-        .ok()
-        .flatten();
+    let scope = way.record.read(move |store| store.find::<pill_proto::IntegrationProfileRow>(id.as_str())?.map(|row| crate::retention::profile_scope(store, &row)).transpose()).await;
+    let scope = scope.unwrap_or_else(|err| {
+        eprintln!("pill-hub: what is kept of profile {profile}'s data was not purged, as the record could not be read: {err}");
+        None
+    });
     if let Some(scope) = scope {
         if let Some(entry) = crate::retention::bound_entry(way, &scope.integration_id) {
             crate::retention::on_disconnect(way, scope, entry);
@@ -5874,6 +5874,14 @@ pub(crate) mod tests {
         raw.execute_batch(sql).unwrap();
     }
 
+    /// `sql`, a change of one row, straight to the store at `path`: never of
+    /// none, which would leave its test nothing to say, nor of more.
+    pub(crate) fn in_one_row(path: &std::path::Path, sql: &str) {
+        let raw = rusqlite::Connection::open(path).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute(sql, []).unwrap(), 1, "{sql}");
+    }
+
     /// How the key store is made unable to tell what is kept, by name, and
     /// able to again.
     const UNTOLD: [(&str, &str, &str); 2] = [("away", "ALTER TABLE secret RENAME TO secret_away", "ALTER TABLE secret_away RENAME TO secret"), ("version", "UPDATE secret SET version = 'x' || version", "UPDATE secret SET version = CAST(substr(version, 2) AS INTEGER)")];
@@ -6550,7 +6558,7 @@ pub(crate) mod tests {
             store.save(&own, &revocable("own", AS_KEPT), 1).unwrap();
             let another = another_profile(way, &keeping.flow.member, "better-stack").await;
             let (_, id) = oauth_pkce::of_key(&another).unwrap();
-            in_keys(&keeping.hub.config.record_path(), &format!("UPDATE r_integration_profile SET body = '~' || body WHERE id = '{id}'"));
+            in_one_row(&keeping.hub.config.record_path(), &format!("UPDATE r_integration_profile SET body = '~' || body WHERE id = '{id}'"));
 
             let command = if how == "removed" { keeping.removal() } else { keeping.disconnection().await };
             way.apply(pill_proto::Envelope::new("remove", Actor::Member { member: keeping.flow.member.clone() }, command)).await.unwrap_or_else(|why| panic!("{how}: {why:?}"));

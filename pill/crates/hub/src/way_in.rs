@@ -1829,7 +1829,9 @@ impl WayIn {
     /// off its machine (best effort), so a profile of the same slug added
     /// later starts clean. Refused, with nothing changed, where the sign-ins
     /// it would leave do not read: they would be left in the key store with
-    /// nobody told of them.
+    /// nobody told of them. So it is where what Pill keeps of its data does
+    /// not ([`crate::retention::scope_of`]): it would be kept for good, or a
+    /// sibling's purged with it.
     ///
     /// Made in a task of its own ([`WayIn::removed`]): it runs to its end
     /// though its caller goes meanwhile (its line closed), so nothing a
@@ -1850,7 +1852,7 @@ impl WayIn {
                 eprintln!("pill-hub: what a removed profile leaves on machines could not be read: {err}");
                 Vec::new()
             });
-            Ok((targets, sign_ins, crate::retention::scope_of(store, &command).map(Box::new)))
+            Ok((targets, sign_ins, crate::retention::scope_of(store, &command)?.map(Box::new)))
         });
         let read = read.await;
         #[cfg(test)]

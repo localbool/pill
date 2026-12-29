@@ -36,6 +36,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use pill_plugin::integration::RuntimeMode;
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, DEFAULT_PROFILE};
 use pill_proto::{Command, IntegrationProfileId, Millis, NodeId, RetentionPurge, RetentionSource, ThreadId};
+use pill_record::StoreError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -114,18 +115,18 @@ impl Scope {
     }
 
     /// The whole integration, with its profiles and connections as `store`
-    /// holds them now.
-    pub fn whole_in(store: &pill_record::SqliteStore, integration_id: impl Into<String>) -> Scope {
+    /// holds them now. An error where one of its own does not read: never as
+    /// if it held nothing. Another integration's that does not is no error.
+    pub fn whole_in(store: &pill_record::SqliteStore, integration_id: impl Into<String>) -> Result<Scope, StoreError> {
         let mut scope = Scope::whole(integration_id);
-        scope.held.nodes = hosts(store, &scope.integration_id, None);
         let id = scope.integration_id.as_str();
-        if let Ok(profiles) = store.all::<pill_proto::IntegrationProfileRow>() {
-            scope.held.profiles = profiles.into_iter().filter(|p| p.integration_id.eq_ignore_ascii_case(id)).map(|p| ProfileRef { id: p.id, slug: p.slug, name: p.name }).collect();
-        }
-        if let Ok(connections) = store.all::<pill_proto::IntegrationConnectionRow>() {
-            scope.held.connections = connections.into_iter().filter(|c| c.integration_id.eq_ignore_ascii_case(id)).map(|c| c.id.as_str().to_owned()).collect();
-        }
-        scope
+        let held = Held {
+            nodes: hosts(store, id, None)?,
+            profiles: store.integration_profiles_of(id)?.into_iter().map(|p| ProfileRef { id: p.id, slug: p.slug, name: p.name }).collect(),
+            connections: store.integration_connection_of(id)?.into_iter().map(|c| c.id.as_str().to_owned()).collect(),
+        };
+        scope.held = held;
+        Ok(scope)
     }
 
     /// As the transcript store reads it.
@@ -136,16 +137,16 @@ impl Scope {
 
 /// The machines that keep the sign-ins of `integration` (or of its one
 /// `profile`), as the record says: each profile's own, else its connection's.
-fn hosts(store: &pill_record::SqliteStore, integration: &str, profile: Option<&pill_proto::IntegrationProfileRow>) -> Vec<NodeId> {
-    let connections = store.all::<pill_proto::IntegrationConnectionRow>().unwrap_or_default();
-    let of_connections = connections.into_iter().filter(|c| c.integration_id.eq_ignore_ascii_case(integration)).filter_map(|c| c.default_node_id);
+/// Read from its own rows alone ([`Scope::whole_in`]).
+fn hosts(store: &pill_record::SqliteStore, integration: &str, profile: Option<&pill_proto::IntegrationProfileRow>) -> Result<Vec<NodeId>, StoreError> {
+    let of_connection = store.integration_connection_of(integration)?.and_then(|c| c.default_node_id);
     let mut nodes: Vec<NodeId> = match profile {
-        Some(profile) => profile.node_id.clone().into_iter().chain(of_connections).collect(),
-        None => store.all::<pill_proto::IntegrationProfileRow>().unwrap_or_default().into_iter().filter(|p| p.integration_id.eq_ignore_ascii_case(integration)).filter_map(|p| p.node_id).chain(of_connections).collect(),
+        Some(profile) => profile.node_id.clone().into_iter().chain(of_connection).collect(),
+        None => store.integration_profiles_of(integration)?.into_iter().filter_map(|p| p.node_id).chain(of_connection).collect(),
     };
     nodes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     nodes.dedup();
-    nodes
+    Ok(nodes)
 }
 
 /// Whether a profile's purge takes what was called under no profile: it
@@ -924,40 +925,45 @@ pub fn stamp(way: &WayIn, actor: &pill_proto::Actor, envelope_id: &str, command:
 }
 
 /// `profile`'s scope, with whether it takes the bare calls, read from the
-/// record (before the profile goes).
-pub fn profile_scope(store: &pill_record::SqliteStore, row: &pill_proto::IntegrationProfileRow) -> Scope {
-    let profiles = store.all::<pill_proto::IntegrationProfileRow>().map(|all| all.iter().filter(|p| p.integration_id == row.integration_id).count()).unwrap_or(1);
+/// record (before the profile goes). An error where a profile of its
+/// integration, or its connection, does not read: never taken as its sole
+/// one, whose purge would take its siblings' bare calls.
+pub fn profile_scope(store: &pill_record::SqliteStore, row: &pill_proto::IntegrationProfileRow) -> Result<Scope, StoreError> {
+    let profiles = store.integration_profiles_of(&row.integration_id)?.len();
     let profile = ProfileRef { id: row.id.clone(), slug: row.slug.clone(), name: row.name.clone() };
     let include_bare = bare_for(&profile, profiles);
-    Scope { integration_id: row.integration_id.clone(), profile: Some(profile), include_bare, held: Held { nodes: hosts(store, &row.integration_id, Some(row)), ..Held::default() } }
+    let nodes = hosts(store, &row.integration_id, Some(row))?;
+    Ok(Scope { integration_id: row.integration_id.clone(), profile: Some(profile), include_bare, held: Held { nodes, ..Held::default() } })
 }
 
 /// The integration (and profile) a disconnect-like command lets go of, read
 /// before it is applied (a removed profile is gone after). None for any
-/// other command.
-pub fn scope_of(store: &pill_record::SqliteStore, command: &Command) -> Option<Scope> {
+/// other command, or where what it names is not there. An error where a row
+/// of that integration does not read, never another's.
+pub fn scope_of(store: &pill_record::SqliteStore, command: &Command) -> Result<Option<Scope>, StoreError> {
     use pill_proto::{IntegrationConnectionRow, IntegrationProfileRow};
-    match command {
-        Command::IntegrationDisconnect(disconnect) => {
-            let row = store.find::<IntegrationConnectionRow>(disconnect.connection.as_str()).ok()??;
-            Some(Scope::whole_in(store, row.integration_id))
-        }
-        Command::IntegrationProfileRemove(remove) => {
-            let row = store.find::<IntegrationProfileRow>(remove.profile.as_str()).ok()??;
-            Some(profile_scope(store, &row))
-        }
+    let scope = match command {
+        Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
+            Some(row) => Scope::whole_in(store, row.integration_id)?,
+            None => return Ok(None),
+        },
+        Command::IntegrationProfileRemove(remove) => match store.find::<IntegrationProfileRow>(remove.profile.as_str())? {
+            Some(row) => profile_scope(store, &row)?,
+            None => return Ok(None),
+        },
         Command::IntegrationProfileSecretClear(clear) => {
             let integration = clear.integration_id.trim().to_lowercase();
             let named = clear.profile_id.trim();
-            let row = store.all::<IntegrationProfileRow>().ok()?.into_iter().find(|p| p.integration_id == integration && (p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named)));
-            Some(match row {
-                Some(row) => profile_scope(store, &row),
-                None => Scope::whole_in(store, integration),
-            })
+            let row = store.integration_profiles_of(&integration)?.into_iter().find(|p| p.id.as_str() == named || p.slug.eq_ignore_ascii_case(named));
+            match row {
+                Some(row) => profile_scope(store, &row)?,
+                None => Scope::whole_in(store, integration)?,
+            }
         }
-        Command::IntegrationPluginRemove(remove) => Some(Scope::whole_in(store, remove.plugin.trim().to_lowercase())),
-        _ => None,
-    }
+        Command::IntegrationPluginRemove(remove) => Scope::whole_in(store, remove.plugin.trim().to_lowercase())?,
+        _ => return Ok(None),
+    };
+    Ok(Some(scope))
 }
 
 /// The catalog entry of `integration_id`, as the owner's catalog has it
@@ -972,28 +978,27 @@ pub fn bound_entry(way: &WayIn, integration_id: &str) -> Option<Entry> {
 /// with its integration's entry where that bounds what Pill keeps: boxed,
 /// so the way in holds a pointer across the command's await. A profile's
 /// secrets cleared only in part lets go of nothing when what it clears
-/// leaves it signed in ([`secret_clear_disconnects`]).
-pub async fn bound_scope(way: &WayIn, command: Command) -> Option<Box<(Scope, Entry)>> {
+/// leaves it signed in ([`secret_clear_disconnects`]). An error where the
+/// record does not say what it lets go of ([`scope_of`]): never nothing.
+pub async fn bound_scope(way: &WayIn, command: Command) -> Result<Option<Box<(Scope, Entry)>>, crate::record::RecordError> {
     let keys = match &command {
         Command::IntegrationProfileSecretClear(clear) => Some(clear.keys.clone()),
         _ => None,
     };
-    let (scope, provider) = way
-        .record
-        .read(move |store| {
-            Ok(scope_of(store, &command).map(|scope| {
-                let provider = scope.profile.as_ref().and_then(|profile| store.find::<pill_proto::IntegrationProfileRow>(profile.id.as_str()).ok().flatten()).and_then(|row| row.provider);
-                (scope, provider)
-            }))
-        })
-        .await
-        .ok()
-        .flatten()?;
-    let entry = bound_entry(way, &scope.integration_id)?;
+    let read = way.record.read(move |store| {
+        let Some(scope) = scope_of(store, &command)? else { return Ok(None) };
+        let row = match &scope.profile {
+            Some(profile) => store.find::<pill_proto::IntegrationProfileRow>(profile.id.as_str())?,
+            None => None,
+        };
+        Ok(Some((scope, row.and_then(|row| row.provider))))
+    });
+    let Some((scope, provider)) = read.await? else { return Ok(None) };
+    let Some(entry) = bound_entry(way, &scope.integration_id) else { return Ok(None) };
     if keys.is_some_and(|keys| !secret_clear_disconnects(&entry, provider.as_deref(), &keys)) {
-        return None;
+        return Ok(None);
     }
-    Some(Box::new((scope, entry)))
+    Ok(Some(Box::new((scope, entry))))
 }
 
 /// Whether clearing a profile's secrets `keys` (by their names in its way
@@ -1782,9 +1787,17 @@ impl Sweep {
             let after = way.transcripts.swept_to(&entry.id).map(|swept| swept - LATE_MARGIN_MS);
             let span = RetentionSpan { after, before: Some(cutoff) };
             // Its profiles and connections as the record holds them now: a
-            // long catalog id's servers' names begin with no `<base>_`.
+            // long catalog id's servers' names begin with no `<base>_`. Not
+            // read, it is left to the next sweep: one with nothing held would
+            // miss those, and count them as swept.
             let id = entry.id.clone();
-            let scope = way.record.read(move |store| Ok(Scope::whole_in(store, id))).await.unwrap_or_else(|_| Scope::whole(entry.id.clone()));
+            let scope = match way.record.read(move |store| Scope::whole_in(store, id)).await {
+                Ok(scope) => scope,
+                Err(err) => {
+                    eprintln!("pill-hub: {}'s data past {days} day(s) was not swept, as what the record holds of it could not be read (tried again soon): {err}", entry.id);
+                    continue;
+                }
+            };
             let matcher = Matcher::for_scope(&entry, &scope, &catalog);
             match purge(way, &scope, matcher, span, false).await {
                 Ok(done) => {

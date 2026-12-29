@@ -1440,3 +1440,203 @@ fn a_variable_named_after_the_integration_counts_as_its_bare_server() {
         assert_eq!(takes_script([&work, &bare], code), [false, true], "{code}");
     }
 }
+
+/// The tables an integration's profiles and its connection are kept in.
+const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+/// A built-in that bounds what Pill keeps of it, and another integration.
+const GWS: &str = "google-workspace";
+const ANOTHER: &str = "better-stack";
+
+/// A hub with [`GWS`] connected on one machine, its profile `home` there and
+/// `work` on a machine of its own, and [`ANOTHER`] with a profile.
+struct TwoProfiles {
+    dir: std::path::PathBuf,
+    hub: crate::Hub,
+    actor: pill_proto::Actor,
+    connection: String,
+    home: String,
+    work: String,
+    /// The connection's machine, then `work`'s own.
+    nodes: [NodeId; 2],
+}
+
+impl TwoProfiles {
+    async fn new(name: &str) -> TwoProfiles {
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
+        let pill_proto::Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        let mut nodes = Vec::new();
+        for (machine, key) in [("Studio", "1a"), ("Laptop", "2b")] {
+            let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: machine.into(), public_key: format!("sha256:{}", key.repeat(32)) });
+            match hub.record.apply(pill_proto::Envelope::new(format!("pair-{key}"), actor.clone(), pair)).await.unwrap().output {
+                pill_proto::Output::Created { row } => nodes.push(row.id.parse::<NodeId>().unwrap()),
+                other => panic!("{other:?}"),
+            }
+        }
+        let nodes: [NodeId; 2] = nodes.try_into().unwrap();
+        for (id, command) in [
+            ("connect", json!({ "name": "integration.connect", "args": { "integration_id": GWS, "default_node": nodes[0] } })),
+            ("home", json!({ "name": "integration.profile_add", "args": { "integration_id": GWS, "name": "Home", "slug": "home", "capability_tier": "standard" } })),
+            ("work", json!({ "name": "integration.profile_add", "args": { "integration_id": GWS, "name": "Work", "slug": "work", "capability_tier": "standard", "node": nodes[1] } })),
+        ] {
+            hub.record.apply(pill_proto::Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        crate::remote_mcp_oauth::tests::another_profile(&hub.way, member, ANOTHER).await;
+        let (connection, profiles) = hub.record.read(|store| Ok((store.integration_connection_of(GWS)?, store.integration_profiles_of(GWS)?))).await.unwrap();
+        let id_of = |slug: &str| profiles.iter().find(|row| row.slug == slug).unwrap().id.to_string();
+        let (home, work) = (id_of("home"), id_of("work"));
+        TwoProfiles { dir, hub, actor, connection: connection.unwrap().id.to_string(), home, work, nodes }
+    }
+
+    /// The one row of `table` where `column` is `is` no longer reads.
+    fn spoil(&self, table: &str, column: &str, is: &str) {
+        crate::remote_mcp_oauth::tests::in_one_row(&self.hub.config.record_path(), &format!("UPDATE {table} SET body = '~' || body WHERE {column} = '{is}'"));
+    }
+
+    /// It reads again.
+    fn mend(&self, table: &str, column: &str, is: &str) {
+        crate::remote_mcp_oauth::tests::in_one_row(&self.hub.config.record_path(), &format!("UPDATE {table} SET body = substr(body, 2) WHERE {column} = '{is}'"));
+    }
+
+    /// Each row of [`GWS`]'s own: its table and its id.
+    fn own(&self) -> [(&'static str, &str); 3] {
+        [(ROWS[0], &self.home), (ROWS[0], &self.work), (ROWS[1], &self.connection)]
+    }
+
+    async fn scope_of(&self, command: &Command) -> Result<Option<Scope>, crate::record::RecordError> {
+        let command = command.clone();
+        self.hub.record.read(move |store| scope_of(store, &command)).await
+    }
+
+    async fn stop(self) {
+        self.hub.stop().await;
+        let _ = std::fs::remove_dir_all(self.dir);
+    }
+}
+
+fn command(name: &str, args: Value) -> Command {
+    serde_json::from_value(json!({ "name": name, "args": args })).unwrap()
+}
+
+/// What each command lets go of is read past another integration's profile
+/// and connection that do not read: a secondary profile's leaves its
+/// siblings' bare calls, and the whole's holds its profiles, its connection
+/// and its machines. One of its own that does not read, a sibling's too, is
+/// an error: never a scope that takes more, or misses some.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_command_lets_go_of_is_read_past_another_integrations_rows() {
+    let two = TwoProfiles::new("retention-scope-past").await;
+    let cleared = |profile: &str| command("integration.profile_secret_clear", json!({ "integration_id": GWS, "profile_id": profile }));
+    let cases = [
+        ("removed", command("integration.profile_remove", json!({ "profile": two.work })), Some("work")),
+        ("cleared", cleared("work"), Some("work")),
+        ("disconnected", command("integration.disconnect", json!({ "connection": two.connection })), None),
+        ("cleared, of no profile", cleared("one-that-is-not-there"), None),
+        ("plugin removed", command("integration.plugin_remove", json!({ "plugin": GWS })), None),
+    ];
+    let mut nodes = two.nodes.to_vec();
+    nodes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    for (case, command, profile) in &cases {
+        let whole = two.scope_of(command).await.unwrap().unwrap_or_else(|| panic!("{case}: lets go of nothing"));
+        assert_eq!((whole.integration_id.as_str(), whole.profile.as_ref().map(|p| p.slug.as_str()), whole.include_bare), (GWS, *profile, profile.is_none()), "{case}");
+        assert_eq!(whole.held.nodes, nodes, "{case}");
+        let mut held: Vec<&str> = whole.held.profiles.iter().map(|p| p.id.as_str()).collect();
+        held.sort_unstable();
+        let mut all = vec![two.home.as_str(), two.work.as_str()];
+        all.sort_unstable();
+        let of_whole = if profile.is_none() { (all, vec![two.connection.clone()]) } else { (Vec::new(), Vec::new()) };
+        assert_eq!((held, whole.held.connections.clone()), of_whole, "{case}");
+
+        for (table, id) in two.own() {
+            two.spoil(table, "id", id);
+            let said = two.scope_of(command).await;
+            let bound = bound_scope(&two.hub.way, command.clone()).await;
+            two.mend(table, "id", id);
+            assert!(said.is_err(), "{case}: its own {table} ({id}): {said:?}");
+            assert!(bound.is_err(), "{case}: its own {table} ({id}): {:?}", bound.map(|bound| bound.map(|bound| bound.0)));
+        }
+        ROWS.iter().for_each(|table| two.spoil(table, "integration_id", ANOTHER));
+        let said = two.scope_of(command).await;
+        let bound = bound_scope(&two.hub.way, command.clone()).await;
+        ROWS.iter().for_each(|table| two.mend(table, "integration_id", ANOTHER));
+        assert_eq!(said.unwrap_or_else(|why| panic!("{case}: another's: {why}")).as_ref(), Some(&whole), "{case}: another's");
+        assert_eq!(bound.unwrap_or_else(|why| panic!("{case}: another's: {why}")).map(|bound| bound.0), Some(whole), "{case}: another's");
+    }
+    two.stop().await;
+}
+
+/// The machines an integration's sign-ins are kept on are read from its own
+/// rows: one profile's from its connection alone, whatever its siblings are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_integrations_machines_are_read_past_another_integrations_rows() {
+    let two = TwoProfiles::new("retention-hosts-past").await;
+    let id = two.work.clone();
+    let work = two.hub.record.read(move |store| store.find::<pill_proto::IntegrationProfileRow>(&id)).await.unwrap().unwrap();
+    let read = async |profile: Option<&pill_proto::IntegrationProfileRow>| {
+        let profile = profile.cloned();
+        two.hub.record.read(move |store| hosts(store, GWS, profile.as_ref())).await
+    };
+    let mut nodes = two.nodes.to_vec();
+    nodes.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    ROWS.iter().for_each(|table| two.spoil(table, "integration_id", ANOTHER));
+    for profile in [None, Some(&work)] {
+        assert_eq!(read(profile).await.unwrap(), nodes, "{profile:?}: another's");
+        two.spoil(ROWS[1], "integration_id", GWS);
+        let said = read(profile).await;
+        two.mend(ROWS[1], "integration_id", GWS);
+        assert!(said.is_err(), "{profile:?}: its own connection: {said:?}");
+    }
+    two.spoil(ROWS[0], "id", &two.home);
+    assert!(read(None).await.is_err(), "its own profile");
+    two.stop().await;
+}
+
+/// A profile's removal is refused, with nothing changed, where its
+/// integration's connection does not read; another integration's rows that
+/// do not never refuse it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_whose_scope_does_not_read_changes_nothing() {
+    let two = TwoProfiles::new("retention-removal-unread").await;
+    let there = async || {
+        let id = two.work.clone();
+        two.hub.record.read(move |store| store.find::<pill_proto::IntegrationProfileRow>(&id)).await.unwrap().is_some()
+    };
+    let remove = |id: &str| two.hub.way.apply(pill_proto::Envelope::new(id, two.actor.clone(), command("integration.profile_remove", json!({ "profile": two.work }))));
+    two.spoil(ROWS[1], "integration_id", GWS);
+    let said = remove("unread").await;
+    two.mend(ROWS[1], "integration_id", GWS);
+    assert!(matches!(said, Err(pill_proto::Rejected::Failed { .. })), "{said:?}");
+    assert!(there().await, "kept as it was");
+
+    ROWS.iter().for_each(|table| two.spoil(table, "integration_id", ANOTHER));
+    remove("again").await.unwrap();
+    assert!(!there().await, "removed");
+    two.stop().await;
+}
+
+/// A sweep of an integration whose own rows do not read is left to the next
+/// one, never made with nothing of it held (which would miss a long id's
+/// servers, and count them as swept).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sweep_of_what_does_not_read_is_left_to_the_next() {
+    let two = TwoProfiles::new("retention-sweep-unread").await;
+    let (hub, way) = (&two.hub, &two.hub.way);
+    two.spoil(ROWS[0], "id", &two.home);
+    // Something of it is kept, so a sweep of the built-ins is due.
+    let apply = async |id: &str, change: Command| hub.record.apply(pill_proto::Envelope::new(id, two.actor.clone(), change)).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+    apply("project", command("project.create", json!({ "name": "Docs" }))).await;
+    let project = hub.record.read(|store| store.all::<pill_proto::Project>()).await.unwrap().into_iter().find(|row| row.name == "Docs").unwrap().id;
+    apply("thread", command("thread.create", json!({ "project": project, "title": "Read the drive" }))).await;
+    let thread = hub.record.read(|store| store.all::<pill_proto::Thread>()).await.unwrap().into_iter().find(|row| row.title == "Read the drive").unwrap().id;
+    hub.transcripts.taint(&thread, GWS, None, Some("drive_search"), way.clock.now());
+    let (said, refused) = Box::pin(hub.tools.call_as_thread(&thread, "wrote", "wiki_write", json!({ "slug": "figures", "title": "Figures", "body": "Zephyrine revenue." }))).await;
+    assert!(refused.is_none(), "{said} {refused:?}");
+    assert!(built_ins_may_owe(way).await, "the premise");
+
+    let begun = || way.transcripts.swept_to(GWS).is_some() || way.transcripts.retention_jobs().iter().any(|job| job.sweep && job.scope.integration_id == GWS);
+    Sweep::default().run(way).await;
+    assert!(!begun(), "not read: neither swept nor counted as swept");
+    two.mend(ROWS[0], "id", &two.home);
+    Sweep::default().run(way).await;
+    assert!(begun(), "read again: swept");
+    two.stop().await;
+}
