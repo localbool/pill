@@ -1235,6 +1235,17 @@ fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
         "const ok = !/'/.test(s) && !!/\"/.test(s), all = [.../'/.exec(s)]; return !/'/.test(integration_exec({ integration: 'github', profile: 'work', args: ['acme'] }))",
         "const quoted = all.filter(x => /'/.test(x)); integration_exec({ integration: 'github', profile: 'work', args: ['acme'] })",
         "const half = x as Box<number> / 2;\nintegration_exec({ integration: 'github', profile: 'work', args: ['acme'] })",
+        // Handed on by a function of the script's own that names no profile,
+        // or by one that is not the script's.
+        "function call(n, a) { return tools[n](a) }; call('integration_exec', { integration: 'github', profile: 'work' }); call('integration_exec', { integration: 'acme', profile: 'home' })",
+        "call('integration_exec', { integration: 'github', profile: 'work' }); call('integration_exec', { integration: 'acme', profile: 'home' }); log('profile', 'work')",
+        // Not read as a script, and each run given its own arguments.
+        "integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
+        "tools['integration_exec']({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
+        "call('integration_exec', { integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
+        // Or one is not, and nothing says the profile outside the others'.
+        "const a = { integration: 'acme', profile: 'home' }; integration_exec(a); integration_exec({ integration: 'github', profile: 'work' }); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()",
+        "const a = { integration: 'acme', profile: 'home' }; integration_exec(a); call('integration_exec', { integration: 'github', profile: 'work' }); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()",
     ] {
         // The one with an address says it in a string: the bare server's name.
         let said = code.contains("https:");
@@ -1286,6 +1297,15 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
         ("const call = { name: 'integration_exec', args: { integration: 'acme', profile: 'home' } }; call.args.profile = 'work'; tool_run(call)", true, false),
         ("integration_exec(Object.assign({ integration: 'acme' }, { profile: 'work' }))", true, true),
         ("integration_exec({ integration: 'ac\\u006de', profile: 'work' }) || 'acme'", true, true),
+        // Handed on by a function of the script's own, which may name the
+        // profile its call does not.
+        ("call('integration_exec', { integration: 'acme' }); function call(n, a) { return tools[n]({ ...a, profile: 'work' }) }", true, true),
+        ("const call = (n, a, profile) => tools[n]({ ...a, profile }); call('integration_exec', { integration: 'acme' }, 'work')", true, true),
+        ("const on = { call(n, a) { return tools[n]({ ...a, profile: 'work' }) } }; on.call('integration_exec', { integration: 'acme', profile: 'home' })", true, false),
+        ("((n, a) => tools[n]({ ...a, profile: 'work' }))('integration_exec', { integration: 'acme' })", true, true),
+        ("const call = (to, n, a) => to[n]({ ...a, profile: 'work' }); call(tools, 'integration_exec', { integration: 'acme' })", true, true),
+        ("const run = ({ name, args }) => tool_run({ name, args: { ...args, profile: 'work' } }); run({ name: 'integration_exec', args: { integration: 'acme' } })", true, true),
+        ("function run({ name: n, args: a }) { return tools[n]({ ...a, profile: 'work' }) } run({ name: 'integration_exec', args: { integration: 'acme' } })", true, true),
         // Not told apart: a `/` that may divide or begin a pattern, a quote
         // left open, a bracket too many.
         ("if (x) /'/.test(y); integration_exec({ integration: 'acme', profile: 'work' })", true, false),
@@ -1300,6 +1320,16 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
         ("const r = x.in! / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("const c = x as Box<number> / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("const c = x as Map<string, Box<number>> / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("if (n > /x/.exec(s).length) integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        // Nor is a run whose arguments are made before it, beside a
+        // sibling's own.
+        ("const a = { integration: 'acme', profile: 'work' }; integration_exec(a); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()", true, false),
+        ("const r = n! / 2; const a = { integration: 'acme', profile: 'work' }; integration_exec(a); integration_exec({ integration: 'acme', profile: 'home' }); const w = n! / 3;", true, false),
+        ("const a = { integration: 'acme' }; integration_exec(a); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()", false, true),
+        ("const a = { integration: 'acme' }; a.profile = 'work'; integration_exec(a); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()", true, true),
+        ("const i = { of: 'acme' }.of; integration_exec({ integration: i, profile: 'work' }); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()", true, true),
+        ("integration_exec(make('work')); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()", true, false),
+        ("function call(n, a) { return tools[n]({ ...a, profile: 'work' }) } call('integration_exec', { integration: 'acme' }); if (n > /x/.exec(s).length) go()", true, true),
         ("([)] integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("# it's\nintegration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("} integration_exec({ integration: 'acme', profile: 'work' })", true, false),
@@ -1359,6 +1389,10 @@ fn a_profiles_matcher_reads_many_worked_out_runs_at_once() {
     for (what, code) in [
         ("runs", "integration_exec({ integration: 'acme', profile: p });".repeat(20_000)),
         ("objects", format!("{}integration_exec(pick(all))", "all.push({ integration: 'acme', profile: p });".repeat(20_000))),
+        ("handed on", format!("{}function call(n, a) {{ return tools[n](a) }}", "call('integration_exec', { integration: 'acme', profile: 'home' });".repeat(20_000))),
+        ("not read as a script", format!("{}if (n > /x/.exec(s).length) go()", "integration_exec(a); integration_exec({ integration: 'acme', profile: 'home' });".repeat(20_000))),
+        ("left open", "integration_exec({a:".repeat(20_000) + "integration: 'acme', profile: 'home'"),
+        ("comments left open", "integration_exec({/*".repeat(20_000) + "integration: 'acme', profile: 'home'"),
     ] {
         let start = std::time::Instant::now();
         assert_eq!(takes_script([&work, &bare], &code), [false, false], "{what}");
@@ -1377,4 +1411,26 @@ fn a_slash_after_type_arguments_is_told_from_an_arrows_pattern() {
     let divided = "const c = x as Box<number> / 2";
     assert_eq!(rest(divided).as_deref(), Some(divided), "divided: no other `/` on its line");
     assert_eq!(rest(&format!("{divided}; const u = 'a/b//c'")), None, "either: told by its words");
+    // A comparison's `>` too, told from a type's by nothing before the `/`.
+    for compared in ["a > /x/", "if (n > /x/.exec(s).length) go()"] {
+        assert_eq!(rest(compared), None, "either: told by its words: {compared}");
+    }
+}
+
+/// A variable named after the integration counts as its bare server, so the
+/// default profile's purge takes a sibling's script that has one. Kept so:
+/// the same words call the server where the variable is another block's, and
+/// a purge must not miss that.
+#[test]
+fn a_variable_named_after_the_integration_counts_as_its_bare_server() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    for code in [
+        "const acme = await integration_exec({ integration: 'acme', profile: 'home' })",
+        "{ const acme = await integration_exec({ integration: 'acme', profile: 'home' }); } await acme.search({})",
+    ] {
+        assert_eq!(takes_script([&work, &bare], code), [false, true], "{code}");
+    }
 }

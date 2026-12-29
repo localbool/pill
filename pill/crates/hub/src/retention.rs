@@ -451,11 +451,13 @@ impl Matcher {
     /// script: whether a run of the integration in it has its profile worked
     /// out, with the profile's name a string somewhere in it.
     fn may_name(&self, code: &str) -> bool {
+        code.contains(crate::integrations::EXEC_TOOL) && code.contains(&self.integration_id) && said(code, "profile").contains(&None) && self.quoted(code)
+    }
+
+    /// One profile's: whether its name is a string somewhere in `code`.
+    fn quoted(&self, code: &str) -> bool {
         let names = self.profile.iter().flatten().map(String::as_str).chain(self.include_bare.then_some(DEFAULT_PROFILE));
-        code.contains(crate::integrations::EXEC_TOOL)
-            && code.contains(&self.integration_id)
-            && said(code, "profile").contains(&None)
-            && names.filter(|name| !name.is_empty()).any(|name| ['\'', '"', '`'].iter().any(|quote| code.contains(&format!("{quote}{name}{quote}"))))
+        names.filter(|name| !name.is_empty()).any(|name| ['\'', '"', '`'].iter().any(|quote| code.contains(&format!("{quote}{name}{quote}"))))
     }
 
     /// One profile's: whether `script` names one of its servers (a comment
@@ -489,7 +491,27 @@ impl Matcher {
         if !script.unread || !(script.rest.contains(&self.integration_id) || script.runs.iter().any(|run| run.integration == self.integration_id)) {
             return false;
         }
-        script.objects.iter().any(ran) || self.words(&script.rest) || *written
+        script.objects.iter().any(ran) || self.runs_say(&script.rest) || *written
+    }
+
+    /// One profile's, of `code` (in lowercase) that cannot be read as a
+    /// script: by what follows each run ([`Self::runs_say`]) and, where one
+    /// is not given its arguments in its own call (`integration_exec(a)`),
+    /// by all that is said outside the calls that are, since any of it may
+    /// be what that run was given. A sibling's run, its arguments its own,
+    /// stays.
+    fn words(&self, code: &str) -> bool {
+        if self.runs_say(code) {
+            return true;
+        }
+        if !code.contains(&self.integration_id) {
+            return false;
+        }
+        let Some(rest) = script::left_unread(code) else { return false };
+        // The bare one's is an object of the integration that names none.
+        let id = Some(self.integration_id.as_str());
+        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && said(object, "profile").is_empty());
+        self.quoted(&rest) || said(&rest, "profile").into_iter().flatten().any(|named| self.profile_named(Some(named))) || (self.include_bare && bare())
     }
 
     /// One profile's: whether `code` (in lowercase) names one of its
@@ -497,7 +519,7 @@ impl Matcher {
     /// alone: each run by what is said after it, up to the next; where none
     /// says the integration there (its arguments made before it), by the
     /// whole.
-    fn words(&self, code: &str) -> bool {
+    fn runs_say(&self, code: &str) -> bool {
         let id = self.integration_id.as_str();
         if self.names_server(code) {
             return true;
