@@ -8219,7 +8219,7 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
     // would stay with nobody told of it. On the heap: held across the step's
     // await.
     let letting_go = match crate::retention::setup_letting_go(name, args) {
-        Some(command) => match Box::pin(crate::retention::bound_scope(way, command)).await {
+        Some(command) => match built_on_heap(|| crate::retention::bound_scope(way, command)).await {
             Ok(bound) => bound,
             Err(err) => {
                 // Told to the owner alone, as the step itself would.
@@ -8232,7 +8232,7 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
         },
         None => None,
     };
-    let done = Box::pin(unrecorded_step(way, actor, name, args)).await?;
+    let done = built_on_heap(|| unrecorded_step(way, actor, name, args)).await?;
     if let (Ok(applied), Some(bound)) = (&done, letting_go) {
         if crate::retention::setup_let_go(&applied.output) {
             let (scope, entry) = *bound;
@@ -8244,20 +8244,20 @@ pub async fn unrecorded(way: &WayIn, actor: &Actor, name: &str, args: &Value) ->
 
 async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Option<Result<pill_proto::Applied, pill_proto::Rejected>> {
     let done = match name {
-        PAIR_COMMAND => pair_command(way, actor, args).await,
-        INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => setup_command(way, actor, name, args).await,
-        LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => Box::pin(local_signin::command(way, actor, name, args)).await,
-        OPEN_PRIVACY_PANE_COMMAND => open_privacy_pane(way, actor, args).await,
+        PAIR_COMMAND => built_on_heap(|| pair_command(way, actor, args)).await,
+        INSTALL_COMMAND | SECRET_SET_COMMAND | SECRET_CLEAR_COMMAND | SECRET_IMPORT_COMMAND | TEST_COMMAND | OWNER_STEP_COMMAND => built_on_heap(|| setup_command(way, actor, name, args)).await,
+        LOCAL_SIGNIN_DETECT_COMMAND | LOCAL_SIGNIN_ADOPT_COMMAND | LOCAL_SIGNIN_CANCEL_COMMAND => built_on_heap(|| local_signin::command(way, actor, name, args)).await,
+        OPEN_PRIVACY_PANE_COMMAND => built_on_heap(|| open_privacy_pane(way, actor, args)).await,
         // A profile's secrets set up from another built-in's profile.
-        profile_import::PROFILE_IMPORT_COMMAND => Box::pin(profile_import::command(way, actor, args)).await,
-        OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => owner_step::command(way, actor, name, args).await,
-        pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return Box::pin(stripe_link::command(way, actor, name, args)).await,
+        profile_import::PROFILE_IMPORT_COMMAND => built_on_heap(|| profile_import::command(way, actor, args)).await,
+        OWNER_STEP_START_COMMAND | OWNER_STEP_POLL_COMMAND | OWNER_STEP_CANCEL_COMMAND | OWNER_STEP_INPUT_COMMAND => built_on_heap(|| owner_step::command(way, actor, name, args)).await,
+        pill_proto::integrations_exec::WALLET_UPDATE_COMMAND | pill_proto::integrations_exec::SPEND_CHECK_COMMAND => return built_on_heap(|| stripe_link::command(way, actor, name, args)).await,
         // A pull request's card refreshed or acted on by the member (NI-W2).
-        pill_proto::integrations_exec::PR_REFRESH_COMMAND | pill_proto::integrations_exec::PR_ACTION_COMMAND => return Box::pin(git_forge::command(way, actor, name, args)).await,
-        pill_proto::integrations_exec::WEB_DEPLOY_PROMOTE_ASK_COMMAND | pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND => return Box::pin(web_deploy::command(way, actor, name, args)).await,
+        pill_proto::integrations_exec::PR_REFRESH_COMMAND | pill_proto::integrations_exec::PR_ACTION_COMMAND => return built_on_heap(|| git_forge::command(way, actor, name, args)).await,
+        pill_proto::integrations_exec::WEB_DEPLOY_PROMOTE_ASK_COMMAND | pill_proto::integrations_exec::WEB_DEPLOY_ROLLBACK_COMMAND => return built_on_heap(|| web_deploy::command(way, actor, name, args)).await,
         // A lease's vault unlocked or locked, or a lease revoked (NI-P3).
         pill_proto::integrations_exec::SECRET_LEASE_UNLOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_LOCK_COMMAND | pill_proto::integrations_exec::SECRET_LEASE_REVOKE_COMMAND => {
-            return Box::pin(crate::secret_leases::command(way, actor, name, args)).await
+            return built_on_heap(|| crate::secret_leases::command(way, actor, name, args)).await
         }
         PLUGIN_CHECK_COMMAND | PLUGIN_ADD_COMMAND | PLUGIN_APPROVE_COMMAND | PLUGIN_REMOVE_COMMAND | PLUGIN_UPDATE_COMMAND => plugin_command(way, actor, name, args).await,
         // A hosted MCP server's sign-in, run by the hub itself (Bridge 2).
@@ -8266,7 +8266,7 @@ async fn unrecorded_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -
         }
         // A metered render's Approve, Cancel and the member's own upsert
         // (NI-W7): the hub's renders, never the record's.
-        render if pill_proto::media_render::MEDIA_RENDER_COMMANDS.contains(&render) => return Box::pin(media_render::command(way, actor, name, args)).await,
+        render if pill_proto::media_render::MEDIA_RENDER_COMMANDS.contains(&render) => return built_on_heap(|| media_render::command(way, actor, name, args)).await,
         _ => return None,
     };
     Some(done)
@@ -8886,8 +8886,14 @@ async fn asked_first(way: &WayIn, actor: &Actor, target: &Target, provider: Opti
     }
 }
 
+/// One of the owner's setup commands on a profile's machine: installed, its
+/// secrets kept or let go, tested, signed in or out. Each step is a function
+/// of its own, built on the heap ([`built_on_heap`]): written out here, every
+/// one of them took room in this poll frame in an unoptimised build,
+/// whichever ran (0.9 MiB of a worker's 2 MiB; wiki
+/// `engineering/hub-debug-stack-headroom`).
 async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-    use pill_proto::{Applied, Output, Rejected};
+    use pill_proto::{Applied, Rejected};
     owner_only(way, actor, name).await?;
     // A hosted server's API key is the hub's to keep and test, never a
     // machine's ([`crate::remote_mcp_key`]).
@@ -8895,285 +8901,319 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
         return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
     }
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
-    let failed = |error: String| Rejected::Failed { error };
     let output = match name {
-        INSTALL_COMMAND => {
-            if opt_text(args, "node_id")?.is_none() {
-                return Err(Rejected::invalid("name the `node_id` to install on"));
-            }
-            let target = target_of(way, args, false).await?;
-            // A machine of a system it does not run on is told so before it
-            // is asked; the machine itself refuses it too
-            // (`InstallOrder::os_support`).
-            if let Some(why) = node_os_refusal(way, &target.entry, &target.node).await? {
-                return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output: Output::IntegrationInstalled { ok: false, installed: false, version: None, error: Some(why) }, replayed: false });
-            }
-            let order = plan_install(&target.entry).map_err(Rejected::invalid)?;
-            match files.integration(&target.node, IntegrationOp::Install { install: order }, INSTALL_WAIT + ANSWER_GRACE).await.map_err(failed)? {
-                IntegrationResult::Installed { installed, version, reason } => Output::IntegrationInstalled { ok: installed, installed, version, error: reason },
-                IntegrationResult::Refused { reason } => Output::IntegrationInstalled { ok: false, installed: false, version: None, error: Some(reason) },
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
-        SECRET_SET_COMMAND => {
-            let target = target_of(way, args, true).await?;
-            let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
-            if given.is_empty() {
-                return Err(Rejected::invalid("give at least one secret to keep"));
-            }
-            let mut values = BTreeMap::new();
-            for (key, value) in given {
-                let Value::String(value) = value else { return Err(Rejected::invalid(format!("{key:?}'s value is text"))) };
-                if value.is_empty() || value.contains('\0') {
-                    return Err(Rejected::invalid(format!("{key:?}'s value is empty or holds a NUL byte")));
-                }
-                values.insert(key.clone(), value.clone());
-            }
-            let provider = target.entry.provider_of(target.row.as_ref());
-            chosen_way(&target.entry, provider)?;
-            let named = named_secrets(&target.entry, provider, values.keys().cloned())?;
-            let secrets = SecretMap(named.iter().map(|(key, env)| (env.clone(), values.get(key).cloned().unwrap_or_default())).collect());
-            let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets };
-            match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
-                IntegrationResult::SecretsSaved { saved } => {
-                    signed_in_again(way, &target.entry, target.row.as_ref());
-                    Output::IntegrationSecretsSaved { ok: true, saved_keys: named.into_iter().filter(|(_, env)| saved.contains(env)).map(|(key, _)| key).collect() }
-                }
-                IntegrationResult::Refused { reason } => return Err(failed(reason)),
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
-        SECRET_IMPORT_COMMAND => {
-            let target = target_of(way, args, true).await?;
-            let order = plan_secret_import(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).map_err(Rejected::invalid)?;
-            let (name, env) = (order.name.clone(), order.env.clone());
-            let op = IntegrationOp::ProfileSecretImport { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), source: order.source, env: order.env, pattern: order.pattern };
-            match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
-                IntegrationResult::SecretImported { saved, account_label } => {
-                    signed_in_again(way, &target.entry, target.row.as_ref());
-                    Output::IntegrationSecretImported { ok: true, saved_keys: if saved.contains(&env) { vec![name] } else { Vec::new() }, account_label: account_label.as_deref().and_then(shown_account_label) }
-                }
-                IntegrationResult::Refused { reason } => return Err(failed(reason)),
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
-        SECRET_CLEAR_COMMAND => {
-            let target = target_of(way, args, true).await?;
-            let provider = target.entry.provider_of(target.row.as_ref());
-            chosen_way(&target.entry, provider)?;
-            let keys: Vec<String> = match args.get("keys") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(Value::Array(keys)) => keys.iter().map(|key| key.as_str().map(str::to_owned).ok_or_else(|| Rejected::invalid("`keys` are the secrets' names, as text"))).collect::<Result<_, _>>()?,
-                Some(_) => return Err(Rejected::invalid("`keys` is a list of the secrets' names")),
-            };
-            // A sign-in the hub keeps and hands over (`oauth_pkce`), cleared
-            // whole or by any variable it is handed in: signed out for real,
-            // never handed over again behind the owner's back.
-            let envs = target.row.as_ref().map(|row| oauth_pkce::handed_envs(&target.entry, row.provider.as_deref())).unwrap_or_default();
-            let (handed, keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| envs.contains(key));
-            // None named: every one the profile's way in asks for.
-            // Worked out first: a name it does not know signs nothing out.
-            let named = if keys.is_empty() { secret_names(&target.entry, provider).into_iter().collect() } else { named_secrets(&target.entry, provider, keys.clone())? };
-            // Why some of it may still be on a machine: said once everything
-            // else asked for is cleared too.
-            let mut held = None;
-            if let Some(row) = target.row.as_ref().filter(|_| !envs.is_empty() && (!handed.is_empty() || keys.is_empty())) {
-                held = oauth_pkce::clear(way, &target.entry, row, &target.node).await.map_err(failed)?;
-                if keys.is_empty() && !handed.is_empty() {
-                    return match held {
-                        Some(why) => Err(failed(why)),
-                        None => Ok(Applied { revision: way.record.revision(), events: Vec::new(), output: Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed }, replayed: false }),
-                    };
-                }
-            }
-            let envs: Vec<String> = if keys.is_empty() { Vec::new() } else { named.iter().map(|(_, env)| env.clone()).collect() };
-            let op = IntegrationOp::ProfileSecretClear { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), keys: envs };
-            let answered = files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
-            if let Some(why) = held {
-                return Err(failed(why));
-            }
-            match answered.map_err(failed)? {
-                IntegrationResult::SecretsCleared { cleared } => {
-                    Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed.into_iter().chain(named.into_iter().filter(|(_, env)| cleared.contains(env)).map(|(key, _)| key)).collect() }
-                }
-                IntegrationResult::Refused { reason } => return Err(failed(reason)),
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
-        TEST_COMMAND => {
-            // A hosted server's profile is checked by the hub itself, as
-            // the health check checks it: no machine keeps it.
-            if let Some(output) = health::manual_remote_test(way, args, None).await? {
-                return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
-            }
-            let target = target_of(way, args, true).await?;
-            // A profile of an integration with more than one way in is
-            // checked under its own, never passed for want of a test.
-            chosen_way(&target.entry, target.entry.provider_of(target.row.as_ref()))?;
-            // A sign-in the hub keeps for the program (`oauth_pkce`), renewed
-            // and handed to the machine before it is tested.
-            let fresh = match &target.row {
-                Some(row) => oauth_pkce::ensure_fresh(way, &target.entry, row, &target.node).await,
-                None => Ok(()),
-            };
-            let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
-            let probed = match fresh {
-                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, &target.planned, op).await.map_err(failed)?, false)),
-                Err(reason) => IntegrationResult::Refused { reason },
-            };
-            oauth_pkce::missed(way, &target.node, &probed);
-            checked(way, &target, &probed).await;
-            match probed {
-                IntegrationResult::Probed { found: false, reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| format!("{} is not installed on that machine", target.entry.name()))) },
-                IntegrationResult::Probed { ok: true, .. } => {
-                    checked_ok(way, &target.entry, target.row.as_ref());
-                    Output::IntegrationTested { ok: true, summary: Some(format!("{} answered as {}", target.entry.name(), slug_of(target.row.as_ref()))), error: None }
-                }
-                IntegrationResult::Probed { reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| "its check did not pass".into())) },
-                IntegrationResult::Refused { reason } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason) },
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
-        OWNER_STEP_COMMAND => {
-            let step = match opt_text(args, "step")?.as_deref() {
-                Some("login") => OwnerStep::Login,
-                Some("probe") => OwnerStep::Probe,
-                Some("logout") => OwnerStep::Logout,
-                Some("login_complete") => OwnerStep::LoginComplete,
-                _ => return Err(Rejected::invalid("`step` is `login`, `login_complete`, `probe` or `logout`")),
-            };
-            // The code its page showed, for a sign-in's second step alone:
-            // never said back, whatever is wrong with it.
-            let code = match (step, opt_text(args, "code")?) {
-                (OwnerStep::LoginComplete, Some(code)) => Some(SecretString::new(code)),
-                (OwnerStep::LoginComplete, None) => return Err(Rejected::invalid("paste the code the sign-in page showed")),
-                (_, Some(_)) => return Err(Rejected::invalid("only `step: login_complete` takes a `code`")),
-                (_, None) => None,
-            };
-            let mut target = target_of(way, args, false).await?;
-            if matches!(step, OwnerStep::Login | OwnerStep::LoginComplete) {
-                target = signs_in_default(way, args, target).await?;
-            }
-            // A sign-in finished with a pasted code runs live
-            // (`integration.owner_step_start`), never as one step: only a
-            // screen from before those asks for it here, and it has nowhere
-            // to take the code. Said before anything is sent to the machine.
-            if step == OwnerStep::Login && signing_way(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).is_some_and(|auth_way| auth_way.pastes_code()) {
-                return Err(Rejected::invalid(PASTED_CODE_NEEDS_A_NEWER_SCREEN));
-            }
-            // A sign-out with no profile named runs in the `default` folder:
-            // where a profile is kept under that slug, it is that profile's,
-            // held to its own way in and kept as signed out, never a session
-            // gone from its machine while its row still says signed in.
-            if step == OwnerStep::Logout && default_kept(way, &target).await?.is_some() {
-                target = target_of(way, &naming_default(args), true).await?;
-            }
-            // The host's check runs as `integration.profile_test` does: its
-            // test, then its cleanup whatever the test did (Blender's
-            // `session.shutdown`), or the site's own check (WordPress).
-            if step == OwnerStep::Probe {
-                // The profile's way in, else the one the owner names (as
-                // `login` takes it), checked as `profile_test` checks it.
-                // A profile's check runs under the profile's own way in: a
-                // way in named beside it must be that one, never another
-                // nor one the profile has not chosen.
-                let named = opt_text(args, "provider")?;
-                let own = target.entry.provider_of(target.row.as_ref());
-                let provider = match (&target.row, named.as_deref()) {
-                    (Some(_), Some(given)) if own != Some(given) => {
-                        return Err(Rejected::invalid(format!("that profile signs in {}: a check runs under the profile's own way in", own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")))));
-                    }
-                    (Some(_), _) => own,
-                    (None, given) => given,
-                };
-                chosen_way(&target.entry, provider)?;
-                let op = plan_probe_with_provider(&target.entry, target.row.as_ref(), provider, EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
-                // OpenBao's one-time token (NI-W4): checked once the address
-                // answers, dropped on the machine at once, never kept.
-                let verify = vault_lease::credential_arg(&json!({ "credential": args.get("verify_token").cloned().unwrap_or(Value::Null) })).map_err(|why| Rejected::invalid(why.replace("credential", "verify_token")))?;
-                let probed = probe(way, actor, &target.node, &target.planned, op.clone()).await.map_err(failed)?;
-                // The owner's press (`ask_permission: true`) has macOS ask
-                // where it has not yet; a look of the sheet's own never does.
-                let press = args.get("ask_permission").and_then(Value::as_bool);
-                let probed = asked_first(way, actor, &target, provider, op, probed, press).await.map_err(failed)?;
-                let probed = app_named(&target.entry, pair_checked(target.row.as_ref(), probed, false));
-                checked(way, &target, &probed).await;
-                let output = match probed {
-                    IntegrationResult::Probed { found, ok, reason } => {
-                        let mut passed = found && ok;
-                        let mut error = (!passed).then(|| reason.unwrap_or_else(|| if found { "its check did not pass".into() } else { format!("{} is not installed on that machine", target.entry.name()) }));
-                        if let (true, Some(token)) = (passed, verify) {
-                            if let Err(why) = vault_lease::verify_token(way, &target.entry, target.row.as_ref(), &target.planned, &target.node, token).await {
-                                passed = false;
-                                error = Some(why);
-                            }
-                        }
-                        Output::IntegrationOwnerStep { ok: passed, stdout: None, stderr: None, exit_code: Some(if passed { 0 } else { 1 }), error }
-                    }
-                    IntegrationResult::Refused { reason } => Output::IntegrationOwnerStep { ok: false, stdout: None, stderr: None, exit_code: None, error: Some(reason) },
-                    other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-                };
-                return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
-            }
-            // A profile is signed out, and its sign-in finished, under its
-            // own way in, as it is checked: a way in named beside it must be
-            // that one.
-            if matches!(step, OwnerStep::Logout | OwnerStep::LoginComplete) {
-                if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
-                    let own = target.entry.provider_of(target.row.as_ref());
-                    if own != Some(given.as_str()) {
-                        return Err(Rejected::invalid(format!(
-                            "that profile signs in {}: it is {} under the profile's own way in",
-                            own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")),
-                            if step == OwnerStep::Logout { "signed out" } else { "signed in" }
-                        )));
-                    }
-                }
-            }
-            // A Bitwarden profile on its own server: that server set first
-            // (NI-W4), so the sign-in and every unlock reach it.
-            if step == OwnerStep::Login {
-                vault_lease::bitwarden_server_first(way, actor, &target.entry, target.row.as_ref(), &target.node).await.map_err(Rejected::invalid)?;
-            }
-            let run = match &target.row {
-                Some(row) => plan_owner_step_for(&target.entry, Some(row), step),
-                None => plan_owner_step(&target.entry, DEFAULT_PROFILE, opt_text(args, "provider")?.as_deref(), step),
-            }
-            .map_err(Rejected::invalid)?;
-            // Telegram's server reads its session as it starts: one running
-            // goes on signed in until it is ended.
-            let ends_server = step == OwnerStep::Logout && run.telegram_auth.is_some();
-            // Checked before it leaves, on the vector it goes in: the
-            // placeholder itself is filled in on the machine alone.
-            if let Some(code) = &code {
-                let (_, after_dashes) = owner_step_code_slot(&run.argv).map_err(Rejected::invalid)?;
-                owner_step_code_check(code.expose(), !after_dashes).map_err(Rejected::invalid)?;
-            }
-            match owner_step(way, actor, &target.node, &target.planned, run, step, code).await.map_err(failed)? {
-                IntegrationResult::Ran(out) => {
-                    if ends_server && out.exit_code == Some(0) {
-                        signed_in_again(way, &target.entry, target.row.as_ref());
-                    }
-                    // Signed out: the profile is kept as one, never shown
-                    // signed in until a check passes again.
-                    if step == OwnerStep::Logout && out.exit_code == Some(0) {
-                        signed_out(way, target.row.as_ref()).await;
-                    }
-                    // In or out, what its server's sessions hold is of
-                    // before: ended here too, for a machine that does not
-                    // end them itself.
-                    if out.exit_code == Some(0) {
-                        signed_in_again(way, &target.entry, target.row.as_ref());
-                    }
-                    Output::IntegrationOwnerStep { ok: out.exit_code == Some(0), stdout: Some(out.stdout), stderr: Some(out.stderr), exit_code: out.exit_code, error: None }
-                }
-                IntegrationResult::Refused { reason } => Output::IntegrationOwnerStep { ok: false, stdout: None, stderr: None, exit_code: None, error: Some(reason) },
-                other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
-            }
-        }
+        INSTALL_COMMAND => built_on_heap(|| install_step(way, files, args)).await?,
+        SECRET_SET_COMMAND => built_on_heap(|| secret_set_step(way, files, args)).await?,
+        SECRET_IMPORT_COMMAND => built_on_heap(|| secret_import_step(way, files, args)).await?,
+        SECRET_CLEAR_COMMAND => built_on_heap(|| secret_clear_step(way, files, args)).await?,
+        TEST_COMMAND => built_on_heap(|| test_step(way, actor, args)).await?,
+        OWNER_STEP_COMMAND => built_on_heap(|| one_owner_step(way, actor, args)).await?,
         other => return Err(Rejected::invalid(format!("`{other}` is not an integration's setup command"))),
     };
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
+}
+
+/// `integration.install`: the program installed on the machine named.
+async fn install_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    if opt_text(args, "node_id")?.is_none() {
+        return Err(Rejected::invalid("name the `node_id` to install on"));
+    }
+    let target = target_of(way, args, false).await?;
+    // A machine of a system it does not run on is told so before it
+    // is asked; the machine itself refuses it too
+    // (`InstallOrder::os_support`).
+    if let Some(why) = node_os_refusal(way, &target.entry, &target.node).await? {
+        return Ok(Output::IntegrationInstalled { ok: false, installed: false, version: None, error: Some(why) });
+    }
+    let order = plan_install(&target.entry).map_err(Rejected::invalid)?;
+    Ok(match files.integration(&target.node, IntegrationOp::Install { install: order }, INSTALL_WAIT + ANSWER_GRACE).await.map_err(failed)? {
+        IntegrationResult::Installed { installed, version, reason } => Output::IntegrationInstalled { ok: installed, installed, version, error: reason },
+        IntegrationResult::Refused { reason } => Output::IntegrationInstalled { ok: false, installed: false, version: None, error: Some(reason) },
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
+}
+
+/// `integration.profile_secret_set`: the secrets given, kept on the profile's
+/// machine.
+async fn secret_set_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    let target = target_of(way, args, true).await?;
+    let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
+    if given.is_empty() {
+        return Err(Rejected::invalid("give at least one secret to keep"));
+    }
+    let mut values = BTreeMap::new();
+    for (key, value) in given {
+        let Value::String(value) = value else { return Err(Rejected::invalid(format!("{key:?}'s value is text"))) };
+        if value.is_empty() || value.contains('\0') {
+            return Err(Rejected::invalid(format!("{key:?}'s value is empty or holds a NUL byte")));
+        }
+        values.insert(key.clone(), value.clone());
+    }
+    let provider = target.entry.provider_of(target.row.as_ref());
+    chosen_way(&target.entry, provider)?;
+    let named = named_secrets(&target.entry, provider, values.keys().cloned())?;
+    let secrets = SecretMap(named.iter().map(|(key, env)| (env.clone(), values.get(key).cloned().unwrap_or_default())).collect());
+    let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets };
+    Ok(match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+        IntegrationResult::SecretsSaved { saved } => {
+            signed_in_again(way, &target.entry, target.row.as_ref());
+            Output::IntegrationSecretsSaved { ok: true, saved_keys: named.into_iter().filter(|(_, env)| saved.contains(env)).map(|(key, _)| key).collect() }
+        }
+        IntegrationResult::Refused { reason } => return Err(failed(reason)),
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
+}
+
+/// `integration.profile_secret_import`: a secret another program on the
+/// machine keeps, taken into the profile.
+async fn secret_import_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    let target = target_of(way, args, true).await?;
+    let order = plan_secret_import(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).map_err(Rejected::invalid)?;
+    let (name, env) = (order.name.clone(), order.env.clone());
+    let op = IntegrationOp::ProfileSecretImport { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), source: order.source, env: order.env, pattern: order.pattern };
+    Ok(match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+        IntegrationResult::SecretImported { saved, account_label } => {
+            signed_in_again(way, &target.entry, target.row.as_ref());
+            Output::IntegrationSecretImported { ok: true, saved_keys: if saved.contains(&env) { vec![name] } else { Vec::new() }, account_label: account_label.as_deref().and_then(shown_account_label) }
+        }
+        IntegrationResult::Refused { reason } => return Err(failed(reason)),
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
+}
+
+/// `integration.profile_secret_clear`: the secrets named, or every one, gone
+/// from the profile's machine.
+async fn secret_clear_step(way: &WayIn, files: &std::sync::Arc<crate::files::Files>, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    let target = target_of(way, args, true).await?;
+    let provider = target.entry.provider_of(target.row.as_ref());
+    chosen_way(&target.entry, provider)?;
+    let keys: Vec<String> = match args.get("keys") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(keys)) => keys.iter().map(|key| key.as_str().map(str::to_owned).ok_or_else(|| Rejected::invalid("`keys` are the secrets' names, as text"))).collect::<Result<_, _>>()?,
+        Some(_) => return Err(Rejected::invalid("`keys` is a list of the secrets' names")),
+    };
+    // A sign-in the hub keeps and hands over (`oauth_pkce`), cleared
+    // whole or by any variable it is handed in: signed out for real,
+    // never handed over again behind the owner's back.
+    let envs = target.row.as_ref().map(|row| oauth_pkce::handed_envs(&target.entry, row.provider.as_deref())).unwrap_or_default();
+    let (handed, keys): (Vec<String>, Vec<String>) = keys.into_iter().partition(|key| envs.contains(key));
+    // None named: every one the profile's way in asks for.
+    // Worked out first: a name it does not know signs nothing out.
+    let named = if keys.is_empty() { secret_names(&target.entry, provider).into_iter().collect() } else { named_secrets(&target.entry, provider, keys.clone())? };
+    // Why some of it may still be on a machine: said once everything
+    // else asked for is cleared too.
+    let mut held = None;
+    if let Some(row) = target.row.as_ref().filter(|_| !envs.is_empty() && (!handed.is_empty() || keys.is_empty())) {
+        held = oauth_pkce::clear(way, &target.entry, row, &target.node).await.map_err(failed)?;
+        if keys.is_empty() && !handed.is_empty() {
+            return match held {
+                Some(why) => Err(failed(why)),
+                None => Ok(Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed }),
+            };
+        }
+    }
+    let envs: Vec<String> = if keys.is_empty() { Vec::new() } else { named.iter().map(|(_, env)| env.clone()).collect() };
+    let op = IntegrationOp::ProfileSecretClear { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), keys: envs };
+    let answered = files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
+    if let Some(why) = held {
+        return Err(failed(why));
+    }
+    Ok(match answered.map_err(failed)? {
+        IntegrationResult::SecretsCleared { cleared } => {
+            Output::IntegrationSecretsCleared { ok: true, cleared_keys: handed.into_iter().chain(named.into_iter().filter(|(_, env)| cleared.contains(env)).map(|(key, _)| key)).collect() }
+        }
+        IntegrationResult::Refused { reason } => return Err(failed(reason)),
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
+}
+
+/// `integration.profile_test`: the profile's sign-in renewed where it is due,
+/// then its check run.
+async fn test_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    // A hosted server's profile is checked by the hub itself, as
+    // the health check checks it: no machine keeps it.
+    if let Some(output) = built_on_heap(|| health::manual_remote_test(way, args, None)).await? {
+        return Ok(output);
+    }
+    let target = target_of(way, args, true).await?;
+    // A profile of an integration with more than one way in is
+    // checked under its own, never passed for want of a test.
+    chosen_way(&target.entry, target.entry.provider_of(target.row.as_ref()))?;
+    // A sign-in the hub keeps for the program (`oauth_pkce`), renewed
+    // and handed to the machine before it is tested.
+    let fresh = match &target.row {
+        Some(row) => built_on_heap(|| oauth_pkce::ensure_fresh(way, &target.entry, row, &target.node)).await,
+        None => Ok(()),
+    };
+    let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
+    let probed = match fresh {
+        Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), built_on_heap(|| probe(way, actor, &target.node, &target.planned, op)).await.map_err(failed)?, false)),
+        Err(reason) => IntegrationResult::Refused { reason },
+    };
+    oauth_pkce::missed(way, &target.node, &probed);
+    built_on_heap(|| checked(way, &target, &probed)).await;
+    Ok(match probed {
+        IntegrationResult::Probed { found: false, reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| format!("{} is not installed on that machine", target.entry.name()))) },
+        IntegrationResult::Probed { ok: true, .. } => {
+            checked_ok(way, &target.entry, target.row.as_ref());
+            Output::IntegrationTested { ok: true, summary: Some(format!("{} answered as {}", target.entry.name(), slug_of(target.row.as_ref()))), error: None }
+        }
+        IntegrationResult::Probed { reason, .. } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason.unwrap_or_else(|| "its check did not pass".into())) },
+        IntegrationResult::Refused { reason } => Output::IntegrationTested { ok: false, summary: None, error: Some(reason) },
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
+}
+
+/// `integration.owner_step`: a sign-in, its second half, a check or a sign-out
+/// run on the profile's machine.
+async fn one_owner_step(way: &WayIn, actor: &Actor, args: &Value) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use pill_proto::{Output, Rejected};
+    let failed = |error: String| Rejected::Failed { error };
+    let step = match opt_text(args, "step")?.as_deref() {
+        Some("login") => OwnerStep::Login,
+        Some("probe") => OwnerStep::Probe,
+        Some("logout") => OwnerStep::Logout,
+        Some("login_complete") => OwnerStep::LoginComplete,
+        _ => return Err(Rejected::invalid("`step` is `login`, `login_complete`, `probe` or `logout`")),
+    };
+    // The code its page showed, for a sign-in's second step alone:
+    // never said back, whatever is wrong with it.
+    let code = match (step, opt_text(args, "code")?) {
+        (OwnerStep::LoginComplete, Some(code)) => Some(SecretString::new(code)),
+        (OwnerStep::LoginComplete, None) => return Err(Rejected::invalid("paste the code the sign-in page showed")),
+        (_, Some(_)) => return Err(Rejected::invalid("only `step: login_complete` takes a `code`")),
+        (_, None) => None,
+    };
+    let mut target = target_of(way, args, false).await?;
+    if matches!(step, OwnerStep::Login | OwnerStep::LoginComplete) {
+        target = signs_in_default(way, args, target).await?;
+    }
+    // A sign-in finished with a pasted code runs live
+    // (`integration.owner_step_start`), never as one step: only a
+    // screen from before those asks for it here, and it has nowhere
+    // to take the code. Said before anything is sent to the machine.
+    if step == OwnerStep::Login && signing_way(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).is_some_and(|auth_way| auth_way.pastes_code()) {
+        return Err(Rejected::invalid(PASTED_CODE_NEEDS_A_NEWER_SCREEN));
+    }
+    // A sign-out with no profile named runs in the `default` folder:
+    // where a profile is kept under that slug, it is that profile's,
+    // held to its own way in and kept as signed out, never a session
+    // gone from its machine while its row still says signed in.
+    if step == OwnerStep::Logout && default_kept(way, &target).await?.is_some() {
+        target = target_of(way, &naming_default(args), true).await?;
+    }
+    // The host's check runs as `integration.profile_test` does: its
+    // test, then its cleanup whatever the test did (Blender's
+    // `session.shutdown`), or the site's own check (WordPress).
+    if step == OwnerStep::Probe {
+        // The profile's way in, else the one the owner names (as
+        // `login` takes it), checked as `profile_test` checks it.
+        // A profile's check runs under the profile's own way in: a
+        // way in named beside it must be that one, never another
+        // nor one the profile has not chosen.
+        let named = opt_text(args, "provider")?;
+        let own = target.entry.provider_of(target.row.as_ref());
+        let provider = match (&target.row, named.as_deref()) {
+            (Some(_), Some(given)) if own != Some(given) => {
+                return Err(Rejected::invalid(format!("that profile signs in {}: a check runs under the profile's own way in", own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")))));
+            }
+            (Some(_), _) => own,
+            (None, given) => given,
+        };
+        chosen_way(&target.entry, provider)?;
+        let op = plan_probe_with_provider(&target.entry, target.row.as_ref(), provider, EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
+        // OpenBao's one-time token (NI-W4): checked once the address
+        // answers, dropped on the machine at once, never kept.
+        let verify = vault_lease::credential_arg(&json!({ "credential": args.get("verify_token").cloned().unwrap_or(Value::Null) })).map_err(|why| Rejected::invalid(why.replace("credential", "verify_token")))?;
+        let probed = built_on_heap(|| probe(way, actor, &target.node, &target.planned, op.clone())).await.map_err(failed)?;
+        // The owner's press (`ask_permission: true`) has macOS ask
+        // where it has not yet; a look of the sheet's own never does.
+        let press = args.get("ask_permission").and_then(Value::as_bool);
+        let probed = built_on_heap(|| asked_first(way, actor, &target, provider, op, probed, press)).await.map_err(failed)?;
+        let probed = app_named(&target.entry, pair_checked(target.row.as_ref(), probed, false));
+        built_on_heap(|| checked(way, &target, &probed)).await;
+        let output = match probed {
+            IntegrationResult::Probed { found, ok, reason } => {
+                let mut passed = found && ok;
+                let mut error = (!passed).then(|| reason.unwrap_or_else(|| if found { "its check did not pass".into() } else { format!("{} is not installed on that machine", target.entry.name()) }));
+                if let (true, Some(token)) = (passed, verify) {
+                    if let Err(why) = built_on_heap(|| vault_lease::verify_token(way, &target.entry, target.row.as_ref(), &target.planned, &target.node, token)).await {
+                        passed = false;
+                        error = Some(why);
+                    }
+                }
+                Output::IntegrationOwnerStep { ok: passed, stdout: None, stderr: None, exit_code: Some(if passed { 0 } else { 1 }), error }
+            }
+            IntegrationResult::Refused { reason } => Output::IntegrationOwnerStep { ok: false, stdout: None, stderr: None, exit_code: None, error: Some(reason) },
+            other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+        };
+        return Ok(output);
+    }
+    // A profile is signed out, and its sign-in finished, under its
+    // own way in, as it is checked: a way in named beside it must be
+    // that one.
+    if matches!(step, OwnerStep::Logout | OwnerStep::LoginComplete) {
+        if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
+            let own = target.entry.provider_of(target.row.as_ref());
+            if own != Some(given.as_str()) {
+                return Err(Rejected::invalid(format!(
+                    "that profile signs in {}: it is {} under the profile's own way in",
+                    own.map_or_else(|| "no way chosen yet".to_owned(), |own| format!("with `{own}`, not `{given}`")),
+                    if step == OwnerStep::Logout { "signed out" } else { "signed in" }
+                )));
+            }
+        }
+    }
+    // A Bitwarden profile on its own server: that server set first
+    // (NI-W4), so the sign-in and every unlock reach it.
+    if step == OwnerStep::Login {
+        built_on_heap(|| vault_lease::bitwarden_server_first(way, actor, &target.entry, target.row.as_ref(), &target.node)).await.map_err(Rejected::invalid)?;
+    }
+    let run = match &target.row {
+        Some(row) => plan_owner_step_for(&target.entry, Some(row), step),
+        None => plan_owner_step(&target.entry, DEFAULT_PROFILE, opt_text(args, "provider")?.as_deref(), step),
+    }
+    .map_err(Rejected::invalid)?;
+    // Telegram's server reads its session as it starts: one running
+    // goes on signed in until it is ended.
+    let ends_server = step == OwnerStep::Logout && run.telegram_auth.is_some();
+    // Checked before it leaves, on the vector it goes in: the
+    // placeholder itself is filled in on the machine alone.
+    if let Some(code) = &code {
+        let (_, after_dashes) = owner_step_code_slot(&run.argv).map_err(Rejected::invalid)?;
+        owner_step_code_check(code.expose(), !after_dashes).map_err(Rejected::invalid)?;
+    }
+    Ok(match built_on_heap(|| owner_step(way, actor, &target.node, &target.planned, run, step, code)).await.map_err(failed)? {
+        IntegrationResult::Ran(out) => {
+            if ends_server && out.exit_code == Some(0) {
+                signed_in_again(way, &target.entry, target.row.as_ref());
+            }
+            // Signed out: the profile is kept as one, never shown
+            // signed in until a check passes again.
+            if step == OwnerStep::Logout && out.exit_code == Some(0) {
+                signed_out(way, target.row.as_ref()).await;
+            }
+            // In or out, what its server's sessions hold is of
+            // before: ended here too, for a machine that does not
+            // end them itself.
+            if out.exit_code == Some(0) {
+                signed_in_again(way, &target.entry, target.row.as_ref());
+            }
+            Output::IntegrationOwnerStep { ok: out.exit_code == Some(0), stdout: Some(out.stdout), stderr: Some(out.stderr), exit_code: out.exit_code, error: None }
+        }
+        IntegrationResult::Refused { reason } => Output::IntegrationOwnerStep { ok: false, stdout: None, stderr: None, exit_code: None, error: Some(reason) },
+        other => return Err(failed(format!("the machine answered something else: {}", kind(&other)))),
+    })
 }
 
 /// A profile signed in anew on its machine (its secret read from an app or

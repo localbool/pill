@@ -573,6 +573,31 @@ async fn a_programs_sign_in_is_run_kept_renewed_and_let_go_by_the_hub() {
     assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some("Level lowered, sign in again")));
 }
 
+/// The stack of a worker in the test below: three quarters of tokio's
+/// default 2 MiB, on which every other test here runs its hub.
+const MARGIN_STACK: usize = 1536 * 1024;
+
+/// The deepest way an owner's setup command goes: a profile's test that
+/// renews its sign-in, is refused for good, signs it out and has the machine
+/// give its token back, all awaited on the one worker that reads the socket.
+/// Grown past this it overflows here before it does on a default stack: build
+/// what grew with `built_on_heap` (wiki `engineering/hub-debug-stack-headroom`).
+#[test]
+fn a_sign_in_let_go_by_its_test_leaves_a_quarter_of_the_stack_to_spare() {
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).thread_stack_size(MARGIN_STACK).enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut w = World::open("oauth-pkce-margin").await;
+        w.sign_in("read_only").await;
+        w.clock.advance(3_600_000);
+        *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_code".into());
+        let asked = w.later("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }));
+        w.clears().await;
+        let said = asked.await.unwrap().unwrap()["output"].clone();
+        assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("invalid_code"), "{said}");
+        assert!(w.kept().is_none(), "let go");
+    });
+}
+
 /// A renewal that says `"scope": null` is kept, and one refused with
 /// `invalid_scope` (the client's allowed scopes narrowed after the sign-in)
 /// tells the profile it needs a new sign-in without letting this one go: told

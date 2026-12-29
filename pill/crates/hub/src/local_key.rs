@@ -430,7 +430,7 @@ fn commands() -> Vec<&'static str> {
 /// from its source, as a `match` has no list of its own.
 fn verbs() -> Vec<&'static str> {
     let source = include_str!("socket.rs");
-    let from = source.find("            \"command\" => match Box::pin(self.command(").expect("the verbs begin with `command`");
+    let from = source.find("            \"command\" => match built_on_heap(|| self.command(").expect("the verbs begin with `command`");
     let to = from + source[from..].find("is not something this socket does").expect("and end with any other");
     let mut verbs: Vec<&str> = source[from..to].lines().filter_map(|line| line.strip_prefix("            \"")?.split_once("\" =>").map(|(verb, _)| verb)).collect();
     assert!(source.contains("if verb == \"follow\""));

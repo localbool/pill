@@ -119,6 +119,7 @@ use crate::keys::vault_lock::NamesTold;
 use crate::keys::Keys;
 use crate::nodes::Nodes;
 use crate::outbox::Outbox;
+use crate::reads::built_on_heap;
 use crate::record::Record;
 use crate::registry::Machines;
 use crate::runner::Msg;
@@ -744,7 +745,7 @@ impl Socket {
         // still names no rows to expect.
         if let (Actor::Thread { thread }, "command" | "read") = (&actor, verb) {
             if request["as"]["kind"] == "thread" {
-                return Box::pin(self.as_tool(thread, verb == "read", request)).await;
+                return built_on_heap(|| self.as_tool(thread, verb == "read", request)).await;
             }
         }
         // The hub's demo seat: one command, and only straight to the record.
@@ -758,7 +759,7 @@ impl Socket {
             };
         }
         match verb {
-            "command" => match Box::pin(self.command(actor.clone(), request)).await {
+            "command" => match built_on_heap(|| self.command(actor.clone(), request)).await {
                 Ok(mut applied) => {
                     // A thread removed lets every member's draft in it go.
                     self.hold_events(&actor, &mut applied.events);
