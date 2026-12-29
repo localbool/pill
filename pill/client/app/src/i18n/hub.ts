@@ -23,9 +23,10 @@ export function joinLocale(): void {
     connectLocale({
       // Signed out it is not said: what the status still has of the hub's features was for the member who left.
       offered: () => (!out() && status()?.features ? hasFeature("i18n_chinese") : null),
-      // No row yet is undefined: what this device last knew stays. A row that says none is System.
+      // No row yet is undefined: what this device last knew stays. A row that says none is System. Until the catch-up has
+      // brought the hub's own (`first`), the row is the device's copy, maybe older than the choice kept beside it.
       pref: () => {
-        const m = out() ? null : mine();
+        const m = out() || !status()?.first ? null : mine();
         return m ? resolveMemberUiPrefs(m).locale : undefined;
       },
       save: async (locale) => {
