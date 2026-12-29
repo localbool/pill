@@ -430,7 +430,8 @@ test("#54904: a sheet that went back a stage after it finished is not finished: 
 /**
  * SetupSheet.tsx's own `finish` and `live`, cut from its source and run with stand-ins for what they reach: `to` moves
  * the stage as the sheet's does, `update`, `label` and `access` are the hub's answers to the Off, to the account's name and to the access of
- * the thread's `project`, where it has one. `again`: the profile signed in again, of the entry `e`.
+ * the thread's `project`, where it has one. `again`: the profile signed in again, of the entry `e`. `pick` is the sheet's
+ * own `choosePick`, over Your Browser's choice (`picked`), Chrome to start with.
  */
 async function realFinish({ update, label = async () => ({ ok: true }), access = async () => ({ ok: true }), project, again, e = { id: "gitlab", name: "GitLab" } }) {
   const E = await load("settings/integrations/setupEnd");
@@ -439,7 +440,10 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
   const end = "const live = (g: number) => !ends.closed && g === gen;";
   const until = sheet.indexOf(end);
   assert.ok(from > 0 && until > from, "finish, then live");
-  const js = ts.transpileModule(sheet.slice(from, until + end.length), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const choose = sheet.slice(sheet.indexOf("const choosePick = ("));
+  assert.ok(choose.startsWith("const choosePick = (id: string, tell = true) => {"), "choosePick");
+  const picks = choose.slice(0, choose.indexOf("\n  };") + 5);
+  const js = ts.transpileModule(`${sheet.slice(from, until + end.length)}\n${picks}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const log = [];
   const ends = E.sheetEnd({ onDone: () => log.push("onDone"), callOff: () => log.push("callOff") });
   const deps = {
@@ -479,8 +483,11 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     const setProxyRetry = (m) => { retry = m; };
     const setMade = (m) => { made = m; };
     const say = (t) => log.push(t);
+    let picked = "chrome";
+    const uni = { choose: (id) => { picked = id; } };
+    const [pickNow, host, browserChoicesHere] = [() => picked, () => "nod_a", () => [{ id: "chrome", name: "Chrome" }, { id: "edge", name: "Edge" }]];
     ${js}
-    return { finish, to, at: () => ({ stage, retry, made }) };`;
+    return { finish, to, pick: choosePick, picked: pickNow, at: () => ({ stage, retry, made }) };`;
   return { ends, log, ...new Function(...Object.keys(deps), body)(...Object.values(deps)) };
 }
 const SIGNED_IN = { connection: "icn_new", profile: "ipr_new", account: "sam@northfield.example" };
@@ -513,6 +520,25 @@ for (const [answer, said] of [["refused", { ok: false, reason: "busy" }], ["save
     assert.deepEqual(s.log, ["update icn_new false"], "nothing more written or said");
   });
 }
+
+test("#81406: an Off refused for Chrome, then Edge chosen: Chrome's Try again goes, so Continue is offered; Chrome pressed again keeps it", async () => {
+  const s = await realFinish({ update: async () => ({ ok: false, reason: "busy" }) });
+  await s.finish(SIGNED_IN);
+  s.pick("chrome");
+  assert.deepEqual(s.at(), { stage: "failed", retry: SIGNED_IN, made: null }, "the browser it is for, pressed again");
+  s.pick("edge");
+  assert.equal(s.picked(), "edge");
+  assert.deepEqual(s.at(), { stage: "failed", retry: null, made: null });
+  // Back on Chrome: Continue pairs it from where it stands (integrations-wave-b-setup.test.mjs), never an old Try again.
+  s.pick("chrome");
+  assert.equal(s.at().retry, null);
+  // Edge's own Off refused: its own Try again.
+  s.pick("edge");
+  s.to("working");
+  const edge = { ...SIGNED_IN, account: "Edge on Studio" };
+  await s.finish(edge);
+  assert.deepEqual(s.at(), { stage: "failed", retry: edge, made: null });
+});
 
 test("Dia allowed again after its Mac was renamed: still titled Dia, never by the Mac's old name", async () => {
   // As Your Browser's sheet draws it: Dia by its browser's name.

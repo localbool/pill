@@ -135,9 +135,13 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   const pollMs = ep.verify_poll_ms ?? 2000;
   const rows = integrationRows();
   const again = x.again;
+  /**
+   * The browsers other profiles hold. This sheet's own profile (`pid`) is left out: Connect binds its browser before the
+   * sheet's last write, and where that is refused the browser answers again, or is let go for another one chosen (#81406).
+   */
   const known = () =>
     profilesOf(rows.profiles(), e.id)
-      .filter((p) => p.id !== again?.id)
+      .filter((p) => p.id !== pid)
       .map((p) => browserIdOf(p))
       .filter(Boolean);
 

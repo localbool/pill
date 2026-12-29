@@ -1398,16 +1398,19 @@ test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; 
 /**
  * The pairing's own body with no page (`loadTsx`), taken through Continue, Copy link, the browser that answers paired
  * once it has the link (one paired before it is an earlier setup's: `leftBehind`) and a test that passes, up to
- * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way).
+ * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way). `pick`: Your Browser's
+ * sheet, with Chrome and Edge to choose from, Edge's extension there too.
  */
-async function pairedUpToConnect({ again } = {}) {
+async function pairedUpToConnect({ again, pick } = {}) {
   const sent = [];
   let parts;
   let ends;
   let stage = "idle";
   let gen = 0;
-  let linked = false;
   let look;
+  const kept = again ? [again] : [];
+  const listed = [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: false }, ...(pick ? [{ name: "Edge", app: "Microsoft Edge", browser_id: "edge-1", paired: false }] : [])];
+  const pairs = (id, paired) => listed.filter((b) => b.browser_id === id).forEach((b) => (b.paired = paired));
   const signals = {
     createSignal: (v) => [() => v, (next) => (v = typeof next === "function" ? next(v) : next)],
     createMemo: (f) => () => f(),
@@ -1415,7 +1418,7 @@ async function pairedUpToConnect({ again } = {}) {
     onCleanup: () => {},
   };
   const api = {
-    integrationRows: () => ({ profiles: () => (again ? [again] : []) }),
+    integrationRows: () => ({ profiles: () => kept, profilesLoaded: () => true }),
     profilesOf: (all) => all,
     browserIdOf: (p) => p?.fields?.browser_id ?? "",
     browserAppOf: (p) => p?.fields?.browser_app ?? "",
@@ -1424,9 +1427,14 @@ async function pairedUpToConnect({ again } = {}) {
     hubHereKnown: () => true,
     hubIsHere: () => true,
     install: async () => ({ ok: true, output: { installed: true } }),
-    pairPoll: async () => ({ ok: true, output: { browsers: [{ name: "Chrome", app: "Google Chrome", browser_id: "chrome-1", paired: linked }] } }),
-    pairStep: async (_, step, extra) => (sent.push([step, extra]), step === "start" && (linked = true), { ok: true }),
-    profileUpdate: async () => ({ ok: true }),
+    pairPoll: async () => ({ ok: true, output: { browsers: listed.map((b) => ({ ...b })) } }),
+    pairStep: async (_, step, extra) => {
+      sent.push([step, extra]);
+      if (step === "start") pairs(`${extra.browser}-1`, true);
+      if (step === "revoke") pairs(extra.browser_id, false);
+      return { ok: true };
+    },
+    profileUpdate: async ({ profile, fields }) => (kept.filter((p) => p.id === profile).forEach((p) => Object.assign(p, { fields })), { ok: true }),
     noteTested: () => {},
     dropPairLink: () => {},
   };
@@ -1438,8 +1446,9 @@ async function pairedUpToConnect({ again } = {}) {
   const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } }, { patch });
   const x = {
     entry: byId("your-browser"),
-    way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }] } },
+    way: { extension_pair: { stores: [{ browser: "chrome", name: "Chrome", label: "Chrome Web Store" }, ...(pick ? [{ browser: "edge", name: "Edge", label: "Edge Add-ons" }] : [])] } },
     again,
+    ...(pick ? { unified: { pick: () => pick, choose: (id) => (pick = id), detected: () => ["chrome", "edge"] } } : {}),
     request: {},
     here: () => true,
     host: () => "nod_a",
@@ -1456,9 +1465,9 @@ async function pairedUpToConnect({ again } = {}) {
     whileInstalling: (_name, work) => work(),
     words: (r, w) => r || w,
     connection: async () => ({ id: "icn_1" }),
-    profile: async () => ({ id: "ipr_1" }),
+    profile: async () => (kept.some((p) => p.id === "ipr_1") || kept.push({ id: "ipr_1", name: "Chrome", fields: {} }), { id: "ipr_1" }),
     takeBack: async () => void sent.push(["takeBack"]),
-    finish: () => new Promise((r) => (ends = r)),
+    finish: (m) => (sent.push(["finish", m.called]), new Promise((r) => (ends = r))),
     use: (p) => (parts = p),
     Can: () => null,
   };
@@ -1480,7 +1489,8 @@ async function pairedUpToConnect({ again } = {}) {
   parts.act().on();
   await rest();
   assert.equal(typeof ends, "function", "Connect reached the sheet's finish, still on its way");
-  return { parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
+  sent.length = 0;
+  return { x, kept, look: () => look(), parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
 }
 /** The browser this sheet paired is unpaired first, then its pairing called off. */
 const CALLED_OFF = [
@@ -1530,6 +1540,54 @@ test("#54904: Pair again is still never called off, its last write on its way or
   try {
     assert.equal(s.parts.cancel(), undefined);
     assert.deepEqual(s.sent, []);
+  } finally {
+    s.restore();
+  }
+});
+
+/** Chrome connected up to the sheet's last write, and that refused: the sheet stands at its failure. */
+async function chromeNotSaved() {
+  const s = await pairedUpToConnect({ pick: "chrome" });
+  assert.equal(s.kept[0].fields.browser_id, "chrome-1", "Connect bound Chrome before the last write");
+  s.x.to("failed");
+  s.ends();
+  await s.rest();
+  return s;
+}
+
+test("#81406: the last write refused for Chrome, then Edge chosen: Continue pairs Edge, and Chrome's pairing is let go", async () => {
+  const s = await chromeNotSaved();
+  try {
+    s.x.unified.choose("edge");
+    assert.equal(s.parts.act().label, "Continue");
+    s.parts.act().on();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, true, "Chrome never answers for Edge");
+    await s.x.copyLink();
+    s.look();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, false, "Edge's test passed");
+    s.parts.act().on();
+    await s.rest();
+    const own = { profile: "ipr_1" };
+    assert.deepEqual(s.sent, [["revoke", { browser_id: "chrome-1", ...own }], ["start", { browser: "edge", ...own }], ["test", { browser_id: "edge-1", ...own }], ["finish", "Edge"]]);
+    assert.deepEqual(s.kept.map((p) => p.fields.browser_id), ["edge-1"], "one profile, Edge's");
+  } finally {
+    s.restore();
+  }
+});
+
+test("#81406: the last write refused for Chrome, Edge chosen, then Chrome again: Continue finds it paired, with no new link", async () => {
+  const s = await chromeNotSaved();
+  try {
+    s.x.unified.choose("edge");
+    s.x.unified.choose("chrome");
+    s.parts.act().on();
+    await s.rest();
+    assert.equal(s.parts.act().disabled, false, "Chrome answers again, and its test passed");
+    s.parts.act().on();
+    await s.rest();
+    assert.deepEqual(s.sent, [["test", { browser_id: "chrome-1", profile: "ipr_1" }], ["finish", "Chrome"]]);
   } finally {
     s.restore();
   }
@@ -1921,7 +1979,7 @@ test("a browser window's sign-in that did not finish says so, never that the mem
 // own Toggle, pressed by its own `onChange`; the machines are a signal flipped mid-sheet, as `useMachines()` does.
 
 const FRAME_HOOK =
-  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails });\n";
+  "  globalThis.__wbsFrame?.({ said, asking, nowhere, fieldsHeld, stage, to, kind, why, run, level, setLevel, setValues, callOff, takeBack, choose, wayInstead, switchTo, pickWay, makeSetup, foot, close, imports, take, values, host, faultDetails, picking });\n";
 /** The hub a sheet that signs in talks to: each call by name, answered by the test that sets it. */
 let hubNow = {};
 /**
@@ -3683,6 +3741,59 @@ test("#61423: Try again itself still finishes the sign-in, and is offered again 
     r.sheet.close();
     assert.deepEqual(ended, [["onDone", "first@northfield.example"]]);
   });
+});
+
+test("#81406: Your Browser's Off refused for Chrome: Edge chosen, the foot offers Continue and no Try again; Chrome pressed again keeps it", async () => {
+  const [pick, setPick] = SOLID.createSignal("chrome");
+  const unified = {
+    parent: shipped("your-browser"),
+    backend: () => "your-browser",
+    pick,
+    choose: (id) => setPick(id),
+    detected: () => ["chrome", "edge"],
+    setDetected: () => {},
+    offersDia: () => false,
+    fixed: false,
+    diaOn: () => undefined,
+    settle: () => {},
+    settled: async () => {},
+    gone: new Set(),
+    drawn: () => "your-browser#0",
+    redraw: () => {},
+  };
+  const hub = { connect: () => ({ ok: true, output: { id: "icn_1" } }), profileAdd: () => ({ ok: true, output: { id: "ipf_1" } }), updateConnection: () => BUSY, profileUpdate: () => ({ ok: true, output: {} }) };
+  await onFrame(
+    async (r) => {
+      r.toggle.onChange(false);
+      await r.settle();
+      // The pairing's own body, as it hands its primary over (ExtensionPairSetup.tsx).
+      const x = r.sheet.makeSetup("");
+      const went = [];
+      x.use({ act: () => ({ label: "Continue", on: () => went.push(pick()) }) });
+      const foot = () => {
+        r.seen.length = 0;
+        r.sheet.foot();
+        return ["Try again", "Continue"].filter((w) => r.seen.some((s) => s.kids[0] === w));
+      };
+      x.to("working");
+      const k = await x.connection();
+      await x.finish({ called: "Chrome", connection: k.id, profile: "ipf_1" });
+      await r.settle();
+      assert.equal(r.sheet.stage(), "failed");
+      assert.deepEqual(foot(), ["Try again"]);
+      r.sheet.picking().onChange("chrome");
+      await r.settle();
+      assert.deepEqual(foot(), ["Try again"], "the browser it is for");
+      r.sheet.picking().onChange("edge");
+      await r.settle();
+      assert.equal(r.sheet.picking().value, "edge");
+      assert.deepEqual(foot(), ["Continue"]);
+      r.seen.find((s) => s.kids[0] === "Continue").p.onClick();
+      assert.deepEqual(went, ["edge"]);
+      assert.equal(callsOf("updateConnection").length, 1, "Chrome's Off is not sent again");
+    },
+    { entry: "your-browser", hub, unified },
+  );
 });
 
 test("#61423: Cancel while the account's name is saved takes back what the sheet made, and says it was cancelled", async () => {
