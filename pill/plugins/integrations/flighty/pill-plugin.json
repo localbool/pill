@@ -117,6 +117,13 @@
         },
         "test_json_match": {
           "writes_enabled": false
+        },
+        "permissions": {
+          "read_only": [
+            "See your flights, with gates, delays and history",
+            "See the flights friends share with you",
+            "Look up airports, airlines and aircraft"
+          ]
         }
       },
       {
@@ -146,6 +153,13 @@
         },
         "test_json_match": {
           "writes_enabled": false
+        },
+        "permissions": {
+          "read_only": [
+            "See your flights, with gates, delays and history",
+            "See the flights friends share with you",
+            "Look up airports, airlines and aircraft"
+          ]
         }
       }
     ]

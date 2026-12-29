@@ -9243,14 +9243,14 @@ mod tests {
 
     #[cfg(unix)]
     /// Whether a process is still running (not gone, and not a zombie
-    /// waiting to be reaped).
+    /// waiting to be reaped). Asked once: one being reaped is a zombie (`Z`),
+    /// then dead (`X`), then not there.
     fn alive(pid: i32) -> bool {
-        // SAFETY: signal 0 checks the process is there and sends nothing.
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return false;
-        }
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            return !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z');
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => return !stat.rsplit(')').next().unwrap_or("").trim_start().starts_with(['Z', 'X']),
+            Err(_) if cfg!(target_os = "linux") => return false,
+            // No `/proc` (a Mac): `ps` says nothing of one that is not there.
+            Err(_) => {}
         }
         let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output();
         ps.map(|o| {
@@ -16543,6 +16543,7 @@ esac
         std::fs::write(d.join("pid"), child.id().to_string()).unwrap();
         let seen = look();
         assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(false), json!(false)), "{seen}");
+        assert!(alive(child.id() as i32), "it runs");
         // Killed and not yet reaped: a zombie `kill -0` still finds, told
         // dead by `/proc` alone.
         let _ = child.kill();
@@ -16557,9 +16558,11 @@ esac
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(zombie, "the killed child is a zombie until it is reaped");
+        assert!(!alive(pid as i32), "a zombie is not running");
         let seen = look();
         assert_eq!((seen["dead"].clone(), seen["done"].clone()), (json!(true), json!(false)), "a zombie: {seen}");
         let _ = child.wait();
+        assert!(!alive(pid as i32), "nor is one reaped");
         let seen = look();
         assert_eq!(seen["dead"], json!(true), "{seen}");
         assert!(!bin.join("ps-ran").exists(), "ps never ran");

@@ -15,10 +15,18 @@
 //   - Google Analytics' and Search Console's at Read-only, their one level.
 //   - Forgejo's, Buildkite's and Proxmox's "Give it these permissions": a key made on the service's own page.
 //   - Fly.io's browser sign-in, Better Stack's and Bitwarden's at each level, and OpenBao's and Docker's at Read-only and
-//     Standard: held the same at Standard and Admin, and at Read-only Docker has no words of its own.
+//     Standard: held the same at Standard and Admin.
 //   - Fly.io's API token, PlanetScale's service token and AWS's IAM Identity Center at Standard: one way of several.
-//   - GitHub's, Buildkite's, Docker's and Hetzner Cloud's profile page, "Can do": connected first through the hub's own
-//     commands.
+//   - Resend's and Stripe's at Read-only and Standard (Stripe's Read-only with its sign-in's own line under it), Microsoft
+//     365's, Stripe Link's, WhatsApp's and Replicate's: a key, a device code and a QR, each with words of its own.
+//   - DefectDojo's, and Stripe Link's with Financial insights alone: a list short enough to look thin.
+//   - Heroku's, Netlify's, Airtable's and Vercel's at Read-only: the most blank space under a short list, the room its
+//     longest level takes. What each picture leaves blank is said, and more than BLANK of it is missed. Not QuickBooks',
+//     held back from the catalog (HIDDEN_CATALOG_IDS), nor Helm's, which keeps no profile, so its sheet asks no level.
+//   - GitHub's, Buildkite's, Docker's, Hetzner Cloud's, Forgejo's, Grafana's, Replicate's, Telegram's and Stripe Link's
+//     profile page, "Can do": connected first through the hub's own commands.
+//
+// The choice of a level never moves as it is made: one that did is said among what was missed.
 //
 // SHOTS_VIEWS=desktop,tablet,phone and SHOTS_IDS=flyctl,docker picture those alone.
 
@@ -38,6 +46,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const missed = [];
 const taken = [];
 const lists = {};
+/** The room left blank under each picture's list, in px, and the most a phone's may leave (design polish #87622). */
+const blank = {};
+const BLANK = 90;
 
 const cmd = (hub, name, args) => {
   try {
@@ -94,7 +105,7 @@ async function shot(app, key, ready, root) {
 }
 
 /** An integration's Connect sheet, opened from its page, pictured at each of `levels`. */
-async function connectSheet(app, id, name, levels, tag, way = "", key = id) {
+async function connectSheet(app, id, name, levels, tag, way = "", key = id, then = null) {
   if (!wants(id)) return;
   try {
     await settings(app, id);
@@ -108,15 +119,26 @@ async function connectSheet(app, id, name, levels, tag, way = "", key = id) {
       await app.run(`(${pick})?.click()`);
     }
     await app.until(`!!(${CAN})`, 15_000);
+    await then?.();
   } catch (e) {
     missed.push(`connect-${key}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
     return;
   }
+  // A phone's sheet slides up into place: measured on the way, it would seem to have moved with the level.
+  await wait(600);
+  let stood = null;
   for (const [level, word] of levels) {
     const part = `[...(${CAN}).querySelectorAll('button, [role="radio"], label')].find((b) => b.textContent.trim() === ${J(word)})`;
     const kept = await app.run(`(() => { const b = ${part}; if (!b) return null; b.focus(); const had = document.activeElement; b.click(); return new Promise((r) => setTimeout(() => r(had === b && b.isConnected && document.activeElement === b), 200)); })()`);
     if (kept === false) missed.push(`connect-${key}-${level}-${tag}: the level's control lost its focus`);
+    // Against the sheet's own body, which a picture may have scrolled.
+    const top = await app.run(`(() => { const seg = (${CAN}).querySelector('.u-seg')?.getBoundingClientRect().top; const s = ${SHEET}.getBoundingClientRect(); return seg === undefined ? null : [Math.round(s.top), Math.round(s.height)].join(); })()`);
+    if (top !== null && stood !== null && top !== stood) missed.push(`connect-${key}-${level}-${tag}: the sheet grew or shrank with the level: ${stood} then ${top}`);
+    stood ??= top;
     await shot(app, `connect-${key}-${level}-${tag}`, `!!(${CAN})?.querySelector('.um-int-scopes li')`, CAN);
+    const left = await app.run(`(() => { const room = (${CAN})?.querySelector('.um-int-room'); const last = room?.firstElementChild?.lastElementChild; return last ? Math.round(room.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom) : null; })()`);
+    if (left !== null) blank[`connect-${key}-${level}-${tag}`] = left;
+    if (left > BLANK && tag.startsWith("phone")) missed.push(`connect-${key}-${level}-${tag}: ${left}px left blank under its list`);
   }
   await app.run(`document.querySelector('.um-int-sheet .u-sheet-x')?.click()`).catch(() => {});
   await wait(300);
@@ -146,6 +168,14 @@ const open = async (app, mode, wanted) => {
 // Fly.io and PlanetScale are drawn only where the hub says it offers them.
 process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "integration_dev_clis_native_login", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
 const MODES = [["ink", "dark"], ["paper", "light"]];
+/** Ways that once showed the level's plain line alone on their profile: the level each is kept at, and its way in. */
+const WORDED = [
+  ["forgejo", "read_only", {}],
+  ["grafana", "standard", {}],
+  ["replicate", "admin", {}],
+  ["telegram", "standard", { provider: "telegram_login" }],
+  ["stripe-link", "admin", { provider: "payments" }],
+].filter(([id]) => wants(id));
 const RO = ["read-only", "Read-only"];
 const ST = ["standard", "Standard"];
 const AD = ["admin", "Admin"];
@@ -176,6 +206,27 @@ for (const [view, width, height, finger] of VIEWS) {
       await connectSheet(app, "bitwarden", "Bitwarden", [RO, ST, AD], tag);
       await connectSheet(app, "openbao", "OpenBao", [RO, ST], tag);
       await connectSheet(app, "docker", "Docker", [RO, ST], tag);
+      await connectSheet(app, "resend", "Resend", [RO, ST], tag);
+      await connectSheet(app, "stripe", "Stripe", [RO, ST], tag);
+      await connectSheet(app, "microsoft-365", "Microsoft 365", [RO, ST], tag);
+      await connectSheet(app, "stripe-link", "Stripe Link", [RO, ST, AD], tag);
+      // Financial insights on, then payments off: never both off, so in that order.
+      const flip = (label) => app.run(`(() => { const row = [...${SHEET}.querySelectorAll('.slink-scopes .us-tog, .slink-scopes label, .slink-scopes > *')].find((r) => r.textContent.trim().startsWith(${J(label)})); const sw = row?.querySelector('[role=switch], input') ?? row; sw?.click(); return !!sw; })()`);
+      const insightsAlone = async () => {
+        await flip("Financial insights");
+        await wait(400);
+        await flip("Agentic payments");
+        await app.until(`/See balances/.test((${CAN})?.innerText ?? '') && !/Ask to buy/.test((${CAN})?.innerText ?? '')`, 5_000);
+      };
+      await connectSheet(app, "stripe-link", "Stripe Link", [RO, ST, AD], tag, "", "stripe-link-insights", insightsAlone);
+      await connectSheet(app, "defectdojo", "DefectDojo", [RO, ST], tag);
+      await connectSheet(app, "heroku", "Heroku", [RO, ST], tag, "Browser sign-in");
+      await connectSheet(app, "netlify", "Netlify", [RO, ST], tag, "Browser sign-in");
+      await connectSheet(app, "airtable", "Airtable", [RO, ST], tag);
+      await connectSheet(app, "vercel", "Vercel", [RO, ST], tag);
+      await connectSheet(app, "uber", "Uber", [RO, ST], tag);
+      await connectSheet(app, "wacli", "WhatsApp", [RO, ST], tag);
+      await connectSheet(app, "replicate", "Replicate", [RO, ST, AD], tag);
     }
     const nodes = rows(app.hub, "node").filter((n) => !n.revoked && !n.sandbox);
     const studio = nodes.find((n) => /studio/i.test(String(n.name))) ?? nodes[0];
@@ -188,11 +239,15 @@ for (const [view, width, height, finger] of VIEWS) {
       ["docker Work", "integration.profile_add", { integration_id: "docker", name: "Work", capability_tier: "standard" }],
       ["connect hetzner", "integration.connect", { integration_id: "hetzner-cloud", default_node: studio?.id }],
       ["hetzner Work", "integration.profile_add", { integration_id: "hetzner-cloud", name: "Work", account_label: "northfield", capability_tier: "read_only" }],
+      ...WORDED.flatMap(([id, capability_tier, more]) => [
+        [`connect ${id}`, "integration.connect", { integration_id: id, default_node: studio?.id }],
+        [`${id} Work`, "integration.profile_add", { integration_id: id, name: "Work", capability_tier, ...more }],
+      ]),
     ]) {
       const o = cmd(app.hub, name, args);
       if (o?.ok === false || o?.result?.ok === false) missed.push(`${view} seed ${what}: ${J(o).slice(0, 300)}`);
     }
-    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite", "docker", "hetzner-cloud"].includes(p.integration_id));
+    const { refused } = signInSeeded(HUB, app.hub, (p) => ["github", "buildkite", "docker", "hetzner-cloud", ...WORDED.map(([id]) => id)].includes(p.integration_id));
     if (refused.length) missed.push(`${view} sign in: ${refused.join("; ")}`);
     for (const [mode, theme] of MODES) {
       const tag = `${view}-${theme}`;
@@ -201,6 +256,7 @@ for (const [view, width, height, finger] of VIEWS) {
       await profile(app, "buildkite", "work", "Work", tag);
       await profile(app, "docker", "work", "Work", tag);
       await profile(app, "hetzner-cloud", "work", "Work", tag);
+      for (const [id] of WORDED) await profile(app, id, "work", "Work", tag);
     }
   } catch (e) {
     missed.push(`${view}: ${String(e.message ?? e).slice(0, 300)}`);
@@ -209,7 +265,8 @@ for (const [view, width, height, finger] of VIEWS) {
   }
 }
 
-writeFileSync(join(out, "lists.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed, lists }, null, 1));
+writeFileSync(join(out, "lists.json"), J({ taken: taken.map((f) => f.slice(out.length + 1)), missed, lists, blank }, null, 1));
+console.log(`blank under the list: ${Object.entries(blank).filter(([k]) => k.endsWith("phone-dark") || k.endsWith("desktop-dark")).map(([k, n]) => `${k.slice(8)} ${n}`).join(", ")}`);
 console.log(`shots: ${taken.length} taken in ${out}`);
 for (const [k, l] of Object.entries(lists)) if (!l || l.code || l.overflowX || l.items.some((i) => i.cut || Math.abs(i.off) > 1.5)) console.log(`look at ${k}: ${J(l)}`);
 if (missed.length) console.log(`shots: not taken:\n  ${missed.join("\n  ")}`);

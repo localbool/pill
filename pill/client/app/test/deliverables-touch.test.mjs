@@ -285,7 +285,7 @@ describe("the Deliverable Surface under a finger", () => {
     const code = read("deliverables/office/SpreadsheetEditor.tsx");
     assert.match(code, /<PopoverContent class=\{props\.placement === "mobile" \? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"\} side="bottom" align="start"/);
     const css = read("deliverables/office/css/sheet-po2b.css");
-    const rule = css.match(/\n\.bd \.upop\.dlv-filter-pop\.pksh\{([^}]*)\}/)?.[1] ?? "";
+    const rule = css.match(/\n\.pop\.upop\.dlv-filter-pop\.pksh\{([^}]*)\}/)?.[1] ?? "";
     for (const part of [
       "inset:auto 0 var(--kb,0px) 0 !important",
       "inline-size:100%",
@@ -301,8 +301,8 @@ describe("the Deliverable Surface under a finger", () => {
     // sheet-drag.test.mjs).
     const picker = read("design/app.css");
     assert.match(picker, /\n\.bd :is\(\.pkp,\.hp\)\.upop\.pksh::before\{content:"";display:block;width:36px;height:4px;margin:0 auto 8px;border-radius:2px;background:var\(--_sheet-grab\)\}/, "the pickers' grab, which this one matches");
-    assert.match(css, /\n\.bd \.upop\.dlv-filter-pop\.pksh::before\{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var\(--_sheet-grab\)\}/, "8px over it and 8px under, the list's own gap being 10px");
-    assert.match(css, /\n@media \(prefers-reduced-motion:no-preference\)\{\.bd \.upop\.dlv-filter-pop\.pksh:not\(\[data-settled\]\)\{animation:u-up var\(--_sheet-t,320ms\) var\(--u-ease-nav\) both\}\}/);
+    assert.match(css, /\n\.pop\.upop\.dlv-filter-pop\.pksh::before\{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var\(--_sheet-grab\)\}/, "8px over it and 8px under, the list's own gap being 10px");
+    assert.match(css, /\n@media \(prefers-reduced-motion:no-preference\)\{\.pop\.upop\.dlv-filter-pop\.pksh:not\(\[data-settled\]\)\{animation:u-up var\(--_sheet-t,320ms\) var\(--u-ease-nav\) both\}\}/);
     assert.match(read("kit/sheetDrag.ts"), /export const DELEGATED = "[^"]*, \.dlv-filter-pop\.upop\.pksh";/);
     // Wired by the shell wherever a finger can pull it (a touch screen, or once one is said or touched).
     const shell = read("shell/viewport.ts");

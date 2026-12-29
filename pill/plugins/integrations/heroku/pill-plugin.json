@@ -721,16 +721,16 @@
           ],
           "standard": [
             "Create, scale, restart and delete apps, and run code in them",
-            "Roll back releases, and promote them through pipelines",
+            "Roll back releases, and promote them",
             "Read and change config vars, secrets included",
-            "Create, reset, restore and delete databases and add-ons",
+            "Manage, reset and delete databases and add-ons",
             "Manage team members, app access, domains and certificates"
           ],
           "admin": [
             "Create, scale, restart and delete apps, and run code in them",
-            "Roll back releases, and promote them through pipelines",
+            "Roll back releases, and promote them",
             "Read and change config vars, secrets included",
-            "Create, reset, restore and delete databases and add-ons",
+            "Manage, reset and delete databases and add-ons",
             "Manage team members, app access, domains and certificates"
           ]
         }
@@ -762,16 +762,16 @@
           ],
           "standard": [
             "Create, scale, restart and delete apps, and run code in them",
-            "Roll back releases, and promote them through pipelines",
+            "Roll back releases, and promote them",
             "Read and change config vars, secrets included",
-            "Create, reset, restore and delete databases and add-ons",
+            "Manage, reset and delete databases and add-ons",
             "Manage team members, app access, domains and certificates"
           ],
           "admin": [
             "Create, scale, restart and delete apps, and run code in them",
-            "Roll back releases, and promote them through pipelines",
+            "Roll back releases, and promote them",
             "Read and change config vars, secrets included",
-            "Create, reset, restore and delete databases and add-ons",
+            "Manage, reset and delete databases and add-ons",
             "Manage team members, app access, domains and certificates"
           ]
         }

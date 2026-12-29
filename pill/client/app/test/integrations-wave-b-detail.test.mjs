@@ -335,9 +335,12 @@ const canDo = (entry, tier) => {
 
 test("Can do says what the level lets it do: the way's words, else the level's plain line, never what its key was ticked with", () => {
   assert.ok(canDo("github", "admin")().says.includes("Delete repositories and packages"));
-  assert.deepEqual(canDo("buildkite", "read_only")().says, ["Reads only"]);
-  assert.deepEqual(canDo("buildkite", "standard")().says, ["Reads and makes changes"]);
+  assert.deepEqual(canDo("kubectl", "read_only")().says, ["Reads only"]);
+  assert.deepEqual(canDo("kubectl", "standard")().says, ["Reads and makes changes"]);
   assert.deepEqual(canDo("kubectl", "admin")().says, ["Full access"]);
+  // Buildkite's key page is ticked "Pipelines, Builds: Read and Write"; its profile says what agents can do with it.
+  const buildkite = canDo("buildkite", "standard")().says;
+  assert.ok(buildkite.includes("Start, retry, cancel and unblock builds") && !buildkite.some((l) => /: Read/.test(l)));
   // Its key's own page is ticked "Read & Write"; what that lets agents do is the way's to say.
   const hetzner = canDo("hetzner-cloud", "admin")().says;
   assert.ok(hetzner.includes("Create, resize, rebuild, stop and delete servers") && !hetzner.includes("Read & Write"));
@@ -345,12 +348,13 @@ test("Can do says what the level lets it do: the way's words, else the level's p
   assert.deepEqual(canDo("vdirsyncer", "read_only")().says, []);
   assert.deepEqual(canDo("quarto", "read_only")().says, []);
   // "Reads only" under the one level "Read-only" says it twice.
-  assert.deepEqual(canDo("dependency-track", "read_only")().says, []);
+  assert.deepEqual(canDo("ashby", "read_only")().says, []);
   // Kept above what is offered now, it says what the highest level offered does.
   const standard = canDo("linear", "standard")().says;
   assert.ok(standard.includes("Comment on issues as you"));
   assert.deepEqual(canDo("linear", "admin")().says, standard);
-  assert.deepEqual(canDo("buildkite", "admin")().says, ["Reads and makes changes"]);
+  assert.deepEqual(canDo("buildkite", "admin")().says, buildkite);
+  assert.deepEqual(canDo("attio", "admin")().says, ["Reads and makes changes"]);
 });
 
 test("a profile kept under the one level offered says it cannot be used, and its button raises it through the confirm", async () => {

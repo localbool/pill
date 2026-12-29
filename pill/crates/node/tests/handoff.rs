@@ -366,6 +366,55 @@ async fn a_refused_drain_keeps_its_slot_and_a_restart_loses_what_drained() {
     node.stop();
 }
 
+/// A turn of `thread` in `harness` that is to run in its Isolated VM.
+async fn isolated_turn(hub: &Hub, thread: &ThreadId, text: &str, harness: &str, handoff: Option<HandoffPayload>) -> pill_proto::wire::Applied {
+    let (id, mut frame) = hub.turn_frame(thread, text, None);
+    if let HubFrame::StartTurn(order) = &mut frame {
+        order.harness = Some(harness.to_owned());
+        order.auth = Some(TurnAuth::Account { grant: None });
+        order.slot_id = Some(pill_proto::wire::foreground_slot(harness));
+        order.generation = handoff.as_ref().map(|h| h.generation);
+        order.handoff = handoff;
+        order.isolated = Some(serde_json::from_value(serde_json::json!({ "key": thread })).unwrap());
+    }
+    hub.order(&id, &frame).await
+}
+
+/// One harness runs in an Isolated VM at a time: a thread that goes there never
+/// leaves one draining as it moves to another (refused, its slot kept as the
+/// foreground). One it left draining on the machine is ended as it goes in, not
+/// waited for: only one in the VM itself would hold it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_harness_drains_beside_another_in_an_isolated_vm() {
+    let (_scratch, hub, mut node, thread, done) = holding("handoff-drain-isolated").await;
+    let applied = isolated_turn(&hub, &thread, "Go on in Devin, in the VM", "devin", Some(draining(7, STAND_IN, "devin"))).await;
+    let why = applied.error.unwrap_or_default();
+    assert!(!applied.ok && why.contains("only one harness can run in a VM at a time") && why.contains("goes on in devin"), "{why}");
+    let kept = hub.wait("the slot kept", SOON, |seen| seen.slot_drained.iter().find(|frame| frame.thread == thread && frame.kept).cloned()).await;
+    assert_eq!((kept.slot_id.as_str(), kept.generation), ("fg:mock", 7));
+    assert_eq!(harness_of(&node, &thread), STAND_IN, "the thread stays where it was");
+    assert_ne!(state_of(&node, &thread, "fg:mock").as_deref(), Some("draining"));
+    assert_eq!(hub.seen(|seen| said_state(seen, &thread)), Some((pill_proto::wire::LiveState::Warm, true)), "its work goes on");
+
+    // Left draining on the machine, by a thread whose move into a VM then
+    // failed before it was settled there.
+    let _ = turn(&hub, &thread, "Go on in Devin", "devin", Some(draining(9, STAND_IN, "devin")), None).await;
+    hub.wait("the slot left draining", SOON, |_| (state_of(&node, &thread, "fg:mock").as_deref() == Some("draining")).then_some(())).await;
+    hub.turns_ended(&thread, 2, SOON).await;
+    let isolated = node.data.join("vm").join("isolated");
+    std::fs::create_dir_all(&isolated).unwrap();
+    std::fs::write(isolated.join(thread.as_str()), b"").unwrap();
+    // (This machine has no VM to run the turn in: that is what it is refused
+    // for.)
+    let applied = isolated_turn(&hub, &thread, "Now in the VM", "devin", None).await;
+    let why = applied.error.unwrap_or_default();
+    assert!(!applied.ok && !why.contains(pill_proto::wire::DRAIN_CAP_REFUSED) && why.contains("Isolated VM"), "{why}");
+    hub.wait("the slot ended", SOON, |seen| seen.slot_drained.iter().any(|frame| frame.thread == thread && !frame.kept).then_some(())).await;
+    assert!(!done.exists(), "its work was waited for");
+    assert_ne!(state_of(&node, &thread, "fg:mock").as_deref(), Some("draining"));
+    node.stop();
+}
+
 /// The agent's replies in the thread's list, in order.
 fn replies(seen: &Seen, thread: &ThreadId) -> Vec<String> {
     seen.list(thread).iter().filter_map(|piece| match &piece.entry {

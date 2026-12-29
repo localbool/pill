@@ -33,8 +33,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pill_proto::transcript::{EntryBody, MessageFrom};
 use pill_proto::wire::{EntryFrame, TurnMark, TurnOutcome};
 use pill_proto::{
-    untrusted, Actor, AssistantNoteId, AssistantNoteListArgs, AssistantNoteRow, AssistantNoteScope, AssistantNoteStatus, ChannelAddress, Contact, ContactId, MemberRole, Millis, Revision, SentMessage, Thread, ThreadId, ThreadOrigin,
-    ThreadState, Tier, REDACTED_RECORD_TEXT,
+    untrusted, Actor, Address, AssistantNoteId, AssistantNoteListArgs, AssistantNoteRow, AssistantNoteScope, AssistantNoteStatus, ChannelAddress, Contact, ContactId, MemberRole, Millis, Revision, SentMessage, Thread, ThreadId, ThreadOrigin,
+    ThreadState, Tier, REDACTED_RECORD_TEXT, SENT_MOST,
 };
 use pill_record::{HiveSibling, HiveView, RecordStore, SqliteStore, StoreError};
 
@@ -159,7 +159,17 @@ fn address(kind: Option<&str>, at: &str) -> ChannelAddress {
 
 /// Whether `contact` is reached at `to` on `channel`.
 fn reached_at(contact: &Contact, channel: &str, to: &ChannelAddress) -> bool {
-    contact.addresses.iter().any(|at| at.channel == channel && (at.kind.as_deref() == Some("group_id")) == (to.kind == "group_id") && pill_proto::same_handle(&address(at.kind.as_deref(), &at.address), to))
+    among(&contact.addresses, channel, to)
+}
+
+/// Whether a message to `to` on `channel` went to the owner: at an address
+/// of his contact's, or his own on one of his lines.
+fn to_the_owner(view: &HiveView, channel: &str, to: &ChannelAddress) -> bool {
+    among(&view.owners_own, channel, to) || view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, channel, to))
+}
+
+fn among(addresses: &[Address], channel: &str, to: &ChannelAddress) -> bool {
+    addresses.iter().any(|at| at.channel == channel && (at.kind.as_deref() == Some("group_id")) == (to.kind == "group_id") && pill_proto::same_handle(&address(at.kind.as_deref(), &at.address), to))
 }
 
 /// A name as it is quoted: one line, safe, short.
@@ -226,7 +236,7 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
 fn to_its_own(view: &HiveView, sibling: &HiveSibling, sent: &SentMessage) -> bool {
     match &sibling.contact {
         Some(contact) => reached_at(contact, &sent.channel, &sent.to),
-        None => view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, &sent.channel, &sent.to)),
+        None => to_the_owner(view, &sent.channel, &sent.to),
     }
 }
 
@@ -310,14 +320,24 @@ fn from_a_line(entry: &EntryBody) -> bool {
 
 /// When anyone a contact's turn may be told nothing of spoke since `back`,
 /// or was written to, as spans of time: in their own conversations
-/// ([`HiveView::walled`]), and in the owner's. What cannot be read, or not
-/// all of it, counts as spoken throughout.
+/// ([`HiveView::walled`]), and in the owner's, from which his assistant may
+/// write to anyone. A conversation that cannot be read counts as spoken in
+/// throughout; one with more said, or sent, since `back` than is looked
+/// through, as spoken in up to where what was looked through begins.
 fn walled_spoke(transcripts: &Transcripts, view: &HiveView, back: Millis) -> Vec<(Millis, Millis)> {
     let mut spans: Vec<(Millis, Millis)> = Vec::new();
     let mut read = |id: &ThreadId, counts: &dyn Fn(&EntryBody) -> bool| match transcripts.said_since(id, back, false, SAID_MOST, WALLED_SCAN_MOST) {
         Ok(pieces) => {
             if let Some(first) = pieces.first().filter(|_| pieces.len() == SAID_MOST) {
                 spans.push((back, first.at));
+            }
+            // After what was said is read: what came since only moves it on.
+            match transcripts.unscanned_at(id, WALLED_SCAN_MOST) {
+                Ok(at) => spans.extend(at.filter(|at| *at >= back).map(|at| (back, at))),
+                Err(why) => {
+                    eprintln!("pill-hub: how far {id} was read could not be told, so the owner's assistant's answers are left out of a contact's pulse: {why}");
+                    spans.push((back, Millis::MAX));
+                }
             }
             spans.extend(pieces.iter().filter(|piece| piece.entry.as_ref().is_some_and(counts)).map(|piece| (piece.at, piece.at)));
         }
@@ -326,7 +346,7 @@ fn walled_spoke(transcripts: &Transcripts, view: &HiveView, back: Millis) -> Vec
             spans.push((back, Millis::MAX));
         }
     };
-    let mut walled: Vec<(Millis, &Thread)> = view.walled.iter().map(|row| (transcripts.view(&row.id).map_or(0, |seen| if seen.turn_open { Millis::MAX } else { seen.last_at.unwrap_or(0) }), row)).collect();
+    let mut walled: Vec<(Millis, &Thread)> = view.walled.iter().map(|row| (transcripts.last_said(&row.id).map_or(0, |(at, open)| if open { Millis::MAX } else { at }), row)).collect();
     walled.sort_by_key(|(last, row)| (std::cmp::Reverse(*last), row.id.clone()));
     for (_, row) in walled.iter().take(SIBLINGS_MOST) {
         read(&row.id, &from_a_line);
@@ -341,8 +361,18 @@ fn walled_spoke(transcripts: &Transcripts, view: &HiveView, back: Millis) -> Vec
     }
     // Past the most read, each as if it had spoken up to its last word.
     spans.extend(walled.iter().skip(SIBLINGS_MOST).map(|(last, _)| (back, *last)));
-    spans.extend(view.walled.iter().flat_map(|row| &row.sent).filter_map(|sent| sent.at).filter(|at| *at >= back).map(|at| (at, at)));
+    spans.extend(view.walled.iter().flat_map(|row| wrote_to(row, back, |_| true)));
+    let in_view = |sent: &SentMessage| to_the_owner(view, &sent.channel, &sent.to) || view.contacts.values().any(|c| reached_at(c, &sent.channel, &sent.to));
+    spans.extend(view.siblings.iter().filter(|sibling| sibling.contact.is_none()).flat_map(|sibling| wrote_to(&sibling.row, back, |sent| !in_view(sent))));
     spans
+}
+
+/// When `row` sent a message `counts` holds for since `back`, as
+/// [`walled_spoke`] tells it: its newest [`SENT_MOST`] are all that is kept
+/// of what it sent.
+fn wrote_to(row: &Thread, back: Millis, counts: impl Fn(&SentMessage) -> bool) -> Vec<(Millis, Millis)> {
+    let unkept = row.sent.first().filter(|_| row.sent.len() >= SENT_MOST).and_then(|first| first.at).filter(|at| *at >= back).map(|at| (back, at));
+    row.sent.iter().filter(|sent| counts(sent)).filter_map(|sent| sent.at).filter(|at| *at >= back).map(|at| (at, at)).chain(unkept).collect()
 }
 
 /// What was said in one conversation since `since`, oldest first, and how
@@ -467,8 +497,8 @@ fn said_in(transcripts: &Transcripts, view: &HiveView, sibling: &HiveSibling, si
             answers.push(Line { at, seq: None, who: "You".to_owned(), text });
         }
     }
-    // The whole conversation is looked through for a purge's marker: only
-    // where there is something it would keep back.
+    // The whole conversation is looked through for a purge's marker, the
+    // first time: only where there is something it would keep back.
     if !answers.is_empty() && !bounded && !transcripts.holds_redactions(&row.id)? {
         lines.extend(answers);
     }
@@ -627,11 +657,10 @@ fn read(store: &SqliteStore, transcripts: &Transcripts, row: &Thread, last: Opti
     // then, may be in what the owner was answered since.
     let back = since - RECENT_MS;
     let spoke: std::cell::RefCell<HashMap<ThreadId, (Millis, bool)>> = std::cell::RefCell::default();
-    let live = |id: &ThreadId| match transcripts.view(id) {
-        Some(view) => {
-            let at = view.last_at.unwrap_or(0);
-            spoke.borrow_mut().insert(id.clone(), (at, view.turn_open || at >= since));
-            view.turn_open || at >= back
+    let live = |id: &ThreadId| match transcripts.last_said(id) {
+        Some((at, open)) => {
+            spoke.borrow_mut().insert(id.clone(), (at, open || at >= since));
+            open || at >= back
         }
         None => false,
     };
@@ -639,10 +668,13 @@ fn read(store: &SqliteStore, transcripts: &Transcripts, row: &Thread, last: Opti
     let spoke = spoke.into_inner();
     let runs = |sibling: &HiveSibling| sibling.row.state == ThreadState::Running;
     let last_said = |sibling: &HiveSibling| spoke.get(&sibling.row.id).copied().unwrap_or((0, false));
-    view.siblings.retain(|sibling| runs(sibling) || last_said(sibling).1);
+    let lately = |sibling: &HiveSibling| runs(sibling) || last_said(sibling).1;
+    // From all of the owner's chats, one quiet since a while before too: its
+    // assistant may have written from there to someone out of view.
+    let walled = if !view.owners && view.siblings.iter().any(|sibling| sibling.contact.is_none() && lately(sibling)) { walled_spoke(transcripts, &view, back) } else { Vec::new() };
+    view.siblings.retain(lately);
     // Those that run now first, then the last to say something.
     view.siblings.sort_by_key(|sibling| (!runs(sibling), std::cmp::Reverse(last_said(sibling).0), sibling.row.id.clone()));
-    let walled = if !view.owners && view.siblings.iter().any(|sibling| sibling.contact.is_none()) { walled_spoke(transcripts, &view, back) } else { Vec::new() };
     view.siblings.truncate(SIBLINGS_MOST);
 
     let mut note = AssistantPulseSent { at: now, rev, last_transcript_at: last.map_or(0, |last| last.last_transcript_at), ..AssistantPulseSent::default() };

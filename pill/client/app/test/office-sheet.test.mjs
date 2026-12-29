@@ -450,9 +450,9 @@ test("Step 4b: filtered stats count shown rows only; Arabic text starts right; r
   assert.match(css, /\.dlv-grid td\{scroll-margin-inline:48px 24px;scroll-margin-block-end:24px\}/);
   assert.doesNotMatch(css, /scroll-margin-top|scroll-margin-block:/, "sheet.css owns scroll-margin-top");
   const focus = readFileSync(resolve(HERE, "../src/design/no-focus-outline.css"), "utf8");
-  const selected = focus.indexOf(".dlv-grid td[aria-selected=true]:is(:focus,:focus-visible)");
+  const noted = focus.indexOf(".dlv-grid td.is-noted:is(:focus,:focus-visible)");
   const refused = focus.indexOf(".dlv-grid td.is-invalid:is(:focus,:focus-visible){outline:2px solid #B42318 !important");
-  assert.ok(selected >= 0 && refused > selected, "the refused cell's rule follows the selection's, at the same weight");
+  assert.ok(noted >= 0 && refused > noted, "the refused cell's rule follows the noted one's, at the same weight");
 });
 
 test("Extra Round 1: hidden rows are not drawn; filter rows are read apart; wrapped text wraps; IronCalc warms", () => {

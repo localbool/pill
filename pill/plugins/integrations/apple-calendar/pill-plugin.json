@@ -216,7 +216,19 @@
       "list",
       "-o",
       "json"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "See calendars, events and invitations",
+        "Search events, and see when you're free"
+      ],
+      "standard": [
+        "See calendars, and search events",
+        "Add, change and delete events",
+        "Create and rename calendars",
+        "Invite people as you"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

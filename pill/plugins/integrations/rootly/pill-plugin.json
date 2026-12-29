@@ -57,6 +57,18 @@
     "test_mcp_tool": {
       "name": "get_current_user",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "See incidents, alerts and retrospectives",
+        "See services, on-call schedules and escalation policies"
+      ],
+      "standard": [
+        "See incidents, alerts, services and retrospectives",
+        "Create, update, resolve and delete incidents and alerts",
+        "Change on-call schedules and escalation policies",
+        "No more than its key allows"
+      ]
     }
   },
   "triggers_policy": "enabled",

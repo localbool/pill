@@ -40,7 +40,7 @@ import { SealedSecretField } from "./secretField";
 import type { SealedSecretFieldHandle } from "./secretField";
 import { sameSources } from "./profileImport";
 import type { ImportSource } from "./profileImport";
-import type { Act, FlowPhase, Setup } from "./SetupSheet";
+import type { Act, FlowPhase, LevelNote, Setup } from "./SetupSheet";
 import type { Entry, RawWay, SetupStepItem } from "./types";
 import type { ConnectedBy, ConnectedRoute } from "./catalog";
 import { hasFeature } from "../../features";
@@ -362,7 +362,6 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
         way={way}
         first={first}
         guide={opts.guide}
-        guided={opts.guided}
         ways={x.ways}
         name={x.entry.name}
         who={x.who}
@@ -381,8 +380,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
   return {
     el,
     has,
-    /** "Can do" after the inputs, only where they do not draw it themselves: asked once, never twice. */
-    can: () => (perms ? null : x.Can()),
+    /** "Can do" after the inputs, only where they do not draw it themselves: asked once, never twice. Its note stands here either way. */
+    can: (note?: LevelNote) => (!perms ? x.Can({ note }) : note ? <Show when={x.level() === note.level}>{note.draw()}</Show> : null),
     check: () => !form || form.check(),
     secrets: () => form?.secrets() ?? {},
     clear: () => form?.clear(),
@@ -1464,6 +1463,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const who = cli ? x.who : x.vendor;
   const out = () => t("settingsInline.setupKinds.signRanOut2");
   const lost = () => t("settingsInline.setupKinds.pillCouldNotReachHub");
+  /** Under Read-only, where Pill alone holds it. A profile signed in again draws no Can do row, so has nothing for it to qualify. */
+  const readOnlyNote: LevelNote | undefined =
+    !cli && !x.again && toolAnnotationsReadOnly(x.way) ? { level: "read_only", draw: () => <p class="u-field-h um-int-ro-note">{t("settingsInline.setupKinds.signMayAskWriteAccess")}</p> } : undefined;
   const [started, setStarted] = createSignal<RemoteMcpOauthStarted | null>(null, { ownedWrite: true });
   const [pasting, setPasting] = createSignal(false, { ownedWrite: true });
   const [pasted, setPasted] = createSignal("", { ownedWrite: true });
@@ -2121,11 +2123,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             <Redirects />
           </Show>
           <div class="um-int-can-wrap">
-            {f.can()}
-            {/* A profile signed in again draws no Can do row, so nothing here for the line to qualify. */}
-            <Show when={!cli && !x.again && toolAnnotationsReadOnly(x.way) && x.level() === "read_only"}>
-              <p class="u-field-h um-int-ro-note">{t("settingsInline.setupKinds.signMayAskWriteAccess")}</p>
-            </Show>
+            {f.can(readOnlyNote)}
           </div>
         </>
       }

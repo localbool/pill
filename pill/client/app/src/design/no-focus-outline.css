@@ -82,7 +82,6 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
 
 /* State outlines on elements that take the focus (a sheet's cells, a note's marker): kept while focused, as
    deliverables.css draws them. */
-.dlv-grid td[aria-selected=true]:is(:focus,:focus-visible){outline:1px solid #3A6DB8 !important}
 .dlv-grid td.is-noted:is(:focus,:focus-visible){outline:2px solid #121311 !important}
 /* A cell whose entry its list rule refused keeps its red mark while focused (PO-2B). */
 .dlv-grid td.is-invalid:is(:focus,:focus-visible){outline:2px solid #B42318 !important;outline-offset:-2px !important}

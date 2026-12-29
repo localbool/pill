@@ -12,7 +12,7 @@
   "about": "Finds restaurants, shops and venues near any address, with ratings, phone numbers and photos.",
   "tags": ["places", "maps", "restaurants", "venues", "hours", "directions", "reviews", "nearby", "local", "cafes", "shops"],
   "setup_url": "https://developers.google.com/maps/documentation/places/web-service/get-api-key",
-  "setup_note": "In Google Cloud, turn on Places API (New) and Routes API, then create an API key restricted to them.",
+  "setup_note": "In Google Cloud, turn on Places API (New) and Routes API.",
   "category": "everyday_personal",
   "subcategory": "health_rides",
   "tier": "open_source_cli",
@@ -67,7 +67,7 @@
         "env": "GOOGLE_PLACES_API_KEY",
         "label": "API key",
         "create_url": "https://console.cloud.google.com/apis/credentials",
-        "create_note": "Create credentials, then API key. Under API restrictions, pick Places API (New) and Routes API.",
+        "create_note": "Create credentials, then API key. Under API restrictions, pick the two below.",
         "permissions": {
           "read_only": ["Places API (New)", "Routes API"]
         },
@@ -76,7 +76,14 @@
         "pattern": "^AIza[0-9A-Za-z_-]{35}$"
       }
     ],
-    "test_args": ["autocomplete", "coffee", "--limit=1", "--json"]
+    "test_args": ["autocomplete", "coffee", "--limit=1", "--json"],
+    "permissions": {
+      "read_only": [
+        "Find places near an address, with hours and ratings",
+        "Read reviews and see photos",
+        "Get routes and directions"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

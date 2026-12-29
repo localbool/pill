@@ -34,15 +34,6 @@
     "regulatory-compliance"
   ],
   "setup_url": "https://www.govinfo.gov/api-signup",
-  "setup_note": "Sign up for a free api.data.gov key; it arrives by email right away.",
-  "setup_steps": [
-    {
-      "text": "Open the sign-up page, enter your name and email, and copy the key it shows."
-    },
-    {
-      "text": "Paste the key here. Pill sends it only to api.govinfo.gov."
-    }
-  ],
   "tips": [
     {
       "title": "Searches go to GPO",
@@ -161,15 +152,22 @@
         "env": "GOVINFO_API_KEY",
         "label": "API key",
         "create_url": "https://www.govinfo.gov/api-signup",
-        "create_note": "Enter a name and email; the api.data.gov key is shown on the page and emailed.",
+        "create_note": "Enter a name and email; the free api.data.gov key is shown on the page and emailed.",
         "placeholder": "40 letters and digits",
-        "hint": "A free api.data.gov key. One key works across GovInfo and other api.data.gov services."
+        "hint": "An api.data.gov key you already have works too."
       }
     ],
     "test_args": [
       "--protocol",
       "legacy"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Search US federal laws, regulations and bills",
+        "Search the Federal Register",
+        "See a document's details and download links"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

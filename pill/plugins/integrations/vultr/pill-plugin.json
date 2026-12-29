@@ -12,7 +12,6 @@
   "about": "Bills servers by the hour in many regions, with snapshots, private networks and Kubernetes alongside.",
   "tags": ["cloud", "servers", "vultr", "vps", "bare-metal", "firewalls", "dns"],
   "setup_url": "https://my.vultr.com/settings/#settingsapi",
-  "setup_note": "Under Account, API, enable the API and copy your personal access token.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
@@ -61,11 +60,19 @@
         "env": "VULTR_API_KEY",
         "label": "Personal access token",
         "create_url": "https://my.vultr.com/settings/#settingsapi",
-        "create_note": "Account, API: enable the API, then copy the token. Restrict it to your node's IP if you can.",
-        "hint": "Vultr's API key reaches everything its user may; use a sub-user with only the permissions agents need."
+        "create_note": "Account, API: enable the API, then copy the token. If you can, restrict it to the IP of the machine under Runs on.",
+        "hint": "It reaches everything its user may; use a sub-user with only the permissions agents need."
       }
     ],
-    "test_args": ["account", "info", "-o", "json"]
+    "test_args": ["account", "info", "-o", "json"],
+    "permissions": {
+      "standard": [
+        "Create, resize, reinstall and delete servers",
+        "Change block storage, snapshots and Kubernetes clusters",
+        "Change firewalls, private networks and DNS",
+        "No more than its key's user may do"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

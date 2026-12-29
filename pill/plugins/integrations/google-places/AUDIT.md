@@ -74,6 +74,7 @@ None. The source has no telemetry, analytics or update-check code, and no host b
 - `create_url` `https://console.cloud.google.com/apis/credentials`: HTTP 302 to Google sign-in, continuing back to the same page (checked 2026-12-14). This is upstream's own documented step (`docs/api-key-setup.md`, "APIs & Services → Credentials").
 - `setup_url` `https://developers.google.com/maps/documentation/places/web-service/get-api-key`: HTTP 200.
 - The vendor's label is "API key". `permissions.read_only` names the two API restrictions upstream recommends: "Places API (New)" and "Routes API".
+- `setup_note` says to turn those two APIs on, which the form says nowhere else. Restricting the key to them is said at its link.
 - `pattern` `^AIza[0-9A-Za-z_-]{35}$` is the shape of a Google API key.
 
 ### `test_args`

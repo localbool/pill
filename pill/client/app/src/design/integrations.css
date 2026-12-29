@@ -989,12 +989,27 @@ html[data-u-at="phone"] .um-int-setup .um-int-adopt > .um-int-adopt-go.u-btn {
 .um-int-can-wrap:empty {
   display: none;
 }
-.um-int-can-wrap > .u-field-h {
+.um-int-can-wrap .u-field-h {
   margin: 0;
 }
+/* What stands under a choice of level (`LevelRoom`): every level's in the one place, so it is as tall as the tallest at
+   any of them, and the choice over it stays where it is as it is made. */
+.um-int-room {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-self: stretch;
+  min-width: 0;
+}
+.um-int-room > div {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.um-int-room > .um-int-room-x {
+  visibility: hidden;
+}
 /* Under a list of what the level does, as far as the list stands from its choice: a note on the list, not its last line. */
-.um-int-can-wrap > :has(> .um-int-scopes) + .um-int-ro-note {
-  margin-top: 6px;
+.um-int-room > div > .um-int-scopes + .um-int-ro-note {
+  margin-top: 12px;
 }
 .um-int-v {
   margin: 0;
@@ -1021,7 +1036,7 @@ html[data-u-at="phone"] .um-int-f > :is(.u-seg, .u-select) {
   font: var(--u-t-ui);
 }
 /* Under the level's choice, twice the field's own gap: the list is what the choice says, never crowded by it. */
-.um-int-f > .um-int-scopes {
+.um-int-f > .um-int-room {
   margin-top: 6px;
 }
 /* A long one wraps inside its step on a phone (Zoom's `cloud_recording:read:list_user_recordings`). */

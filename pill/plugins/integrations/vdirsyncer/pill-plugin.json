@@ -132,7 +132,13 @@
             "scope_mismatch_hint": "Apple refused Email's address or password here. Use the email you sign in to your Apple Account with, and a new app-specific password."
           }
         ],
-        "test_args": ["--version"]
+        "test_args": ["--version"],
+        "permissions": {
+          "standard": [
+            "Read, add, change and delete calendar events",
+            "Read, add, change and delete contacts"
+          ]
+        }
       },
       {
         "id": "google",
@@ -242,7 +248,13 @@
             "scope_mismatch_hint": "Fastmail refused Email's app password here: it may allow mail alone. Make a new one with access to Calendars and Contacts."
           }
         ],
-        "test_args": ["--version"]
+        "test_args": ["--version"],
+        "permissions": {
+          "standard": [
+            "Read, add, change and delete calendar events",
+            "Read, add, change and delete contacts"
+          ]
+        }
       },
       {
         "id": "nextcloud",
@@ -272,7 +284,13 @@
             "create_note": "Under Devices & sessions, choose Create new app password."
           }
         ],
-        "test_args": ["--version"]
+        "test_args": ["--version"],
+        "permissions": {
+          "standard": [
+            "Read, add, change and delete calendar events",
+            "Read, add, change and delete contacts"
+          ]
+        }
       },
       {
         "id": "custom",
@@ -310,7 +328,13 @@
             "label": "Password"
           }
         ],
-        "test_args": ["--version"]
+        "test_args": ["--version"],
+        "permissions": {
+          "standard": [
+            "Read, add, change and delete calendar events",
+            "Read, add, change and delete contacts"
+          ]
+        }
       }
     ]
   },

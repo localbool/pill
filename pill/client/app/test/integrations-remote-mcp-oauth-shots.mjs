@@ -413,7 +413,7 @@ const READ_ONLY_ON = `(() => { const on = [...document.querySelectorAll('.u-shee
  * client ID): those scopes and no more. The list alone is read, so its setup steps may name any scope.
  */
 const ZOOM_READS = ["meeting:read:search", "meeting:read:assets", "cloud_recording:read:list_user_recordings", "cloud_recording:read:content"];
-const ZOOM_LIST = `(() => { const said = [...document.querySelectorAll('.u-sheet .um-int-scopes li')].map((l) => l.textContent.trim()).join(', '); return said === ${J(ZOOM_READS.join(", "))} ? [] : ['the scopes to add are "' + said + '"']; })()`;
+const ZOOM_LIST = `(() => { const said = [...document.querySelectorAll('.u-sheet .um-int-scopes li')].filter((l) => !l.closest('[aria-hidden="true"]')).map((l) => l.textContent.trim()).join(', '); return said === ${J(ZOOM_READS.join(", "))} ? [] : ['the scopes to add are "' + said + '"']; })()`;
 /** Those pictured with their Details open too, and what the hub said that they show. */
 const DETAILED = { "f-too-long": "answered with more than 8388608 bytes", "f-read-only": "a Read-only sign-in is not kept" };
 /** Opens the failure's Details; false where it has none. */

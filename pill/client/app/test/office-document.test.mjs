@@ -343,6 +343,42 @@ test("the real drawing engine: no alignment said is none, a list item brings its
   assert.equal(edited.styles, facts.styles);
 });
 
+test("the real engines: a Word symbol (`w:sym`) is a mark of its own, never a letter of the words; an edit beside it keeps it", async () => {
+  const { Engine } = await import("@p10node/office-engine/core");
+  const { docxOf, para: p, section, symbol, words } = await import("./docx-fixture.mjs");
+  const { zipEntries } = await import("./zip.mjs");
+  const glue = await import(pathToFileURL(resolve(OFFICE, "wasm/pill_office_wasm.js")).href);
+  glue.initSync({ module: readFileSync(resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm")) });
+  const TICK = symbol("Wingdings", "F0FC", '<w:color w:val="1F7A3D"/>');
+  const bytes = docxOf(p(words("Shipped ") + TICK + words(" on Friday")) + p(symbol("Symbol", "F0B7")) + p(words("After")) + section(11906, 16838), Buffer.alloc(0));
+  const drawn = [];
+  const engine = new Engine((event, data) => event === "docx:blocks" && drawn.push(...data));
+  try {
+    await engine.open(bytes.slice().buffer, { name: "symbols.docx" });
+    await engine.call("docx.start");
+  } finally {
+    engine.dispose();
+  }
+  const blocks = glue.inspect_document(bytes).document.blocks;
+  const aligned = M.alignBlocks(blocks, drawn);
+  // Every paragraph is matched, the one after a symbol and one that is nothing else too, and draws its words' own runs.
+  assert.deepEqual(blocks.map((b) => b.text), ["Shipped  on Friday", "", "After"]);
+  assert.ok(aligned.every(Boolean), JSON.stringify(aligned));
+  // The symbol: its font, its code and its colour, apart from the words. Read as text ("\u00FC"), it would be a stray
+  // letter in them, and its paragraph matched to nothing.
+  const marks = aligned.map((b) => b.runs.filter((r) => r.t !== "text"));
+  assert.deepEqual(marks.map((m) => m.map((r) => [r.t, r.sym])), [[["ref", { font: "Wingdings", char: "F0FC" }]], [["ref", { font: "Symbol", char: "F0B7" }]], []]);
+  assert.equal(marks[0][0].s.color, "#1f7a3d");
+  // Edit does not draw it yet: only the words.
+  assert.deepEqual(aligned.map((b) => M.shownRuns(b).map((r) => r.text)), [["Shipped ", " on Friday"], [], ["After"]]);
+  // Typed on either side of it, or formatted across it: still there, as written. Never deleted along with words.
+  const xml = (b) => zipEntries(b).find((e) => e.name === "word/document.xml").data.toString("utf8");
+  const range = (start, end, expect_text, new_text) => ({ op: "docx_replace_text_range", block_index: 0, start, end, expect_text, new_text });
+  for (const op of [range(0, 7, "Shipped", "Sent"), range(8, 8, "", "it"), range(18, 18, "", " noon"), { op: "docx_set_run_format", block_index: 0, expect_text: "Shipped  on Friday", format: { italic: true } }])
+    assert.ok(xml(glue.apply_operations(bytes, JSON.stringify([op]))).includes('<w:sym w:font="Wingdings" w:char="F0FC"/>'), JSON.stringify(op));
+  assert.throws(() => glue.apply_operations(bytes, JSON.stringify([range(4, 12, "ped  on ", "")])), (e) => e.code === "unsupported");
+});
+
 test("an edit draws again only what it changed: every block that reads as it did is the same object, in both engines' answers", async () => {
   const { Engine } = await import("@p10node/office-engine/core");
   const F = await import("./docs-rtl-fixture.mjs");

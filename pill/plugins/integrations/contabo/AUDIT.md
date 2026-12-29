@@ -96,7 +96,7 @@ One poll. No webhook.
 
 ## Levels
 
-Contabo API users are scoped by roles (`apiPermission`, `resourcePermission` with tags) in the Customer Control Panel, not by token. `capability_tiers` is `["standard"]`; the sign-in hint points the member at a separate API user with only the roles agents need.
+Contabo API users are scoped by roles (`apiPermission`, `resourcePermission` with tags) in the Customer Control Panel, not by token. `capability_tiers` is `["standard"]`; the API user's hint points the member at a separate API user with only the roles agents need. The Client ID, Client Secret and API password come from one page, whose step says its first input's `create_note` alone, so the Client ID's names all three and says to set an API password. There is no `setup_note`.
 
 ## Agent-managed nodes
 

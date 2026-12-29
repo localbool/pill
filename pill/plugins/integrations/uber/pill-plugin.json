@@ -8,7 +8,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Ride fares, bookings, live trips and receipts",
-  "about": "Every ride request shows its fare first and waits for your confirmation before a car is booked.",
+  "about": "Compares live fares, and books and cancels rides as you: agents are told to show the fare and ask first.",
   "tags": [
     "rides",
     "travel",
@@ -107,6 +107,19 @@
     ],
     "test_json_match": {
       "result.signedIn": true
+    },
+    "permissions": {
+      "read_only": [
+        "Compare fares, and follow a ride in progress",
+        "See your trips, receipts and saved places",
+        "See your balance, promotions and Eats orders"
+      ],
+      "standard": [
+        "Book and cancel rides: agents are told to show the fare and ask first",
+        "Compare fares, and follow a ride in progress",
+        "See your trips, receipts and saved places",
+        "See your balance, promotions and Eats orders"
+      ]
     }
   },
   "triggers_policy": "enabled",
@@ -275,7 +288,7 @@
       "uber trips list --json"
     ],
     "safety_notes": [
-      "`rides request` and `rides cancel` only preview; booking or cancelling needs `--confirm <token>` from that exact preview, once the member has asked for it.",
+      "`rides request` and `rides cancel` only preview. Show the member that preview, with its fare, and ask first; once they agree, book or cancel with `--confirm <token>` from that exact preview.",
       "Bare `uber status` is blocked: it probes Eats and opens a headed browser. Use `uber rides status --json`.",
       "If `uber killswitch` is on, leave it on and tell the member.",
       "\"Keychain did not answer\" or \"Keychain read failed\" means the Mac's Keychain was slow, locked or refused: nothing was changed and the sign-in is intact. Retry once after a short wait, then ask the member to unlock their Mac; never run `uber login` or `uber logout` to work around it."

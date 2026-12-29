@@ -44,7 +44,7 @@ Strategy `npm`: Pill installs exactly `@figma/code-connect@2.2.0` with install s
 ## Network, sign-in and profiles
 
 - `permissions.network`: `api.figma.com`. Calls the Figma REST API only.
-- `auth.flow: api_key_guided`. The token reaches the CLI only as `FIGMA_ACCESS_TOKEN`, which the CLI reads natively; the `--token` flag is never used, so the secret is never in argv. **Setup does not validate the token.** Code Connect has no read-only identity call. `test_args` is `publish --dry-run`, which in an empty folder exits 0 even with a bogus token (checked live), so it only proves the CLI runs. `setup_note` says so. A hub-side check (`GET /v1/me` with the token) is a tracked follow-up.
+- `auth.flow: api_key_guided`. The token reaches the CLI only as `FIGMA_ACCESS_TOKEN`, which the CLI reads natively; the `--token` flag is never used, so the secret is never in argv. **Setup checks the token with Figma itself, not with the CLI.** Code Connect has no read-only identity call, and `test_args` (`publish --dry-run`) exits 0 in an empty folder even with a bogus token (checked live). So the hub's site check (`SITE_CHECKS`, `crates/hub/src/integrations.rs`) takes its place and sends the token to `GET https://api.figma.com/v1/me`. A dead token fails there. A live one passes, also where Figma answers 403 for a scope `/v1/me` wants and Pill never asks for, so a missing scope shows only on first use; the sheet lists the scopes for each level.
 - Profiles: `xdg_env`, `multi_profile: true`. Several Figma accounts can be kept apart; each profile has its own token and XDG folders.
 
 ## `./.env` and the working folder (2026-12-18)
@@ -93,7 +93,7 @@ Run in a sandbox on a `git archive` of the commit that carries this file:
 
 ## Known gaps and follow-ups
 
-- Token validation at setup: see Network, sign-in and profiles; hub-side `GET /v1/me` check is a tracked follow-up.
+- Token validation at setup: closed by the hub's `GET /v1/me` check (see Network, sign-in and profiles). It does not prove the token's scopes.
 - `-a/--api-url` and `-t/--token` as caller flags: closed by `runtime.blocked_flags` (see Blocked flags).
 - `./.env` in the working folder: closed by the `home/.env` seed (see `./.env` and the working folder).
 - Project parsers running with the token (`custom` `parserCommand`, `compose` gradlew, `swift run`): closed by blocking `connect migrate` and `connect unpublish` (see Project parsers and the token). What stays:

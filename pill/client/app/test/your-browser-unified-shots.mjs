@@ -5,6 +5,7 @@
 // and goes on, and writes `shots.json` beside the pictures (what each was taken at, overflow and the chips' heights).
 //
 //   CHROME=… node test/your-browser-unified-shots.mjs <folder>
+//   SHOTS_NAMES=sheet-dia-standard,sheet-dia-readonly   those states alone
 //
 // The demo's Studio server says it is a Mac (`studioOs`), so Dia is offered; its checklist is the e2e stand-in's
 // (`integrations-stand-in.mjs`): six Chromium browsers and Dia found there. The states, each at the views and modes the
@@ -47,8 +48,8 @@ const WANT = {
   "offer-mac": ["desktop-dark", "desktop-light", "tablet-light", "phone-dark", "phone-light"],
   "sheet-mac": ["desktop-dark", "desktop-light", "phone-light"],
   "sheet-mac-others": ["desktop-dark", "desktop-light", "phone-light"],
-  "sheet-dia-standard": ["desktop-dark", "desktop-light", "phone-light"],
-  "sheet-dia-readonly": ["desktop-dark", "desktop-light"],
+  "sheet-dia-standard": ["desktop-dark", "desktop-light", "tablet-dark", "tablet-light", "phone-dark", "phone-light"],
+  "sheet-dia-readonly": ["desktop-dark", "desktop-light", "tablet-dark", "tablet-light", "phone-dark", "phone-light"],
   "sheet-add": ["desktop-dark", "phone-light"],
   "sheet-r44": ["phone-dark", "phone-light"],
   "sheet-none": ["desktop-dark"],
@@ -65,7 +66,8 @@ const WANT = {
   "detail-well": ["desktop-dark", "phone-light"],
   "confirm-both": ["desktop-dark", "phone-light"],
 };
-const wanted = (name, tag) => (WANT[name] ?? []).includes(tag);
+const NAMES = process.env.SHOTS_NAMES?.split(",");
+const wanted = (name, tag) => (!NAMES || NAMES.includes(name)) && (WANT[name] ?? []).includes(tag);
 const wantsAny = (names, tag) => names.some((n) => wanted(n, tag));
 
 const cmd = (hub, name, args) => {
@@ -172,6 +174,9 @@ async function before(app, tag, phone) {
     }
     if (wantsAny(["sheet-dia-standard", "sheet-dia-readonly"], tag)) {
       if (await press(app, ".um-int-sheet .um-int-chips", /^Dia/)) {
+        // Scrolled as Read-only's press will scroll it, so the two pictures stand side by side with the control at one height.
+        await app.until(`/debug mode/.test(${SHEET}?.innerText ?? '')`, 15_000).catch(() => {});
+        await app.run(`([...${SHEET}.querySelectorAll('.u-seg button, .u-seg [role="radio"], .u-seg label')].find((b) => /^Read-only/.test(b.textContent.trim()))?.scrollIntoView({ block: 'center' }), true)`);
         await shot(app, "sheet-dia-standard", `${chipChecked("dia")} && /debug mode/.test(${SHEET}?.innerText ?? '')`, tag);
         if (await press(app, ".um-int-sheet", /^Read-only/)) await shot(app, "sheet-dia-readonly", `${chipChecked("dia")} && !/debug mode/.test(${SHEET}?.innerText ?? '')`, tag);
         else missed.push(`sheet-dia-readonly-${tag}: no Read-only`);

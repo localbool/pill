@@ -1663,11 +1663,69 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// How often a run that waits for its VM's proxy looks again
+/// ([`bind_waiting`]).
+const LOCK_LOOK: std::time::Duration = std::time::Duration::from_millis(40);
+
+/// The most of [`holder_at`]'s file that is read.
+const HOLDER_MOST: u64 = 1024;
+
+/// Which run holds a VM's proxy: said to one refused for it, and nothing
+/// else. Only the lock says whether the VM is taken.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LockHolder {
+    pub harness: String,
+    pub pid: u32,
+    /// In milliseconds since 1970.
+    pub started_at_ms: i64,
+}
+
+impl LockHolder {
+    /// This process, which runs `harness` from now.
+    pub fn this_process(harness: &str) -> Self {
+        Self { harness: harness.to_owned(), pid: std::process::id(), started_at_ms: now_ms() }
+    }
+
+    /// Who holds the proxy at `path`, as it said itself: none where that is
+    /// missing or does not read. On Unix the VM's VMM may write this folder,
+    /// so nothing there is followed, waited on or repeated as it came.
+    fn read(path: &std::path::Path) -> Option<Self> {
+        use std::io::Read;
+        let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &holder_at(path), true).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut said = Vec::new();
+        file.take(HOLDER_MOST).read_to_end(&mut said).ok()?;
+        let mut holder: Self = serde_json::from_slice(&said).ok()?;
+        holder.harness = holder.harness.chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).take(64).collect();
+        (!holder.harness.is_empty()).then_some(holder)
+    }
+
+    /// Says so beside the proxy at `path`, for the lock's holder alone to
+    /// call. A run goes on without it: what a refusal says is all it is for.
+    fn write(&self, path: &std::path::Path) {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        use std::io::Write;
+        let Ok(said) = serde_json::to_vec(self) else { return };
+        if let Ok(mut file) = OsStorage.create_file_private(&holder_at(path)) {
+            let _ = file.write_all(&said);
+        }
+    }
+}
+
+/// Where the run that holds the proxy at `path` says which it is. Not in the
+/// lock file: on Windows nobody else reads one that is locked.
+fn holder_at(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_file_name("proxy.holder")
+}
+
 /// A run's hold on its VM's proxy socket: the lock file beside it, held
 /// until this is dropped. Dropped, it removes the socket it bound (only
 /// that one, by which file it is: device and inode, or the volume's serial
-/// and the file's 128-bit id on Windows), then lets go of the lock, so a
-/// second run never removes the first one's socket.
+/// and the file's 128-bit id on Windows) and what it said of itself
+/// ([`LockHolder`]), then lets go of the lock, so a second run never removes
+/// the first one's.
 pub struct SocketHold {
     path: std::path::PathBuf,
     bound: Option<FileIdentity>,
@@ -1705,6 +1763,7 @@ impl Drop for SocketHold {
         {
             let _ = std::fs::remove_file(&self.path);
         }
+        let _ = super::af_unix::remove_stale(&holder_at(&self.path));
         // Let go of the lock itself, not only this descriptor: a process
         // the node forked that has not yet exec'd holds a copy of it (close
         // on exec closes that copy only at its exec), and a flock lives as
@@ -1719,6 +1778,50 @@ impl Drop for SocketHold {
 /// an exclusive lock on `proxy.lock` beside it: a second harness run in the
 /// same VM is refused here, never given or taking the first one's socket.
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
+    match take_lock(path, true)? {
+        Some(lock) => bind_held(path, lock, None),
+        None => Err(taken(path)),
+    }
+}
+
+/// [`bind`] for the run `holder`, which waits up to `wait` for the run before
+/// it to let go: one that is ending holds the lock until its harness is gone.
+/// Given up as soon as `stopped` says so, and nothing is taken where it does
+/// from the start. The lock is only ever waited for, never shared or taken
+/// from who holds it.
+pub async fn bind_waiting(path: &std::path::Path, holder: &LockHolder, wait: std::time::Duration, stopped: impl Fn() -> bool) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
+    let until = tokio::time::Instant::now() + wait;
+    let mut first = true;
+    loop {
+        if stopped() {
+            anyhow::bail!("it was stopped before the VM's proxy was its own");
+        }
+        // Its file opened again each time: one held since would lock nothing
+        // once the folder was made anew.
+        if let Some(lock) = take_lock(path, first)? {
+            return bind_held(path, lock, Some(holder));
+        }
+        first = false;
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(taken(path));
+        }
+        tokio::time::sleep(left.min(LOCK_LOOK)).await;
+    }
+}
+
+/// Why a run does not get the proxy at `path`: another has it, and which, as
+/// far as that one said.
+fn taken(path: &std::path::Path) -> anyhow::Error {
+    let who = LockHolder::read(path).map_or_else(String::new, |LockHolder { harness, pid, started_at_ms }| format!(" ({harness}, pid {pid}, started {} s ago)", now_ms().saturating_sub(started_at_ms).max(0) / 1000));
+    anyhow::anyhow!("another harness runs in this VM{who}, with its proxy at {}", path.display())
+}
+
+/// The lock on the proxy at `path`, its folder made: none while another run
+/// holds it. `first`: the run's first try, which on Windows sees to the lock
+/// file's access list too. A later one leaves it: one made since then has its
+/// folder's.
+fn take_lock(path: &std::path::Path, first: bool) -> anyhow::Result<Option<std::fs::File>> {
     super::driver::socket_fits(path)?;
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
     // Never through a link: on Unix it is in a folder the VM's VMM may write.
@@ -1730,13 +1833,14 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
         use std::os::unix::fs::OpenOptionsExt;
         // Nor the lock, and one that is a pipe is not waited on.
         options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let _ = first;
     }
     // Who may write the folder is who may connect there: its files, the
     // lock and the socket, take its access list.
     // (One from before the folder was this user's alone keeps the list it
     // had: it is given its own. A link there is no run's, and goes.)
     #[cfg(not(unix))]
-    {
+    if first {
         use pill_platform::storage::{OsStorage, PrivateStorage};
         let lock = dir.join("proxy.lock");
         match std::fs::symlink_metadata(&lock) {
@@ -1750,15 +1854,23 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
     if !lock.metadata()?.is_file() {
         anyhow::bail!("the lock of the proxy at {} is no plain file", path.display());
     }
-    // Exclusive, never waited for (`File::try_lock` is flock(2) `LOCK_EX |
-    // LOCK_NB` on Unix, `LockFileEx` on Windows).
+    // Exclusive, never waited for here (`File::try_lock` is flock(2) `LOCK_EX
+    // | LOCK_NB` on Unix, `LockFileEx` on Windows).
     match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!("another harness runs in this VM, with its proxy at {}", path.display()),
-        Err(std::fs::TryLockError::Error(err)) => return Err(err.into()),
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
     }
+}
+
+/// Binds the proxy's socket at `path` for the run that has its `lock`.
+fn bind_held(path: &std::path::Path, lock: std::fs::File, holder: Option<&LockHolder>) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     let mut hold = SocketHold { path: path.to_owned(), bound: None, lock };
     // Held: what is there was left by a run that ended.
+    let _ = super::af_unix::remove_stale(&holder_at(path));
+    if let Some(holder) = holder {
+        holder.write(path);
+    }
     let _ = super::af_unix::remove_stale(path);
     let listener = super::af_unix::bind(path)?;
     #[cfg(unix)]
@@ -2452,6 +2564,116 @@ mod tests {
         }
         assert!(super::super::af_unix::connect(&path).await.is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Longer than any wait here takes, on a machine however busy.
+    const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    fn run_of(harness: &str) -> LockHolder {
+        LockHolder::this_process(harness)
+    }
+
+    #[tokio::test]
+    async fn a_run_waits_for_the_one_before_it_to_let_go() {
+        let dir = std::env::temp_dir().join(format!("pill-egress-waits-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let (listener, hold) = bind_waiting(&path, &run_of("agy_acp_server"), LONG, || false).await.unwrap();
+        let looked = std::cell::Cell::new(0);
+        let next = run_of("claude");
+        let next = bind_waiting(&path, &next, LONG, || {
+            looked.set(looked.get() + 1);
+            false
+        });
+        tokio::pin!(next);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(200), &mut next).await.is_err(), "it took a proxy another run held");
+        assert!(looked.get() > 0 && super::super::af_unix::connect(&path).await.is_ok(), "the first one's socket still answers");
+        drop((listener, hold));
+        let (_listener, _hold) = next.await.unwrap();
+        assert_eq!(LockHolder::read(&path).unwrap().harness, "claude", "the one that has it now");
+        assert!(super::super::af_unix::connect(&path).await.is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_run_refused_after_its_wait_is_told_which_holds_the_vm() {
+        use pill_platform::storage::{OsStorage, PrivateStorage};
+        let dir = std::env::temp_dir().join(format!("pill-egress-holder-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let at = holder_at(&path);
+        let refused = async || {
+            let wait = std::time::Duration::from_millis(100);
+            let begun = std::time::Instant::now();
+            let why = bind_waiting(&path, &run_of("claude"), wait, || false).await.err().expect("another run holds it").to_string();
+            assert!(begun.elapsed() >= wait, "refused before its wait was over");
+            assert!(why.contains("another harness runs in this VM"), "{why}");
+            why
+        };
+        let (listener, hold) = bind_waiting(&path, &run_of("agy_acp_server"), LONG, || false).await.unwrap();
+        OsStorage.check_private(&at).unwrap();
+        let why = refused().await;
+        assert!(why.contains(&format!("(agy_acp_server, pid {}, started ", std::process::id())), "{why}");
+        assert!(bind(&path).err().unwrap().to_string().contains("agy_acp_server"), "said to one that does not wait too");
+        // What is there is not the holder's, or is none: refused all the same,
+        // with nothing of it said.
+        for said in ["", "not json", "{\"harness\":\"\",\"pid\":1,\"started_at_ms\":0}", "{\"harness\":\"\\u001b\\n \",\"pid\":1,\"started_at_ms\":0}"] {
+            std::fs::write(&at, said).unwrap();
+            assert!(refused().await.contains("in this VM, with its proxy at"), "{said:?}");
+        }
+        std::fs::write(&at, "{\"harness\":\"x\\u001b[31m\\ny\",\"pid\":1,\"started_at_ms\":0}").unwrap();
+        assert!(refused().await.contains("(x31my, pid 1, "), "only what a program is named by");
+        std::fs::remove_file(&at).unwrap();
+        #[cfg(unix)]
+        {
+            let elsewhere = dir.join("elsewhere");
+            std::fs::write(&elsewhere, "{\"harness\":\"linked\",\"pid\":1,\"started_at_ms\":0}").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+            assert!(!refused().await.contains("linked"));
+            // Let go of, the link goes, and never what it leads to.
+            drop((listener, hold));
+            assert!(elsewhere.exists() && std::fs::symlink_metadata(&at).is_err());
+        }
+        #[cfg(not(unix))]
+        drop((listener, hold));
+        // One a killed run left names nobody once another has the lock.
+        std::fs::write(&at, "{\"harness\":\"killed\",\"pid\":1,\"started_at_ms\":0}").unwrap();
+        let (listener, hold) = bind(&path).unwrap();
+        assert!(!at.exists());
+        drop((listener, hold));
+        let held = bind_waiting(&path, &run_of("codex"), LONG, || false).await.unwrap();
+        assert!(at.exists());
+        drop(held);
+        assert!(!at.exists(), "it goes with its run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_run_stopped_while_it_waits_gives_up_at_once() {
+        let dir = std::env::temp_dir().join(format!("pill-egress-stopped-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let (_listener, _hold) = bind(&path).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let next = run_of("claude");
+        let waits = bind_waiting(&path, &next, LONG, || stop.load(std::sync::atomic::Ordering::SeqCst));
+        let stops = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        };
+        let begun = std::time::Instant::now();
+        let (refused, ()) = tokio::join!(waits, stops);
+        assert!(refused.err().unwrap().to_string().contains("stopped"));
+        assert!(begun.elapsed() < LONG / 2, "it waited on: {:?}", begun.elapsed());
+        assert!(super::super::af_unix::connect(&path).await.is_ok(), "the running one's socket was taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stopped before it looks, with the lock free: it takes and writes nothing.
+    #[tokio::test]
+    async fn a_run_stopped_before_it_waits_takes_nothing() {
+        let dir = std::env::temp_dir().join(format!("pill-egress-stopped-first-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let refused = bind_waiting(&path, &run_of("claude"), LONG, || true).await;
+        assert!(refused.err().unwrap().to_string().contains("stopped"));
+        assert!(!dir.exists(), "it made something of the proxy's");
     }
 
     /// A sign-in of Antigravity's on this machine, and its route to `upstream`.

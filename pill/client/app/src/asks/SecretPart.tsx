@@ -910,12 +910,11 @@ export function SecretPart(props: SecretPartProps): JSX.Element {
                 fields={customFields()}
                 id={`${id}-t`}
                 busy={busy()}
+                // One field of several is already under the member's hand: names that come in late never hide it.
+                onTyped={() => (touched = true)}
                 onFilled={(full) => {
                   setEmpty(!full);
-                  if (full) {
-                    touched = true;
-                    setWhyShown(false);
-                  }
+                  if (full) setWhyShown(false);
                 }}
                 handleRef={(h) => (typedFields = h)}
                 onEnter={() => press()}

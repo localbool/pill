@@ -94,7 +94,19 @@ test("2: a sheet's lines are its cells' own, its heads over all a scrolled cell 
   assert.ok(handle < z(".dlv-grid tbody th") && z(".dlv-grid tbody th") < z(".dlv-grid th") && z(".dlv-grid th") < z(".dlv-grid .dlv-corner") && z(".dlv-grid .dlv-corner") < 9);
   // The file's borders lie over a cell's own outline: its ring stands inside a medium one (2px). Whole px, as Chromium cuts
   // -2.5px down to -2px; an open cell and a refused one keep their own frame.
-  assert.equal(ruleOf(parity, '.dlv-grid td[style*="--cb-"]:is([aria-selected=true],.is-noted):not(.is-editing,.is-invalid)'), "outline-offset:-3px");
+  assert.equal(ruleOf(parity, '.dlv-grid td[style*="--cb-"].is-noted:not(.is-editing,.is-invalid)'), "outline-offset:-3px");
+  // What is picked has one ring round all of it, accent with a white line inside: over the file's borders (1), under the fill
+  // handle (3); a noted cell picked alone, an open one and a refused one keep theirs.
+  const ring = ruleOf(parity, ".dlv-sel") ?? "";
+  assert.match(ring, /z-index:2;box-sizing:border-box;border:0 solid var\(--sheet-accent\);box-shadow:inset 0 var\(--_t,0px\) var\(--sheet-rim\),/);
+  assert.match(ring, /pointer-events:none$/);
+  for (const [k, side] of [["t", "top"], ["r", "right"], ["b", "bottom"], ["l", "left"]]) {
+    assert.equal(ruleOf(parity, `.dlv-sel[data-ring~=${k}]`), `--_${k}:1px;--_o${k}:1px;border-${side}-width:2px`);
+    // The active cell of a range: that side by its `::after` alone, so a zoom's rounding never sets two of them apart.
+    assert.equal(ruleOf(parity, `.dlv-sel[data-ring~=at][data-ring~=${k}]:not([data-ring~=one])`), `--_${k}:0px;--_e${k}:0px;border-${side}-width:0`);
+  }
+  for (const own of [".dlv-grid td:is(.is-editing,.is-invalid)>.dlv-sel", ".dlv-grid td.is-noted>.dlv-sel[data-ring~=one]"]) assert.equal(ruleOf(parity, own), "display:none", own);
+  assert.equal(ruleOf(css, ".dlv-grid td[aria-selected=true]"), "background:#DCE7F7", "tinted, no line of its own");
   // A mouse's alone: 16px in a bordered cell, and no white rim in a picked one, bordered or not (the base rule above keeps
   // it for a finger's 28px and outside a sheet).
   assert.match(parity, /@media not \(pointer:coarse\)\{\s*\.dlv-grid td\[style\*="--cb-"\]>\.dlv-marker\.dlv-marker\{top:calc\(50% - 7\.5px\);min-width:16px;height:16px;line-height:16px\}\s*\.dlv-grid td>\.dlv-marker\.is-selected\{box-shadow:none\}\s*\}/);

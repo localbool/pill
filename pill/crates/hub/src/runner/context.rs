@@ -3830,8 +3830,8 @@ pub(super) fn prep_basis(store: &SqliteStore, thread: &ThreadId) -> Result<Vec<u
 
 /// Whose words a thread's turn may be told as its preparation begins
 /// (`SqliteStore::assistant_access_print`), apart from [`prep_basis`]: a
-/// change of it is never passed over. By key and index alone; zero for a
-/// thread that is no assistant's, or none.
+/// change of it is never passed over. By key and index; zero for a thread
+/// that is no assistant's, or none.
 pub(super) fn prep_access(store: &SqliteStore, thread: &ThreadId) -> Result<u64, StoreError> {
     match store.find::<Thread>(thread.as_str())? {
         Some(row) => store.assistant_access_print(&row),

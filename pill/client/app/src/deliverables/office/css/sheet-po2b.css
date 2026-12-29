@@ -44,10 +44,11 @@
    (unified.css `--_sheet-*`): its corners, the room it leaves above it, its grab at the top, its way in, and pulled
    down by its top it is dismissed as Escape dismisses it (kit/sheetDrag.ts `DELEGATED`). On a phone on its side its
    sides clear the notch or camera, 16px past each side's inset (`--u-safe-l/r`, physical sides: the hardware's, whatever
-   the direction); upright they are 0, so 16px. */
-.bd .upop.dlv-filter-pop.pksh{box-sizing:border-box;inset:auto 0 var(--kb,0px) 0 !important;inline-size:100%;max-inline-size:none;max-block-size:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));margin:0;padding:8px calc(16px + var(--u-safe-r,0px)) max(16px,var(--u-safe-b,env(safe-area-inset-bottom,0px))) calc(16px + var(--u-safe-l,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;border-bottom:0;box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
-.bd .upop.dlv-filter-pop.pksh::before{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var(--_sheet-grab)}
-@media (prefers-reduced-motion:no-preference){.bd .upop.dlv-filter-pop.pksh:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}}
+   the direction); upright they are 0, so 16px. By its own classes, never the app's frame (`.bd`): drawn in the page's
+   body, as ui-sdk does with no popovers (iOS 16; the editor's `apartIn` has it in the frame), it hung from its column's button. */
+.pop.upop.dlv-filter-pop.pksh{box-sizing:border-box;inset:auto 0 var(--kb,0px) 0 !important;inline-size:100%;max-inline-size:none;max-block-size:min(85dvh,calc(var(--app-h,100dvh) - var(--_sheet-gap,56px)));margin:0;padding:8px calc(16px + var(--u-safe-r,0px)) max(16px,var(--u-safe-b,env(safe-area-inset-bottom,0px))) calc(16px + var(--u-safe-l,0px));border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;border-bottom:0;box-shadow:var(--_sheet-edge,0 0 0 transparent),0 -8px 24px -12px var(--shade)} /* taste-skill-ignore: a sheet over the page */
+.pop.upop.dlv-filter-pop.pksh::before{content:"";flex:none;align-self:center;inline-size:36px;block-size:4px;margin-block-end:-2px;border-radius:2px;background:var(--_sheet-grab)}
+@media (prefers-reduced-motion:no-preference){.pop.upop.dlv-filter-pop.pksh:not([data-settled]){animation:u-up var(--_sheet-t,320ms) var(--u-ease-nav) both}}
 .dlv-filter-pop.pksh .dlv-filter-item{min-block-size:44px;gap:12px;padding:0 8px}
 .dlv-filter-pop.pksh .dlv-filter-item input{inline-size:20px;block-size:20px}
 /* A finger's row has no hover to hold: its box stands on the sheet's edge, under Select all and over Reset. The keys'
@@ -59,7 +60,8 @@
 }
 .dlv-filter-pop.pksh .dlv-filter-actions>.dlv-btn{flex:1 1 0}
 .dlv-grid td.has-list{padding-inline-end:24px}
-.dlv-list-btn{position:absolute;inset-block:1px;inset-inline-end:1px;display:inline-grid;place-items:center;inline-size:20px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
+/* 3px in: whole inside the selection's ring and its white line (sheets-parity.css). */
+.dlv-list-btn{position:absolute;inset-block:3px;inset-inline-end:3px;display:inline-grid;place-items:center;inline-size:18px;padding:0;border:0;border-radius:var(--u-r-pill);background:#E8E8E2;color:#44463F;cursor:pointer}
 .dlv-list-btn:is(:active,:focus-visible){background:#DADAD3;color:#121311}
 @media (hover:hover){.dlv-list-btn:hover{background:#DADAD3;color:#121311}}
 .dlv-list-btn svg{inline-size:12px;block-size:12px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round}
@@ -90,6 +92,9 @@
   .dlv-filter-actions .dlv-btn{min-width:72px;padding-inline:16px}
   .dlv-fill-handle{inline-size:11px;block-size:11px;inset-block-end:-6px;inset-inline-end:-6px}
   .dlv-list-btn::after,.dlv-fill-handle::after{content:"";position:absolute;inset:50% auto auto 50%;inline-size:44px;block-size:44px;transform:translate(-50%,-50%)}
+  /* Beside a list button, in the same corner, the handle's area starts at the cell's foot (5px up its 11px box) and runs down
+     from there: centred on the corner it lay over the button's middle, and a tap there took hold of the handle. */
+  .dlv-grid td.has-list>.dlv-fill-handle::after{inset-block-start:calc(100% - 5px);transform:translateX(-50%)}
   /* The header row of a filtered sheet is a finger tall, so a filter button's touch area never reaches row 1. 45px:
      the line the head draws below itself takes 1px of the row, so the cell's own box (the button's, and its touch area's) is 44 whole
      (#29302: 44 by 43 at 44px). The sheet says it is filtered (`data-has-filter`, SpreadsheetEditor.tsx): a

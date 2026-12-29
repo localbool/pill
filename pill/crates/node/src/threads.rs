@@ -189,7 +189,9 @@ pub enum Note {
     ChannelBypass,
     /// A turn the hub asked for with this message never began: the node
     /// stopped first (`why` is `None`), and it is ended as cut; or the
-    /// engine refused its run, and it is ended as failed, with why.
+    /// engine refused its run, and it is ended as failed, with why: whoever
+    /// says so has marked the message to run again
+    /// ([`crate::store::Store::run_refused`]), as this is read only later.
     /// `turn_id`: the record's turn it was asked for in, if one. `let_go`:
     /// that turn was let go before the refusal, and the hub ended it then.
     NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId>, let_go: bool },
@@ -204,8 +206,9 @@ pub enum Note {
     /// record's turn `now` rather than `was` ([`Merge::turn_now`]).
     TurnNow { message: String, was: Option<TurnId>, now: TurnId },
     /// The record's turn `turn_id` that `message` was to begin was let go
-    /// unbegun ([`Merge::turn_gone`]).
-    TurnGone { message: String, turn_id: TurnId },
+    /// unbegun ([`Merge::turn_gone`]). None: that of a hub that names none
+    /// ([`Merge::unnamed_turn_gone`]).
+    TurnGone { message: String, turn_id: Option<TurnId> },
     /// Something may have changed: look again.
     Look,
     /// An entry the hub says into the transcript (`HubFrame::ThreadEntry`):
@@ -3222,6 +3225,8 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
 
     loop {
         let mut progressed = false;
+        // The message of a turn the engine refused, ended in this pass.
+        let mut refused = None;
         // A note told the thread is taken before anything more of its chat
         // ([`note_first`]): one waiting when its follower starts (a fresh
         // follower, or one going on in the chat rapid `A→B→C` moves left it
@@ -3305,6 +3310,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         // Not while the engine runs a turn, or events of one
                         // are still waiting to be read: that turn ends itself.
                         if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) {
+                            let by_engine = why.is_some();
                             let (why, how) = match why {
                                 Some(why) => (why, TurnEnd::Failed),
                                 None => (NEVER_BEGAN.to_owned(), TurnEnd::Cut),
@@ -3316,11 +3322,14 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             };
                             if ended {
                                 tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
+                                refused = by_engine.then_some(message);
                             }
                         } else if why.is_some() {
                             // Let go, it is over already: the turn that
-                            // runs never ends in its name.
-                            merge.refused_behind(&message, turn_id.filter(|_| !let_go));
+                            // runs never ends in its name. One that names
+                            // none is never the named turn that waits.
+                            let let_go = let_go || turn_id.is_none();
+                            merge.refused_behind(&message, turn_id, let_go);
                         }
                     }
                     Some(Note::AnsweredAlready { message, turn_id }) => {
@@ -3347,7 +3356,10 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                             tracing::info!(%thread, %message, "a turn asked again for a message whose turn was just ending: nothing run again");
                         }
                     }
-                    Some(Note::TurnGone { message, turn_id }) => merge.turn_gone(&message, &turn_id),
+                    Some(Note::TurnGone { message, turn_id }) => match turn_id {
+                        Some(turn_id) => merge.turn_gone(&message, &turn_id),
+                        None => merge.unnamed_turn_gone(&message),
+                    },
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
@@ -3501,6 +3513,12 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
         // the list itself is no such message: the transcript has not shown
         // it, nor the message that started the turn.
         let mut batch = merge.take();
+        // Marked already by whoever saw it refused ([`Note::NeverBegan`]):
+        // asked for again since, its row is the newer turn's by now, and
+        // marked answered here it would never be run.
+        if let (Some(refused), Some(batch)) = (&refused, &mut batch) {
+            batch.answered.retain(|answered| answered != refused);
+        }
         if batch.as_ref().is_some_and(|b| !b.arrived.is_empty()) {
             message_since_turn = true;
             hold_until = None;

@@ -79,10 +79,18 @@ pub fn same_harness_refusal(harness: &str, holds_work: bool) -> Option<String> {
 }
 
 /// Why a handoff over the outgoing harness's live background work is
-/// refused even where the hub lets it drain (NH-3), if it is: a harness
-/// whose runtime cannot be left draining (no tracked work, no wake to cut
-/// off), or the thread already at [`pill_proto::wire::MAX_DRAINING_SLOTS`].
-pub fn drain_refusal(handoff: &HandoffPayload, from_harness: &str, draining_now: usize) -> Option<String> {
+/// refused even where the hub lets it drain (NH-3), if it is: a thread in an
+/// Isolated VM (`isolated`), where one harness runs at a time (its egress
+/// proxy is one run's, `vm::egress::bind`), a harness whose runtime cannot be
+/// left draining (no tracked work, no wake to cut off), or the thread already
+/// at [`pill_proto::wire::MAX_DRAINING_SLOTS`].
+pub fn drain_refusal(handoff: &HandoffPayload, from_harness: &str, draining_now: usize, isolated: bool) -> Option<String> {
+    if isolated {
+        return Some(format!(
+            "{from_harness} still finishes work in the background in this thread's Isolated VM, and only one harness can run in a VM at a time: it goes on in {} once that work is done or stopped",
+            handoff.to_harness
+        ));
+    }
     if !pill_proto::wire::drain_caps(from_harness).can_drain() {
         return Some(format!(
             "{from_harness} still finishes work in the background for this thread, and cannot be left finishing it while {} runs: it goes on in {} once that work is done or stopped",
@@ -97,6 +105,53 @@ pub fn drain_refusal(handoff: &HandoffPayload, from_harness: &str, draining_now:
         ));
     }
     None
+}
+
+/// How long the watch of a draining slot whose work is done has to end it
+/// ([`vm_held_by_drains`]).
+const DRAIN_SETTLES_WITHIN: Duration = Duration::from_secs(3);
+
+/// Why a turn of `thread` in `to_harness`, in chat `chat`, cannot start in its
+/// Isolated VM, if it cannot: a harness it left before still finishes work
+/// there, which would hold the VM's egress proxy for as long. None is left so
+/// by a handoff ([`drain_refusal`]); this is for one that was all the same.
+/// `taken_up`: the slot the turn goes back to, which is no other harness's.
+///
+/// A slot whose work is done is ended first, by its own watch, else here. One
+/// with no process holds nothing. The words say
+/// [`pill_proto::wire::DRAIN_CAP_REFUSED`], so the hub tries the turn again
+/// once such a slot is done.
+pub async fn vm_held_by_drains(node: &Arc<Node>, thread: &ThreadId, chat: &str, taken_up: Option<&str>, to_harness: &str) -> anyhow::Result<Option<String>> {
+    vm_held_by_drains_by(node, thread, chat, taken_up, to_harness, |chat| node.engine.holds_work(chat)).await
+}
+
+/// [`vm_held_by_drains`], `works` saying whether a chat's process still has
+/// work.
+async fn vm_held_by_drains_by(node: &Arc<Node>, thread: &ThreadId, chat: &str, taken_up: Option<&str>, to_harness: &str, works: impl Fn(&str) -> bool) -> anyhow::Result<Option<String>> {
+    let until = tokio::time::Instant::now() + DRAIN_SETTLES_WITHIN;
+    loop {
+        let mut others = node.store().draining_slots(thread)?;
+        others.retain(|slot| slot.chat_id != chat && Some(slot.slot_id.as_str()) != taken_up && node.engine.has_process(&slot.chat_id));
+        let working: Vec<&str> = others.iter().filter(|slot| works(&slot.chat_id)).map(|slot| slot.harness.as_str()).collect();
+        if !working.is_empty() {
+            return Ok(Some(format!(
+                "only one harness can run in this thread's Isolated VM at a time, and {} there ({}): it goes on in {to_harness} once that work is done or stopped",
+                pill_proto::wire::DRAIN_CAP_REFUSED,
+                working.join(", ")
+            )));
+        }
+        if others.is_empty() {
+            return Ok(None);
+        }
+        if tokio::time::Instant::now() >= until {
+            for slot in others {
+                let tasks = node.store().slot_drain(thread, &slot.slot_id)?.map(|drain| drain.tasks).unwrap_or_default();
+                end_drain(node, thread, &slot.slot_id, &slot.chat_id, &slot.harness, &tasks, &[], DrainEnd::Finished).await;
+            }
+            return Ok(None);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The slot a handoff leaves, as it was left: its harness's session and
@@ -754,6 +809,47 @@ pub fn fork_refusal(to_harness: &str, reads_only: bool, target_holds_read_only: 
 mod tests {
     use super::*;
 
+    /// A harness left draining in a thread's Isolated VM refuses the thread's
+    /// next turn while it works, unless that turn takes it up again or is its
+    /// own. Its work done, it is ended and the turn goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slot_left_draining_holds_its_vm_until_its_work_is_done() {
+        let place = crate::node::test_node::Place::new("vm-held-by-drain");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "moved-on", None);
+        // Its process, in the chat the thread ran in before: the next turn's is
+        // another.
+        crate::node::test_node::run_up(&node, &row).await;
+        let next = "chat-next";
+        let slot = HarnessSlot {
+            slot_id: pill_proto::wire::foreground_slot("mock"),
+            harness: "mock".into(),
+            chat_id: row.chat.clone(),
+            session_id: None,
+            cwd: None,
+            last_seen_seq: 0,
+            used_tokens: 0,
+            generation: 3,
+            state: HarnessSlotState::Draining,
+            updated_at: 10,
+            checkpoint: SlotCheckpoint::default(),
+        };
+        node.store().set_harness_session(&row.thread, &slot).unwrap();
+        node.store().set_slot_drain(&row.thread, &slot.slot_id, &SlotDrain { tasks: Vec::new(), tools_key: None, moved_to: "devin".into() }).unwrap();
+        let held = async |chat: &str, taken_up: Option<&str>, works: bool| vm_held_by_drains_by(&node, &row.thread, chat, taken_up, "devin", |_| works).await.unwrap();
+
+        let why = held(next, None, true).await.expect("it still works there");
+        assert!(why.contains(pill_proto::wire::DRAIN_CAP_REFUSED) && why.contains("mock") && why.contains("goes on in devin"), "{why}");
+        assert_eq!(held(next, Some(&slot.slot_id), true).await, None, "taken up again");
+        assert_eq!(held(&row.chat, None, true).await, None, "its own turn");
+        let state = || node.store().harness_session(&row.thread, &slot.slot_id).unwrap().unwrap().state;
+        assert!(node.engine.has_process(&row.chat) && state() == HarnessSlotState::Draining, "nothing of it was touched");
+
+        assert_eq!(held(next, None, false).await, None);
+        assert!(!node.engine.has_process(&row.chat) && state() == HarnessSlotState::Idle, "its work done, it was left there");
+        node.engine.shutdown().await;
+    }
+
     fn payload(earlier: &str) -> HandoffPayload {
         HandoffPayload {
             generation: 3,
@@ -855,11 +951,18 @@ mod tests {
     #[test]
     fn draining_is_refused_for_a_harness_that_cannot_and_past_the_cap() {
         let handoff = payload("Member: go");
-        assert_eq!(drain_refusal(&handoff, "claude-code", 0), None);
-        assert_eq!(drain_refusal(&handoff, "muse", 1), None);
-        assert!(drain_refusal(&handoff, "claude-code", pill_proto::wire::MAX_DRAINING_SLOTS).is_some_and(|why| why.contains("earlier harnesses")));
+        assert_eq!(drain_refusal(&handoff, "claude-code", 0, false), None);
+        assert_eq!(drain_refusal(&handoff, "muse", 1, false), None);
+        assert!(drain_refusal(&handoff, "claude-code", pill_proto::wire::MAX_DRAINING_SLOTS, false).is_some_and(|why| why.contains("earlier harnesses")));
         for harness in ["codex", "pi", "opencode", "antigravity", "codex-security"] {
-            assert!(drain_refusal(&handoff, harness, 0).is_some_and(|why| why.contains("cannot be left")), "{harness} fails closed");
+            assert!(drain_refusal(&handoff, harness, 0, false).is_some_and(|why| why.contains("cannot be left")), "{harness} fails closed");
+        }
+        // In an Isolated VM none is left draining, whatever its runtime can do.
+        for harness in ["claude-code", "muse", "codex", "antigravity"] {
+            let why = drain_refusal(&handoff, harness, 0, true).expect("one harness in a VM at a time");
+            assert!(why.starts_with(harness) && why.contains("Isolated VM") && why.contains("goes on in pi once"), "{why}");
+            // Tried again as that work ends, never as a slot is done draining.
+            assert!(!why.contains(pill_proto::wire::DRAIN_CAP_REFUSED), "{why}");
         }
         assert!(same_harness_refusal("claude-code", true).is_some_and(|why| why.contains("fresh session")));
         assert_eq!(same_harness_refusal("claude-code", false), None);

@@ -58,6 +58,18 @@
     "remote_mcp_api_key": {
       "read_only_enforcement": "tool_allowlist",
       "read_only_tools": ["get_session", "get_session_messages", "list_sessions", "list_browser_profiles"]
+    },
+    "permissions": {
+      "read_only": [
+        "See sessions, with their steps, output and cost",
+        "Open a running session's live link, which can control it",
+        "See saved browser profiles"
+      ],
+      "standard": [
+        "Start and stop browser agents, billed to your account",
+        "Use saved browser profiles, signed in as you",
+        "See sessions, with their steps, output and cost"
+      ]
     }
   },
   "triggers_policy": "enabled",

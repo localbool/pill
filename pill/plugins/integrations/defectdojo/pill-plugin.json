@@ -145,6 +145,17 @@
     "test_mcp_tool": {
       "name": "get_current_user",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "See products, engagements, tests and findings",
+        "Read findings' notes and past scan imports"
+      ],
+      "standard": [
+        "See products, engagements, tests and findings",
+        "With Allow changes: import scans, close findings and accept risks",
+        "With Allow changes: add notes, products and engagements"
+      ]
     }
   },
   "triggers_policy": "enabled",

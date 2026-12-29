@@ -679,11 +679,11 @@ pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: 
 /// [`spawn_revokes_past`]; `late`: long after what let them go was asked for
 /// ([`crate::remote_mcp_oauth::sweep_removed_profiles`], and what looks again
 /// for what it could not let go), so a brokered one is held back too while
-/// another to its company is kept, or that cannot be told ([`revoke`]). What
-/// else is kept is then read as each try is sent, the first too, and not here.
+/// another to its company is kept, or that cannot be told. What else is kept is
+/// then read as each try is sent, the first too, and not here ([`revoke`]).
 pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: PassedOver, late: bool) {
     let with_kept = |tokens: RemoteMcpTokens| {
-        let there = if late && tokens.confidential.is_some() { Some(KeptTo::new()) } else { kept_to(way, &tokens, &past) };
+        let there = if late && tokens.confidential.is_some() { None } else { kept_to(way, &tokens, &past) };
         (tokens, there)
     };
     let gone: Vec<(RemoteMcpTokens, Option<KeptTo>)> = gone.into_iter().filter(is_revoked).map(with_kept).collect();
@@ -710,8 +710,9 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: Passe
 /// client at the same authorization server: that one could end with it. A
 /// brokered one is revoked whatever else is kept, but a later try is called off
 /// once its company is signed in to anew, or that cannot be told. Let go `late`
-/// ([`spawn_revokes`]), its first try is held to `there` as well, which is then
-/// none: looked at just before it is sent, with nothing waited for in between.
+/// ([`spawn_revokes`]), it is sent only while no other to its company is kept,
+/// at its first try as at any other, whatever `there` says: looked at just
+/// before it is sent, with nothing waited for in between.
 ///
 /// A token another sign-in let go shares is sent once for both
 /// ([`Revocations`]).
@@ -724,11 +725,11 @@ pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<
         let once = Once { way, transport: way.remote_mcp_oauth.transport(&way.trusted)? };
         return revoke_sign_in(&once, tokens, tries, alone).await;
     };
-    let as_it_was = || matches!((there, kept_to(way, tokens, past)), (Some(there), Some(now)) if now.is_subset(there));
+    let may_go = || kept_to(way, tokens, past).is_some_and(|now| if late { now.is_empty() } else { there.is_some_and(|there| now.is_subset(there)) });
     let mut last = Err("not tried".to_owned());
     for (n, wait) in tries.iter().enumerate() {
         tokio::time::sleep(*wait).await;
-        if (late || n > 0) && !as_it_was() {
+        if (late || n > 0) && !may_go() {
             return Err(if late { "another sign-in to its company is kept, or that could not be told" } else { "its company was signed in to again meanwhile, or that could not be told" }.into());
         }
         match revoke_once(way, tokens, kept).await {

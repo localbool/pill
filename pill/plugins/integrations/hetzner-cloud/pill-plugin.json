@@ -12,7 +12,6 @@
   "about": "Creates, resizes or rebuilds servers in Europe, the US or Singapore, with firewalls, volumes and load balancers.",
   "tags": ["cloud", "servers", "hetzner", "vps", "firewalls", "volumes", "europe"],
   "setup_url": "https://console.hetzner.cloud/projects",
-  "setup_note": "Open the project, then Security, API tokens, and create a token (Read, or Read & Write).",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
@@ -93,7 +92,6 @@
           "standard": ["Read & Write"],
           "admin": ["Read & Write"]
         },
-        "hint": "Project, Security, API tokens. Read for read-only use; Read & Write to manage resources.",
         "pattern": "^[A-Za-z0-9]{64}$"
       }
     ],

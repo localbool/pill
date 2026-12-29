@@ -4642,6 +4642,17 @@ impl Store {
         Ok(())
     }
 
+    /// This message is given to the engine now, for the record's `turn_id`: a
+    /// mark to run it again left by a run given before is spent
+    /// ([`Store::turn_asked_again`]). Whether there was one.
+    pub fn given_again(&self, thread: &ThreadId, id: &str, turn_id: Option<&TurnId>) -> anyhow::Result<bool> {
+        let marked = self.db().execute(
+            "UPDATE messages SET answered = 0, again = 0, turn_id = ?3 WHERE thread = ?1 AND id = ?2 AND steer = 0 AND again = 1",
+            params![thread.as_str(), id, turn_id.map(TurnId::as_str)],
+        )?;
+        Ok(marked > 0)
+    }
+
     /// The record's turn a message starts is `turn_id` now, whether its turn
     /// runs or not (none: the hub has ended it). Nothing else of it changes.
     pub fn set_message_turn(&self, thread: &ThreadId, id: &str, turn_id: Option<&TurnId>) -> anyhow::Result<()> {
@@ -6140,6 +6151,25 @@ mod tests {
         store.turn_asked_again(&a.thread, "m1", None).unwrap();
         assert!(!store.message_answered(&a.thread, "m1").unwrap());
         assert!(!store.may_run_again(&a.thread, "m1").unwrap());
+    }
+
+    /// A mark to run a message again is spent as it is given again, in the turn
+    /// it is given for. One with no mark is left as it is.
+    #[test]
+    fn a_mark_to_run_again_is_spent_by_the_run_that_follows_it() {
+        let (store, _dir) = store();
+        let mut ids = IdGen::new();
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        let message = MessageRow { id: "m1".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: Some(first.clone()) };
+        store.add_message(&a.thread, &message).unwrap();
+        let says = || (store.message_answered(&a.thread, "m1").unwrap(), store.may_run_again(&a.thread, "m1").unwrap(), store.message(&a.thread, "m1").unwrap().unwrap().turn_id);
+        assert!(!store.given_again(&a.thread, "m1", Some(&second)).unwrap());
+        assert_eq!(says(), (false, false, Some(first.clone())), "never marked");
+        store.run_refused(&a.thread, "m1").unwrap();
+        assert!(store.given_again(&a.thread, "m1", Some(&second)).unwrap());
+        assert_eq!(says(), (false, false, Some(second.clone())));
     }
 
     #[test]

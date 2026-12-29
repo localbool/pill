@@ -14075,9 +14075,10 @@ pub(crate) mod tests {
     /// On a hub that does not offer Telegram's sign-in in the app, its
     /// catalog entry is word for word the one from before it (the manifest
     /// of `d3c6f14`), but for a hint and the step that gives the session
-    /// command, both said better since; so a screen of any age draws the one
-    /// way in it knows. Every other entry is left alone, and that sign-in is
-    /// refused.
+    /// command, both said better since, the list of what it can do, and the
+    /// line about it, which said a send waits for a yes that nothing holds it
+    /// to; so a screen of any age draws the one way in it knows. Every other
+    /// entry is left alone, and that sign-in is refused.
     #[test]
     fn telegram_is_served_as_it_was_while_its_in_app_sign_in_is_hidden() {
         const SAME_APP: &str = " with the same app.";
@@ -14101,6 +14102,15 @@ pub(crate) mod tests {
         let step = std::mem::replace(&mut served["setup_steps"][1], older.clone());
         // Its triggers came since, and are no way in.
         assert!(served["triggers"].take().as_array().is_some_and(|triggers| !triggers.is_empty()));
+        // What each level does, said since: words a screen that knows no such
+        // list leaves out, the pasted session's own.
+        let says = served["auth"].as_object_mut().unwrap().remove("permissions").unwrap();
+        assert_eq!(says, telegram.raw.read()["auth"]["providers"][1]["permissions"]);
+        assert!(says["standard"].as_array().is_some_and(|list| !list.is_empty()));
+        // What it is about, put right since: a send is not held for a yes.
+        let about = std::mem::replace(&mut served["about"], old["about"].clone());
+        assert_eq!(about, telegram.raw.read()["about"]);
+        assert!(about.as_str().is_some_and(|about| about.ends_with("agents are told to ask first.")), "{about}");
         assert_eq!(served, old);
         let (text, copy) = (step["text"].as_str().unwrap(), step["copy"].as_str().unwrap());
         assert!(text.starts_with("On a Mac") && text.contains("uv and git"), "{text}");

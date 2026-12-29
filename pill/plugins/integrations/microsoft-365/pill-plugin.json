@@ -123,6 +123,18 @@
         },
         "test_json_match": {
           "success": true
+        },
+        "permissions": {
+          "read_only": [
+            "Read mail, calendars, contacts and tasks",
+            "Read OneDrive files, Excel sheets and OneNote notes"
+          ],
+          "standard": [
+            "Read, file and delete mail, and make rules that forward it",
+            "Send mail and invitations as you",
+            "Add calendar events, and change contacts and tasks",
+            "Change, share and delete files, Excel sheets and notes"
+          ]
         }
       },
       {
@@ -168,6 +180,20 @@
         },
         "test_json_match": {
           "success": true
+        },
+        "permissions": {
+          "read_only": [
+            "Read mail, calendars, contacts and tasks",
+            "Read OneDrive files, Excel sheets and OneNote notes",
+            "Read Teams chats and channels, SharePoint and the directory"
+          ],
+          "standard": [
+            "Read, file and delete mail, and make rules that forward it",
+            "Send mail and invitations as you",
+            "Send Teams messages as you",
+            "Add calendar events, and change contacts and tasks",
+            "Change, share and delete files, SharePoint included"
+          ]
         }
       }
     ]

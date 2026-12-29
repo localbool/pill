@@ -1,7 +1,7 @@
 // A spreadsheet's note marker at its edges (waves/active #32060, Review 1 #32143 M1/M2, Review 2 #33968 N1/N2,
 // #35138 Notes 1-3, #46857 Minors 1-4):
 //
-//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (1px + 20px +
+//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (3px + 18px +
 //       3px), never under or over it, and the cell keeps the marker's room in from the button (51px; a finger's 67px,
 //       the marker's whole touch area). It keeps that room at rest too (`has-list-rule`), not only while selected, so
 //       a press that shows the button never widens its column (#46857 Minor 1): a number, left to right, and words at
@@ -65,15 +65,15 @@ const CSS = source("deliverables/deliverables.css");
 // ------------------------------------------------------------------ the sources
 
 test("N1: a noted text cell's marker steps in past its list button; the cell keeps its room", () => {
-  assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker"), "inset-inline-end:24px", "1px + 20px + 3px, as a number's right to left");
+  assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-list>.dlv-marker.dlv-marker"), "inset-inline-end:24px", "3px + 18px + 3px, as a number's right to left");
   assert.equal(ruleOf(CSS, ".dlv-grid td:not(.is-num).has-note.has-list"), "padding-inline-end:51px");
   const coarse = coarseBlock(CSS, ".dlv-marker::after{");
   // A finger's: the marker's whole touch area kept clear of the words, never only its badge (#35138 Note 1): from the
   // midpoint 22.5px in, 44 across.
   assert.match(coarse, /\n {2}\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list,\.dlv-grid td:not\(\.is-num\)\.has-note\.has-list-rule\{padding-inline-end:67px\}/, "22.5 + 44, rounded up");
   assert.match(coarse, /\n {2}:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list,\.dlv-grid td\.is-num\.has-note\.has-list\[dir=rtl\],:where\(\[dir=rtl\]\) \.dlv-grid td\.is-num\.has-note\.has-list-rule,\.dlv-grid td\.is-num\.has-note\.has-list-rule\[dir=rtl\]\{padding-left:67px\}/, "a number's right to left, the same");
-  // The list button stays where sheet-po2b.css draws it: 1px in, 20px wide.
-  assert.match(ruleOf(source("deliverables/office/css/sheet-po2b.css"), ".dlv-list-btn") ?? "", /inset-inline-end:1px;[\s\S]*inline-size:20px;/);
+  // The list button stays where sheet-po2b.css draws it: 3px in, 18px wide.
+  assert.match(ruleOf(source("deliverables/office/css/sheet-po2b.css"), ".dlv-list-btn") ?? "", /inset-block:3px;inset-inline-end:3px;[\s\S]*inline-size:18px;/);
 });
 
 test("N1 (#46857 Minor 1): a noted cell with a list rule keeps the button's room and its marker's place at rest", () => {
@@ -193,7 +193,7 @@ test("N1/N2: a marker and a list button sharing a corner split their touch areas
   const markerSel = ".dlv-grid td:not(.is-num).has-list>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list>.dlv-marker::after,.dlv-grid td.is-num.has-list[dir=rtl]>.dlv-marker::after,.dlv-grid td:not(.is-num).has-list-rule>.dlv-marker::after,:where([dir=rtl]) .dlv-grid td.is-num.has-list-rule>.dlv-marker::after,.dlv-grid td.is-num.has-list-rule[dir=rtl]>.dlv-marker::after";
   const buttonSel = ".dlv-grid td:not(.is-num).has-note.has-list .dlv-list-btn::after,:where([dir=rtl]) .dlv-grid td.is-num.has-note.has-list .dlv-list-btn::after,.dlv-grid td.is-num.has-note.has-list[dir=rtl] .dlv-list-btn::after";
   assert.ok(at(`${markerSel}{inset-inline:auto -1.5px;transform:translateY(-50%)}`) > at(".dlv-marker::after{"), "the marker's area from the midpoint inward, after the centred base");
-  assert.ok(at(`${buttonSel}{inset-inline:-1.5px -12px;inline-size:auto;transform:translateY(-50%)}`) >= 0, "the button's from the midpoint (1.5px past its own edge) out to 11px past the cell");
+  assert.ok(at(`${buttonSel}{inset-inline:-1.5px -14px;inline-size:auto;transform:translateY(-50%)}`) >= 0, "the button's from the midpoint (1.5px past its own edge) out to 11px past the cell");
 });
 
 test("M2: column A's number under a finger: its marker's touch area starts at the cell's own edge", () => {

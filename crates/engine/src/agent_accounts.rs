@@ -475,6 +475,15 @@ fn claude_identity_unwritable(file: &Path, err: &dyn std::fmt::Display) -> Engin
     ))
 }
 
+/// What is told where a Claude login couldn't be put back as it was: what is
+/// `left` of it, and the way out. Never what the login is.
+fn claude_login_not_put_back(left: &str, err: &EngineError) -> EngineError {
+    EngineError::Other(format!(
+        "Nor could Claude Code's login be put back as it was, so {left}. Run `claude` in a \
+         terminal and sign in with /login. ({err})"
+    ))
+}
+
 /// The store of the live Claude login, with Claude Code's own refresh lock on
 /// it: only through this is a login replaced ([`AgentAccounts::lock_claude`]).
 struct LockedClaude {
@@ -529,6 +538,18 @@ impl std::fmt::Display for KeychainWarning {
             }
         })
     }
+}
+
+/// What [`AgentAccounts::replace_claude_login`] is to do. The caller says so: it
+/// isn't told from whether the credentials hold a login, as a sign-out may be
+/// made in the file where a login goes in the Keychain.
+#[derive(Clone, Copy)]
+enum ClaudeChange<'a> {
+    /// These credentials go in the live login's place.
+    SignIn(&'a serde_json::Value),
+    /// The live login goes, and this is what stays of its credentials
+    /// (`None`: there were none).
+    SignOut(Option<&'a serde_json::Value>),
 }
 
 /// Where [`AgentAccounts::write_claude_credentials`] put a login.
@@ -1439,8 +1460,11 @@ impl AgentAccounts {
                     organization: slot.profile.organization.clone(),
                     auth_kind: Some(slot.profile.auth_kind),
                     // Hermes' pool is Hermes' to order, OpenCode 2.x's logins
-                    // OpenCode's (see module docs).
-                    switchable: !own_store(harness),
+                    // OpenCode's (see module docs). Nor is a Claude slot an
+                    // older version saved without a login one to switch to.
+                    switchable: !own_store(harness)
+                        && (harness != HarnessId::ClaudeCode
+                            || has_claude_login(&slot.credentials)),
                     saved_at: (!own_store(harness)).then_some(slot.saved_at),
                     provider: provider_group(harness, slot.store_key.as_deref()),
                 });
@@ -1692,6 +1716,15 @@ impl AgentAccounts {
     }
 
     async fn activate_claude(&self, slot: &Slot, claude: &LockedClaude) -> Result<(), EngineError> {
+        // It would sign Claude Code out under this account's name, and take
+        // the live MCP logins with it.
+        if !has_claude_login(&slot.credentials) {
+            return Err(EngineError::Other(format!(
+                "Pill has no saved Claude login for {}. Sign in to it again with Add account, \
+                 then switch.",
+                slot.profile.email
+            )));
+        }
         // Slot owns the account login; live owns MCP/plugin OAuth that lives in
         // the same blob. A wholesale replace would restore stale (or empty)
         // mcpOAuth from the target snapshot and force every MCP to re-auth.
@@ -1725,7 +1758,7 @@ impl AgentAccounts {
         // Merge the identity back into ~/.claude.json — everything else (caches,
         // project history, onboarding flags, mcpServers) is left untouched, which
         // is all Claude Code needs to treat this as a fresh login.
-        self.replace_claude_login(claude, &was, Some(&credentials), |map| {
+        self.replace_claude_login(claude, &was, ClaudeChange::SignIn(&credentials), |map| {
             map.insert("oauthAccount".into(), oauth_account.clone());
             match &user_id {
                 Some(user_id) => {
@@ -1739,11 +1772,10 @@ impl AgentAccounts {
         .await
     }
 
-    /// Replace the login in `claude`'s store, `was` as it was read there, by
-    /// `credentials` (`None`: there are none to replace), and make `change` to
-    /// the identity file, which says whose it is. Both or neither: one
-    /// account's tokens under another's name are saved by the next list as
-    /// that other's, whose own are then lost.
+    /// Replace the login in `claude`'s store, `was` as it was read there, as
+    /// `credentials` says, and make `change` to the identity file, which says
+    /// whose it is. Both or neither: one account's tokens under another's name
+    /// are saved by the next list as that other's, whose own are then lost.
     ///
     /// So the file is made ready first, which refuses where it can't be
     /// written, and `was` is put back if it can't be replaced after all (it is
@@ -1752,7 +1784,7 @@ impl AgentAccounts {
         &self,
         claude: &LockedClaude,
         was: &ClaudeRead,
-        credentials: Option<&serde_json::Value>,
+        credentials: ClaudeChange<'_>,
         change: impl Fn(&mut serde_json::Map<String, serde_json::Value>) + Send + Sync,
     ) -> Result<(), EngineError> {
         let file = &claude.store.config_file;
@@ -1761,17 +1793,17 @@ impl AgentAccounts {
             // With another user name's Keychain item alone, Claude Code reads
             // the file: a sign-out is made there, as an item of this user's
             // would go before the MCP logins it still holds.
-            Some(credentials)
-                if was.1 == Some(KeychainWarning::OtherUser) && !has_claude_login(credentials) =>
+            ClaudeChange::SignOut(Some(credentials))
+                if was.1 == Some(KeychainWarning::OtherUser) =>
             {
                 write_claude_creds_file(&claude.store, credentials)?;
                 Some((credentials, ClaudeCredsTarget::File))
             }
-            Some(credentials) => Some((
+            ClaudeChange::SignIn(credentials) | ClaudeChange::SignOut(Some(credentials)) => Some((
                 credentials,
                 self.write_claude_credentials(claude, credentials).await?,
             )),
-            None => None,
+            ClaudeChange::SignOut(None) => None,
         };
         let mut committed = commit_claude_identity(file, &before, staged, &change);
         if let Err(refused) = &committed
@@ -1787,6 +1819,7 @@ impl AgentAccounts {
                 }
                 Err(err) => {
                     tracing::warn!(error = %err, "Claude login not put back after its identity file could not be written");
+                    committed = Err(EngineError::Other(format!("{refused} {err}")));
                 }
             }
         }
@@ -1796,14 +1829,30 @@ impl AgentAccounts {
 
     /// Undo [`Self::write_claude_credentials`] of `written` over `was`, where
     /// it was put (`target`). What it answers is for the user: that the login
-    /// is no longer kept where it was.
+    /// is no longer kept where it was, or, as an error, that it isn't back.
     async fn restore_claude_credentials(
         &self,
         claude: &LockedClaude,
         was: &ClaudeRead,
-        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] written: &serde_json::Value,
+        written: &serde_json::Value,
         target: ClaudeCredsTarget,
     ) -> Result<Option<String>, EngineError> {
+        // What was written is still there, or may be. A login is then under a
+        // name that isn't its own, by which the next list may save it.
+        let stuck = |err: EngineError| {
+            let left = match (has_claude_login(written), target) {
+                (false, _) => "Claude Code may be signed out".to_string(),
+                (true, ClaudeCredsTarget::File) => format!(
+                    "{} may still hold the new account's login under the old one's name",
+                    claude.store.creds_file().display()
+                ),
+                #[cfg(target_os = "macos")]
+                (true, ClaudeCredsTarget::Keychain) => "macOS Keychain may still hold the new \
+                     account's login under the old one's name"
+                    .to_string(),
+            };
+            claude_login_not_put_back(&left, &err)
+        };
         match target {
             // Written only where the Keychain says it holds none, or none of
             // this user's, so `was` is the file's, though the Keychain didn't
@@ -1811,8 +1860,11 @@ impl AgentAccounts {
             // With none, the Keychain was tried first, and may have made the
             // item though it said it had not.
             ClaudeCredsTarget::File => match &was.0 {
-                Some(was) => write_claude_creds_file(&claude.store, was)?,
-                None => self.remove_claude_credentials(claude).await?,
+                Some(was) => write_claude_creds_file(&claude.store, was).map_err(stuck)?,
+                None => self
+                    .remove_claude_credentials(claude)
+                    .await
+                    .map_err(stuck)?,
             },
             #[cfg(target_os = "macos")]
             ClaudeCredsTarget::Keychain => {
@@ -1822,12 +1874,14 @@ impl AgentAccounts {
                 let back = match was {
                     (Some(was), None) => was.clone(),
                     (None, None) => {
-                        self.remove_claude_credentials(claude).await?;
+                        self.remove_claude_credentials(claude)
+                            .await
+                            .map_err(stuck)?;
                         return Ok(None);
                     }
                     // This user had none there: Claude Code read the file.
                     (_, Some(KeychainWarning::OtherUser)) => {
-                        keychain::delete_credentials(service).await?;
+                        keychain::delete_credentials(service).await.map_err(stuck)?;
                         return Ok(None);
                     }
                     // The Keychain never said what it held, so that can't be put back:
@@ -1846,22 +1900,37 @@ impl AgentAccounts {
                 };
                 // Rather than leave the new login there under the old one's
                 // name: without the item, Claude Code reads the file. That
-                // lasts: with a file and no item, every later change is made
-                // in the file too ([`Self::write_claude_credentials`]), until
-                // Claude Code's own `/login` makes an item again. So it is
+                // may last: with a file and no item, every later change here
+                // is made in the file too ([`Self::write_claude_credentials`]),
+                // until Claude Code itself saves a login, by its `/login` or
+                // as it refreshes one, and so makes an item again. So it is
                 // told, not only logged.
                 tracing::warn!(error = %err, "Claude login not put back in the Keychain; using Claude Code's credentials file");
-                keychain::delete_credentials(service).await?;
+                keychain::delete_credentials(service).await.map_err(stuck)?;
                 if let Err(err) = write_claude_creds_file(&claude.store, &back) {
                     // Nor is an older login the Keychain's item went before
                     // to be the one that is read now.
-                    remove_if_exists(&claude.store.creds_file())?;
-                    return Err(err);
+                    let left = match remove_if_exists(&claude.store.creds_file()) {
+                        Ok(()) => "Claude Code is now signed out",
+                        Err(_) => "Claude Code may now use an older login",
+                    };
+                    return Err(claude_login_not_put_back(left, &err));
+                }
+                // What was put there then is no login of before.
+                if was.1.is_some() {
+                    return Ok(Some(
+                        "macOS Keychain held an entry for Claude Code that couldn't be read, and \
+                         wouldn't take one in its place either, so Claude Code is now signed out. \
+                         To sign in, and keep the login in the Keychain again, run `claude` in a \
+                         terminal and use /login."
+                            .into(),
+                    ));
                 }
                 return Ok(Some(format!(
                     "macOS Keychain wouldn't take back what it held for Claude Code either, so \
-                     that is now in {}, which only your user can read, and stays there. To keep \
-                     it in the Keychain again, run `claude` in a terminal and sign in with /login.",
+                     that is now in {}, which only your user can read, until Claude Code next \
+                     saves its login. To have it do so now, run `claude` in a terminal and sign \
+                     in with /login.",
                     claude.store.creds_file().display()
                 )));
             }
@@ -2021,7 +2090,8 @@ impl AgentAccounts {
                     }
                     Some(_) => Some(serde_json::json!({})),
                 };
-                self.replace_claude_login(&claude, &was, credentials.as_ref(), |map| {
+                let change = ClaudeChange::SignOut(credentials.as_ref());
+                self.replace_claude_login(&claude, &was, change, |map| {
                     map.remove("oauthAccount");
                 })
                 .await?;
@@ -3385,7 +3455,11 @@ impl AgentAccounts {
         // answer) fell back to the credentials file, which may be days stale:
         // never snapshot it as this account's login — switching back to it
         // would install a spent refresh token. The row stays, unswitchable.
-        let credentials = credentials.filter(|_| warning.is_none());
+        // With another user name's item alone there the file is the live one,
+        // and a switch puts an entry before it: saved now, or not at all.
+        // Credentials without a login are none to save either.
+        let is_live = matches!(warning, None | Some(KeychainWarning::OtherUser));
+        let credentials = credentials.filter(|live| is_live && has_claude_login(live));
         let user_id = cfg.as_ref().and_then(|c| c.get("userID")).cloned();
         let mut claude_config = serde_json::json!({ "oauthAccount": oauth });
         if let (Some(uid), Some(map)) = (user_id, claude_config.as_object_mut())
@@ -3479,16 +3553,17 @@ impl AgentAccounts {
             return Ok(());
         };
         let id = slot_id_for(harness, &d.account_key);
+        // Signed out but for its name, as a switch that was undone may leave
+        // it (`restore_claude_credentials`): a login the slot has is then the
+        // only one of this account there is, and a slot without one would be
+        // nothing to switch to.
+        if harness == HarnessId::ClaudeCode && !has_claude_login(credentials) {
+            tracing::warn!(slot = %id, "live Claude credentials hold no login; not saved");
+            return Ok(());
+        }
         if harness == HarnessId::ClaudeCode
             && let Some(existing) = self.read_slot(harness, &id)
         {
-            // Signed out but for its name, as a switch that was undone may
-            // leave it (`restore_claude_credentials`): the slot's is then the
-            // only login of this account there is.
-            if has_claude_login(&existing.credentials) && !has_claude_login(credentials) {
-                tracing::warn!(slot = %id, "live Claude credentials hold no login; slot kept");
-                return Ok(());
-            }
             // A stale read (a leftover credentials file, a store mid-swap)
             // must never replace a newer pair: the older refresh token is
             // spent, and switching back to this slot would install it.
@@ -6114,7 +6189,7 @@ mod tests {
             assert_eq!(was.1.is_some(), !shown);
 
             let refused = accounts
-                .replace_claude_login(&claude, &was, Some(&new), |map| {
+                .replace_claude_login(&claude, &was, ClaudeChange::SignIn(&new), |map| {
                     map.insert("oauthAccount".into(), "new".into());
                     let _ = std::fs::create_dir_all(&file);
                 })
@@ -6248,12 +6323,17 @@ mod tests {
         /// Replace the login by `new` where its identity file can't be, which
         /// is then as it was: what is said of it.
         async fn replace_in_vain(&self, was: &ClaudeRead, new: &serde_json::Value) -> String {
+            self.change_in_vain(was, ClaudeChange::SignIn(new)).await
+        }
+
+        /// [`Self::replace_in_vain`], for a sign-out as well.
+        async fn change_in_vain(&self, was: &ClaudeRead, change: ClaudeChange<'_>) -> String {
             let claude = self.accounts.lock_claude().await.unwrap();
             let file = &self.config.claude_config_file;
             let identity = std::fs::read(file).ok();
             let refused = self
                 .accounts
-                .replace_claude_login(&claude, was, Some(new), |map| {
+                .replace_claude_login(&claude, was, change, |map| {
                     map.insert("oauthAccount".into(), "new".into());
                     let _ = std::fs::remove_file(file);
                     let _ = std::fs::create_dir_all(file);
@@ -6458,6 +6538,7 @@ mod tests {
         for told in [&identity, "wouldn't take back", &file, "/login"] {
             assert!(err.contains(told), "{told}: {err}");
         }
+        assert!(!err.contains("signed out"), "{err}");
         let read = fake.accounts.read_claude_credentials(&store).await;
         assert_eq!(read, (Some(old), None));
 
@@ -6470,6 +6551,75 @@ mod tests {
         fake.set("item", keychain_login("again"));
         let written = fake.accounts.write_claude_credentials(&claude, &next).await;
         assert_eq!(written.unwrap(), ClaudeCredsTarget::Keychain);
+    }
+
+    /// Where what the Keychain held couldn't be read there is no login to put
+    /// back, in the file neither: that Claude Code is signed out is told, not
+    /// that its login is kept.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_that_could_not_be_read_is_not_said_to_be_kept() {
+        let fake = FakeKeychain::new().await;
+        fake.set_unusable("cut off");
+        fake.set("then-asks", "add-generic-password");
+        fake.hurry();
+        let store = fake.config.claude_store();
+        let was = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(was, (None, Some(KeychainWarning::Unparseable)));
+        let err = fake.replace_in_vain(&was, &keychain_login("new")).await;
+        fake.answer_late().await;
+        let out = serde_json::json!({ "mcpOAuth": 1 });
+        assert_eq!(fake.held(), [None, Some(out)]);
+        let identity = fake.config.claude_config_file.display().to_string();
+        for told in [&identity, "couldn't be read", "now signed out", "/login"] {
+            assert!(err.contains(told), "{told}: {err}");
+        }
+        assert!(!err.contains("take back what it held"), "{err}");
+    }
+
+    /// A Keychain that neither takes the old login back nor lets the new one
+    /// go has it under the old one's name: the user is told, and not what
+    /// either is. A sign-out left there is no login of anyone's.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_that_is_stuck_in_the_keychain_is_told() {
+        let new = keychain_login("new-secret");
+        let out = serde_json::json!({ "mcpOAuth": 1 });
+        let kept = "macOS Keychain may still hold the new account's login";
+        for (state, change, told) in [
+            ("held", ClaudeChange::SignIn(&new), kept),
+            ("none", ClaudeChange::SignIn(&new), kept),
+            ("other", ClaudeChange::SignIn(&new), kept),
+            ("cut off", ClaudeChange::SignIn(&new), kept),
+            (
+                "held",
+                ClaudeChange::SignOut(Some(&out)),
+                "may be signed out",
+            ),
+        ] {
+            let case = format!("{state}: {told}");
+            let fake = FakeKeychain::new().await;
+            match state {
+                "held" => fake.set("item", keychain_login("old-secret")),
+                "none" => {}
+                _ => fake.set_unusable(state),
+            }
+            fake.set("then-asks", "add-generic-password\ndelete-generic-password");
+            fake.hurry();
+            let store = fake.config.claude_store();
+            let was = fake.accounts.read_claude_credentials(&store).await;
+            let err = fake.change_in_vain(&was, change).await;
+            fake.answer_late().await;
+            let (ClaudeChange::SignIn(left) | ClaudeChange::SignOut(Some(left))) = change else {
+                unreachable!("{case}");
+            };
+            assert_eq!(fake.held(), [Some(left.clone()), None], "{case}");
+            let identity = fake.config.claude_config_file.display().to_string();
+            for told in [&identity, told, "/login", "Keychain delete failed"] {
+                assert!(err.contains(told), "{case}, {told}: {err}");
+            }
+            assert!(!err.contains("secret"), "{case}: {err}");
+        }
     }
 
     /// A switch or a re-login with a file read in the Keychain's place would
@@ -6662,9 +6812,95 @@ mod tests {
         let was = fake.accounts.read_claude_credentials(&store).await;
         assert_eq!(was, (Some(old.clone()), Some(KeychainWarning::OtherUser)));
         let out = serde_json::json!({ "mcpOAuth": 1 });
-        fake.replace_in_vain(&was, &out).await;
+        fake.change_in_vain(&was, ClaudeChange::SignOut(Some(&out)))
+            .await;
         assert_eq!(fake.held(), [None, Some(old)]);
         assert!(!fake.was_changed());
+    }
+
+    /// A slot without a login, as an older version could save one, is no way
+    /// to sign out: beside another user name's entry, where a sign-out is made
+    /// in the file, a switch to it changes nothing, and what is put in a
+    /// login's place never goes in the file.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_switch_beside_another_users_entry_is_never_a_sign_out() {
+        for empty in [serde_json::json!({}), serde_json::json!({ "mcpOAuth": 2 })] {
+            let fake = FakeKeychain::new().await;
+            fake.set_unusable("other");
+            let old = keychain_login("old");
+            fake.write_file(&old);
+            let (identity, mut slot) = fake.live_beside_saved();
+            slot.credentials = empty.clone();
+            fake.accounts.write_slot(&slot).unwrap();
+            let refused = fake.accounts.activate(HarnessId::ClaudeCode, &slot.id);
+            let err = refused.await.unwrap_err().to_string();
+            assert!(err.contains("no saved Claude login for b@example"), "{err}");
+            assert_eq!(fake.held(), [None, Some(old.clone())], "{empty}");
+            assert_eq!(read_json(&fake.config.claude_config_file), Some(identity));
+            assert!(!fake.was_changed(), "{empty}");
+
+            let claude = fake.accounts.lock_claude().await.unwrap();
+            let was = fake.accounts.read_claude_credentials(&claude.store).await;
+            let change = ClaudeChange::SignIn(&empty);
+            let replaced = fake
+                .accounts
+                .replace_claude_login(&claude, &was, change, |_| {});
+            replaced.await.unwrap();
+            assert_eq!(fake.held(), [Some(empty), Some(old)]);
+        }
+    }
+
+    /// The file's login, which is the live one beside another user name's
+    /// entry, is saved before a switch puts an entry in front of it, and can
+    /// be switched back to. One read in the place of an entry that is this
+    /// user's may be stale, and isn't saved.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_file_login_is_saved_only_where_it_is_the_live_one() {
+        let expires = now_ms() + 3_600_000;
+        let live = login_tests::claude_slot("acct-a", "a@example.com", "rt-a", expires);
+        let mut login = live.credentials.clone();
+        login["mcpOAuth"] = 1.into();
+        let saved = |fake: &FakeKeychain| {
+            let slot = fake.accounts.read_slot(HarnessId::ClaudeCode, &live.id);
+            slot.map(|slot| slot.credentials)
+        };
+
+        let fake = FakeKeychain::new().await;
+        fake.set_unusable("other");
+        fake.write_file(&login);
+        let (_, other) = fake.live_beside_saved();
+        assert_eq!(saved(&fake), None);
+        let switched = fake.accounts.activate(HarnessId::ClaudeCode, &other.id);
+        let listed = switched.await.unwrap();
+        assert_eq!(saved(&fake), Some(login.clone()));
+        let row = listed.accounts.iter().find(|row| row.id == live.id);
+        assert!(row.is_some_and(|row| row.switchable && !row.active));
+        let back = fake.accounts.activate(HarnessId::ClaudeCode, &live.id);
+        back.await.unwrap();
+        assert_eq!(fake.held(), [Some(login.clone()), Some(login.clone())]);
+        drop(fake);
+
+        for state in ["cut off", "denied", "silent"] {
+            let fake = FakeKeychain::new().await;
+            match state {
+                "cut off" => fake.set_unusable(state),
+                _ => {
+                    fake.set("item", keychain_login("item"));
+                    fake.set(state, "");
+                }
+            }
+            fake.write_file(&login);
+            fake.live_beside_saved();
+            let listed = fake.accounts.list(false).await.unwrap();
+            assert_eq!(saved(&fake), None, "{state}");
+            let row = listed.accounts.iter().find(|row| row.id == live.id);
+            assert!(
+                row.is_some_and(|row| row.active && !row.switchable),
+                "{state}"
+            );
+        }
     }
 
     /// A switch undone over an entry that was cut off leaves one without a
@@ -6692,6 +6928,35 @@ mod tests {
         assert!(listed.accounts.iter().any(|a| a.id == live.id && a.active));
         let saved = fake.accounts.read_slot(HarnessId::ClaudeCode, &live.id);
         assert_eq!(saved.unwrap().credentials, live.credentials);
+    }
+
+    /// Nor does it save an account that has no slot one without a login: its
+    /// row stays, and isn't to be switched to, whose MCP logins the next switch
+    /// still finds.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_switch_undone_over_a_cut_off_entry_saves_no_empty_login() {
+        let fake = FakeKeychain::new().await;
+        fake.set_unusable("cut off");
+        let (_, slot) = fake.live_beside_saved();
+        let store = fake.config.claude_store();
+        let was = fake.accounts.read_claude_credentials(&store).await;
+        fake.replace_in_vain(&was, &keychain_login("new")).await;
+        let out = serde_json::json!({ "mcpOAuth": 1 });
+        assert_eq!(fake.held(), [Some(out), None]);
+
+        let id = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+        let listed = fake.accounts.list(false).await.unwrap();
+        let row = listed.accounts.iter().find(|row| row.id == id);
+        assert!(row.is_some_and(|row| row.active && !row.switchable));
+        let saved = fake.accounts.read_slot(HarnessId::ClaudeCode, &id);
+        assert!(saved.is_none());
+
+        let switched = fake.accounts.activate(HarnessId::ClaudeCode, &slot.id);
+        switched.await.unwrap();
+        let mut wanted = slot.credentials.clone();
+        wanted["mcpOAuth"] = 1.into();
+        assert_eq!(fake.held(), [Some(wanted), None]);
     }
 
     /// A login with a letter that isn't ASCII, which `security` shows in hex,
@@ -6831,7 +7096,8 @@ mod tests {
             &new,
             ClaudeCredsTarget::Keychain,
         );
-        assert!(put_back.await.is_err());
+        let err = put_back.await.unwrap_err().to_string();
+        assert!(err.contains("so Claude Code is now signed out"), "{err}");
         assert!(!file.exists());
         assert_eq!(fake.held(), [None, None]);
     }
@@ -7948,6 +8214,57 @@ mod login_tests {
         }
     }
 
+    /// Nor are they saved for an account that has no slot, whose row stays. A
+    /// slot saved without a login by an older version isn't switched to, and
+    /// has the live one saved in it once there is one.
+    #[tokio::test]
+    async fn a_claude_slot_without_a_login_is_neither_made_nor_switched_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = config(tmp.path());
+        let accounts = AgentAccounts::new(config.clone());
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+        let live = claude_files(&config);
+        write(&config.claude_creds_file(), r#"{"mcpOAuth":1}"#);
+        let id = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+        let listed = accounts.list(false).await.unwrap();
+        let row = listed.accounts.iter().find(|row| row.id == id);
+        assert!(row.is_some_and(|row| row.active && !row.switchable));
+        assert!(accounts.read_slot(HarnessId::ClaudeCode, &id).is_none());
+        // Nor by whoever else would save them.
+        let mut detected = accounts.detect_claude(None).await.0.unwrap();
+        assert!(detected.credentials.is_none());
+        detected.credentials = Some(serde_json::json!({ "mcpOAuth": 1 }));
+        accounts
+            .snapshot_detected(HarnessId::ClaudeCode, &detected)
+            .unwrap();
+        assert!(accounts.read_slot(HarnessId::ClaudeCode, &id).is_none());
+
+        let mut empty = claude_slot("acct-b", "b@example.com", "", 0);
+        empty.credentials = serde_json::json!({});
+        accounts.write_slot(&empty).unwrap();
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+        // Another one each time, which has read nothing before.
+        let accounts = AgentAccounts::new(config.clone());
+        let listed = accounts.list(false).await.unwrap();
+        let switchable = |id: &str| {
+            let row = listed.accounts.iter().find(|row| row.id == id);
+            row.map(|row| row.switchable)
+        };
+        assert_eq!(switchable(&id), Some(true));
+        assert_eq!(switchable(&empty.id), Some(false));
+        let refused = accounts.activate(HarnessId::ClaudeCode, &empty.id).await;
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("no saved Claude login for b@example"), "{err}");
+        assert_eq!(claude_files(&config), live);
+
+        write_live_claude(tmp.path(), "acct-b", "b@example.com", "again");
+        let accounts = AgentAccounts::new(config);
+        accounts.list(false).await.unwrap();
+        let saved = accounts.read_slot(HarnessId::ClaudeCode, &empty.id);
+        let saved = saved.unwrap().credentials;
+        assert_eq!(saved["claudeAiOauth"]["accessToken"], "again");
+    }
+
     #[tokio::test]
     async fn switching_to_a_spent_claude_login_is_refused_and_the_live_one_kept() {
         let tmp = tempfile::tempdir().unwrap();
@@ -8362,7 +8679,7 @@ mod login_tests {
             let made = std::sync::atomic::AtomicUsize::new(0);
             let file = &config.claude_config_file;
             let refused = accounts
-                .replace_claude_login(&claude, &was, Some(&new), |map| {
+                .replace_claude_login(&claude, &was, ClaudeChange::SignIn(&new), |map| {
                     map.insert("oauthAccount".into(), "new".into());
                     let nth = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     if nth == breaks_at {
@@ -8383,6 +8700,40 @@ mod login_tests {
         }
     }
 
+    /// Where they can't be put back either that is told, and which file has
+    /// the new login, but not what it is.
+    #[tokio::test]
+    async fn claude_credentials_that_are_not_put_back_are_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = write_live_claude_elsewhere(tmp.path(), &tmp.path().join("sign-in"));
+        let accounts = AgentAccounts::new(config.clone());
+        let claude = accounts.lock_claude().await.unwrap();
+        let was = accounts.read_claude_credentials(&claude.store).await;
+        let new = serde_json::json!({ "claudeAiOauth": { "refreshToken": "rt-secret" } });
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        let [identity, creds] = [&config.claude_config_file, &config.claude_creds_file()];
+        let refused = accounts
+            .replace_claude_login(&claude, &was, ClaudeChange::SignIn(&new), |map| {
+                map.insert("oauthAccount".into(), "new".into());
+                // The second time is after the credentials were written.
+                if made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    write(identity, r#"{"numStartups":2}"#);
+                } else {
+                    for file in [identity, creds] {
+                        std::fs::remove_file(file).unwrap();
+                        std::fs::create_dir(file).unwrap();
+                    }
+                }
+            })
+            .await;
+        let err = refused.unwrap_err().to_string();
+        let left = format!("{} may still hold the new account's login", creds.display());
+        for told in [identity.to_str().unwrap(), &left, "/login"] {
+            assert!(err.contains(told), "{told}: {err}");
+        }
+        assert!(!err.contains("rt-secret"), "{err}");
+    }
+
     /// What Claude Code writes in its identity file while the credentials are
     /// replaced is kept.
     #[tokio::test]
@@ -8394,7 +8745,7 @@ mod login_tests {
         let was = accounts.read_claude_credentials(&claude.store).await;
         let new = serde_json::json!({ "claudeAiOauth": { "refreshToken": "rt-b" } });
         accounts
-            .replace_claude_login(&claude, &was, Some(&new), |map| {
+            .replace_claude_login(&claude, &was, ClaudeChange::SignIn(&new), |map| {
                 map.insert("oauthAccount".into(), "new".into());
                 write(&config.claude_config_file, r#"{"numStartups":2}"#);
             })

@@ -13,7 +13,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Chats, groups and channels, read and answered as you",
-  "about": "Searches chats and contacts; each reply, file or reaction waits for your approval.",
+  "about": "Searches chats and contacts, and sends replies, files and reactions as you: agents are told to ask first.",
   "tags": [
     "telegram",
     "messages",
@@ -35,7 +35,7 @@
   "tips": [
     {
       "title": "Sending messages",
-      "text": "Standard sends and replies as you, after you approve each send. Its tools read and send in one set, so there is no Read-only level."
+      "text": "Standard sends and replies as you, and agents are told to ask before each send. Its tools read and send in one set, so there is no Read-only level."
     },
     {
       "title": "Human-paced sending",
@@ -131,7 +131,16 @@
         "flow": "qr_code",
         "telegram_auth": { "modes": ["qr", "phone"] },
         "test_mcp_tool": { "name": "get_me", "arguments": {} },
-        "test_json_match": { "type": "user" }
+        "test_json_match": { "type": "user" },
+        "permissions": {
+          "standard": [
+            "Read and search your chats, groups and channels",
+            "Send and reply as you: agents are told to ask first",
+            "Edit, forward and delete messages",
+            "Join, leave and manage groups and channels",
+            "Change your profile, privacy settings and chat folders"
+          ]
+        }
       },
       {
         "id": "session_string",
@@ -166,7 +175,16 @@
           }
         ],
         "test_mcp_tool": { "name": "get_me", "arguments": {} },
-        "test_json_match": { "type": "user" }
+        "test_json_match": { "type": "user" },
+        "permissions": {
+          "standard": [
+            "Read and search your chats, groups and channels",
+            "Send and reply as you: agents are told to ask first",
+            "Edit, forward and delete messages",
+            "Join, leave and manage groups and channels",
+            "Change your profile, privacy settings and chat folders"
+          ]
+        }
       }
     ]
   },

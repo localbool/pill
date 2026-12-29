@@ -156,6 +156,28 @@ export function Scopes(props: { lines: readonly string[]; label?: string }): JSX
 }
 
 /**
+ * What stands under a choice of level, in the room the tallest level's takes: a sheet mid-screen grows both ways, and a
+ * phone's from its foot, so one that grew or shrank with the choice would move the control being pressed. Every level's
+ * is laid out in the one place, unseen and unread; `children` is the chosen one's.
+ */
+export function LevelRoom(props: { levels: readonly Level[]; draw: (l: Level) => JSX.Element; children: JSX.Element }): JSX.Element {
+  return (
+    <div class="um-int-room">
+      <div>{props.children}</div>
+      <Show when={props.levels.length > 1}>
+        <For each={props.levels}>
+          {(l) => (
+            <div class="um-int-room-x" aria-hidden="true">
+              {props.draw(l)}
+            </div>
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+}
+
+/**
  * What a level lets agents do by this way in, in words: the way's own `permissions` alone. Never the scopes its sign-in
  * asks for, nor what its key's page is ticked with (a secret's `permissions`, the setup step's own); none where the
  * manifest has no words, and the caller says the level's own (`CAN`).

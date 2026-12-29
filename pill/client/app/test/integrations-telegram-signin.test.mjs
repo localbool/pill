@@ -115,7 +115,7 @@ test("the sheet: a server with no screen will do, a phone starts on its number, 
   // It asks for nothing and hands over no secret: Pill's own Telegram app is the only one.
   const login = JSON.parse(readFileSync(resolve(SRC, "../../../plugins/integrations/telegram/pill-plugin.json"), "utf8")).auth.providers.find((w) => w.id === "telegram_login");
   assert.deepEqual([login.fields, login.secrets], [undefined, undefined]);
-  assert.match(roster, /"id":"telegram_login","name":"QR code or phone","note":"[^"]*","flow":"qr_code","telegram_auth":\{"modes":\["qr","phone"\]\}\}/);
+  assert.match(roster, /"id":"telegram_login","name":"QR code or phone","note":"[^"]*","flow":"qr_code","telegram_auth":\{"modes":\["qr","phone"\]\},"permissions":\{"standard":\[[^\]]*\]\}\}/);
   assert.doesNotMatch(kind, /api_id|api_hash|useInputs|secrets:/);
   // What stands under a field is a sentence, whoever said it: the sheet's check, the hub's refusal, Telegram's own word.
   assert.match(kind, /return asSentence\(miss\(\) \|\| \(q && edited\(\) !== q\.seq && !busy\(\) \? \(q\.error \?\? ""\) : ""\)\);/);

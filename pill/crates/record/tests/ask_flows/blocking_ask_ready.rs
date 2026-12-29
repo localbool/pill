@@ -8,10 +8,10 @@
 //! ask holds it back no more: approved (a yes, or withdrawn by a standing
 //! approval that covers it), the hub starts it as before; declined (a "No",
 //! or words instead of a yes) or otherwise withdrawn, the hub never starts
-//! it on its own (`auto_dispatch` off) and Hive places it. An unclaimed item waiting on
+//! it on its own (`auto_dispatch` off) and Hive places it. An item, claimed or not, waiting on
 //! the member's blocking ask (or, gated, on any ask of the member's) is no
 //! work of Hive's, so a check-in skipped when inactive stays quiet; one
-//! claimed or stuck, or whose ask is Hive's, still wakes it. A stalled
+//! stuck, or whose ask is Hive's, still wakes it. A stalled
 //! claim taken back from an item an ask holds is neither told to Hive to
 //! place nor named in the digest to recover. Only an ask the project's work sees counts: one moved
 //! behind a sealed wall or raised in a conversation of the owner's
@@ -1191,23 +1191,27 @@ fn an_item_waiting_on_the_members_blocking_ask_keeps_the_check_in_quiet() {
     assert!(woken(&events, &project), "stuck: not woken: {events:?}");
 }
 
-/// Claimed, an item a blocking ask is about is still work of Hive's (its
-/// worker may have stalled).
+/// Claimed too, an item the member's blocking ask is about waits on the
+/// member: the check-in stays quiet. Once that ask is settled, the claim is
+/// Hive's to look after again.
 #[test]
-fn a_claimed_item_with_a_blocking_ask_is_still_open_work() {
+fn a_claimed_item_waiting_on_the_members_blocking_ask_keeps_the_check_in_quiet() {
     let mut lab = lab();
     let project = lab.project.clone();
     let workhorse = lab.workhorse.clone();
     let item = lab.file("Ship the build", false, &[]);
-    lab.hive_asks(&item, true, Some(DEPLOY));
-    settle(&mut lab.w, &project);
-    stays_quiet(&mut lab.w, &project, 2, "waiting on the member");
-
+    let ask = lab.hive_asks(&item, true, Some(DEPLOY));
     let worker = lab.w.thread_in(&project, &workhorse, "Worker");
     claim(&mut lab.w, &worker, &item);
+    settle(&mut lab.w, &project);
+    stays_quiet(&mut lab.w, &project, 3, "claimed, waiting on the member");
+
+    let hive = lab.hive.clone();
+    withdraw(&mut lab.w, &hive, &ask);
+    settle(&mut lab.w, &project);
     lab.w.pass(10 * MINUTE);
     let events = lab.w.tick();
-    assert!(woken(&events, &project), "claimed: not woken: {events:?}");
+    assert!(woken(&events, &project), "claimed, waiting on nothing: not woken: {events:?}");
 }
 
 /// A non-blocking ask leaves the item Hive's to place: still open work.

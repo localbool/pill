@@ -1878,7 +1878,9 @@ do, and is what "Can do" lists as the member connects and on the profile:
 ```
 
 Two to five short lines a level, and only levels in
-`runtime.capability_tiers`. Say everything the level allows, including what a
+`runtime.capability_tiers`. A way that words one level words every level it
+offers: one left out falls back to its plain line, beside lists that say more.
+Say everything the level allows, including what a
 lower level also allows; two levels held to the same rules and scopes say the
 same list. Write what agents can do, never a scope:
 `oauth.scopes` and `remote_mcp_oauth.scopes` are what the sign-in asks the

@@ -12,7 +12,6 @@
   "about": "Runs on Akamai's cloud: create, resize or rebuild servers, and manage load balancers, block storage and domains.",
   "tags": ["cloud", "servers", "linode", "akamai", "vps", "firewalls", "volumes", "dns"],
   "setup_url": "https://cloud.linode.com/profile/tokens",
-  "setup_note": "Create a personal access token with the scopes this profile needs.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",

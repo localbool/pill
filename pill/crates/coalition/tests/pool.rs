@@ -118,18 +118,17 @@ fn wait_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// Whether a process is running: it exists and is not a zombie (a
-/// container's init may never reap orphans).
+/// container's init may never reap orphans). Asked once: one being reaped is
+/// a zombie (`Z`), then dead (`X`), then not there.
 fn alive(pid: i32) -> bool {
-    // SAFETY: signal 0 only checks.
-    if unsafe { libc::kill(pid, 0) } != 0 {
-        return false;
-    }
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat
             .rsplit_once(')')
-            .map(|(_, rest)| !rest.trim_start().starts_with('Z'))
+            .map(|(_, rest)| !rest.trim_start().starts_with(['Z', 'X']))
             .unwrap_or(true),
-        // No /proc (macOS): ask ps for the state.
+        Err(_) if cfg!(target_os = "linux") => false,
+        // No /proc (macOS): ask ps for the state; it says nothing of a
+        // process that is not there.
         Err(_) => Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()

@@ -772,7 +772,60 @@ struct Shared {
     /// The turn each thread was last to be started on whose every frame found
     /// its connection gone ([`Transcripts::start_never_left`]).
     unsent: Mutex<HashMap<ThreadId, String>>,
+    /// How far each thread was read with no redaction's marker found
+    /// ([`Transcripts::holds_redactions`]).
+    unredacted: Mutex<Unredacted>,
     counts: Counts,
+}
+
+/// [`Shared::unredacted`]: what spares [`Transcripts::holds_redactions`] a
+/// thread's whole history each time. In memory alone: a hub that starts
+/// again reads each thread once more.
+#[derive(Default)]
+struct Unredacted {
+    /// The piece up to which a thread holds no marker.
+    upto: HashMap<ThreadId, u64>,
+    /// Rises as a redaction begins and again as it is over: odd while one
+    /// is under way. A read that began before one, or during it, may have
+    /// read the pieces as they were, and notes nothing.
+    redactions: u64,
+}
+
+impl Unredacted {
+    fn under_way(&self) -> bool {
+        self.redactions % 2 == 1
+    }
+}
+
+/// A redaction under way ([`Unredacted::redactions`]), over once dropped,
+/// however it ends.
+struct Redacting<'a> {
+    shared: &'a Shared,
+    /// The threads it changed: none known where it failed, so every
+    /// thread's mark goes.
+    changed: Option<Vec<ThreadId>>,
+}
+
+impl<'a> Redacting<'a> {
+    fn begin(shared: &'a Shared) -> Redacting<'a> {
+        shared.unredacted().redactions += 1;
+        Redacting { shared, changed: None }
+    }
+}
+
+impl Drop for Redacting<'_> {
+    fn drop(&mut self) {
+        let mut unredacted = self.shared.unredacted();
+        match &self.changed {
+            Some(threads) => {
+                for thread in threads {
+                    unredacted.upto.remove(thread);
+                }
+            }
+            None => unredacted.upto.clear(),
+        }
+        unredacted.redactions += 1;
+    }
 }
 
 /// A frame that starts a turn ([`Transcripts::send_start_on`]).
@@ -856,6 +909,10 @@ impl Shared {
         }
     }
 
+    fn unredacted(&self) -> std::sync::MutexGuard<'_, Unredacted> {
+        self.unredacted.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn retention(&self) -> std::sync::MutexGuard<'_, RetentionState> {
         self.retention.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -913,6 +970,7 @@ impl Shared {
         self.runs().remove(thread);
         self.output_awaited().remove(thread);
         self.unsent().remove(thread);
+        self.unredacted().upto.remove(thread);
         self.asks().retain(|_, open| open.thread != *thread);
     }
 
@@ -3306,6 +3364,7 @@ impl Transcripts {
             retention: Mutex::new(retention),
             uploads: Mutex::new(KeptUploads::default()),
             unsent: Mutex::default(),
+            unredacted: Mutex::default(),
             counts: Counts::default(),
         });
         for thread in &held_again {
@@ -4327,6 +4386,13 @@ impl Transcripts {
         self.inner.shared.threads().get(thread).map(|mem| mem.view.clone())
     }
 
+    /// When a thread last said something (0: never), and whether a turn is
+    /// open in it: [`Self::view`]'s, with nothing copied, for a look at
+    /// every thread. None for one the hub holds nothing of.
+    pub fn last_said(&self, thread: &ThreadId) -> Option<(Millis, bool)> {
+        self.inner.shared.threads().get(thread).map(|mem| (mem.view.last_at.unwrap_or(0), mem.view.turn_open))
+    }
+
     /// What a harness asked and still waits on, if it does.
     pub fn open_ask(&self, ask: &AskId) -> Option<OpenAsk> {
         self.inner.shared.asks().get(ask).cloned()
@@ -4765,17 +4831,66 @@ impl Transcripts {
         })
     }
 
+    /// When the newest piece of a thread that [`Self::said_since`] never
+    /// looks through, being past its newest `scan_most`, was written. None
+    /// where it looks through them all. This reads the disk: call it off the
+    /// async threads.
+    pub fn unscanned_at(&self, thread: &ThreadId, scan_most: u64) -> Result<Option<Millis>, String> {
+        self.with_reader(|conn| {
+            let sql = "SELECT p.at FROM piece p \
+                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) \
+                       AND p.seq <= (SELECT COALESCE(MAX(q.seq), 0) FROM piece q WHERE q.t = (SELECT id FROM thread WHERE thread = ?1)) - ?2 \
+                       ORDER BY p.seq DESC LIMIT 1";
+            let scan = i64::try_from(scan_most).unwrap_or(i64::MAX);
+            conn.prepare_cached(sql).and_then(|mut stmt| stmt.query_row(params![thread.as_str(), scan], |row| row.get(0)).optional()).map_err(|err| err.to_string())
+        })
+    }
+
     /// Whether a retention purge redacted anything the agent of `thread`
     /// said, thought or did, however long ago and in whatever version of
     /// it: the purge lets go of the thread's taint, and its marker is what
-    /// is left to tell. A message that quotes one is no marker. The whole
-    /// thread is read until one is found, each piece's text looked through
-    /// before any of it is parsed: ask it only where the answer matters.
-    /// This reads the disk: call it off the async threads.
+    /// is left to tell. A message that quotes one is no marker.
+    ///
+    /// The whole thread is read the first time, each piece's text looked
+    /// through before any of it is parsed; after that only what came past
+    /// the piece it was last read up to with no marker found
+    /// ([`Unredacted`]), until a purge changes the thread. This reads the
+    /// disk: call it off the async threads.
     pub fn holds_redactions(&self, thread: &ThreadId) -> Result<bool, String> {
+        let (from, began) = {
+            let unredacted = self.inner.shared.unredacted();
+            let from = if unredacted.under_way() { 0 } else { unredacted.upto.get(thread).copied().unwrap_or(0) };
+            (from, unredacted.redactions)
+        };
+        let (last, marker) = self.marker_past(thread, from)?;
+        // Up to the piece before a marker: the next look finds it at once.
+        let upto = marker.map_or(last, |seq| seq.saturating_sub(1));
+        {
+            let mut unredacted = self.inner.shared.unredacted();
+            if unredacted.redactions == began && !unredacted.under_way() {
+                if upto > from && !self.inner.shared.is_forgotten(thread) {
+                    let kept = unredacted.upto.entry(thread.clone()).or_default();
+                    *kept = (*kept).max(upto);
+                }
+                return Ok(marker.is_some());
+            }
+        }
+        // A purge began since: it may have left its marker in what was
+        // passed over, so that is read too, and nothing noted.
+        Ok(marker.is_some() || (from > 0 && self.marker_past(thread, 0)?.1.is_some()))
+    }
+
+    /// The first redaction's marker of `thread` past piece `from`
+    /// ([`Self::holds_redactions`]), and its last piece as that was read.
+    fn marker_past(&self, thread: &ThreadId, from: u64) -> Result<(u64, Option<u64>), String> {
         self.with_reader(|conn| {
-            let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
-                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) \
+            // The last piece first: what is written after it is read next time.
+            let last: i64 = conn
+                .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM piece WHERE t = (SELECT id FROM thread WHERE thread = ?1)")
+                .and_then(|mut stmt| stmt.query_row(params![thread.as_str()], |row| row.get(0)))
+                .map_err(|err| err.to_string())?;
+            let sql = "SELECT p.seq FROM piece p \
+                       WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?4 \
                        AND (instr(p.body, ?2) > 0 OR instr(p.body, ?3) > 0) AND json_valid(p.body) \
                        AND CASE json_extract(p.body, '$.entry.kind') \
                          WHEN 'text' THEN json_extract(p.body, '$.entry.text') = ?2 \
@@ -4783,8 +4898,13 @@ impl Transcripts {
                          WHEN 'action' THEN json_extract(p.body, '$.entry.label') = ?3 \
                          WHEN 'compaction' THEN json_extract(p.body, '$.entry.summary') = ?2 \
                          WHEN 'handoff' THEN 1 \
-                         ELSE 0 END)";
-            conn.prepare_cached(sql).and_then(|mut stmt| stmt.query_row(params![thread.as_str(), REDACTED_RECORD_TEXT, REDACTED_ACTION_LABEL], |row| row.get(0))).map_err(|err| err.to_string())
+                         ELSE 0 END \
+                       ORDER BY p.seq LIMIT 1";
+            let marker: Option<i64> = conn
+                .prepare_cached(sql)
+                .and_then(|mut stmt| stmt.query_row(params![thread.as_str(), REDACTED_RECORD_TEXT, REDACTED_ACTION_LABEL, from as i64], |row| row.get(0)).optional())
+                .map_err(|err| err.to_string())?;
+            Ok((last as u64, marker.map(|seq| seq as u64)))
         })
     }
 
@@ -6920,6 +7040,8 @@ impl Writer {
     /// wait in a batch with it. Readers see what it changed once it is on
     /// disk.
     fn write_redaction(&mut self, order: &RetentionOrder) -> Result<RetentionRedacted, String> {
+        let shared = self.shared.clone();
+        let mut redacting = Redacting::begin(&shared);
         let result = (|| -> rusqlite::Result<Redacted> {
             self.conn.execute_batch("BEGIN IMMEDIATE")?;
             match self.redact_retention(order) {
@@ -6937,6 +7059,7 @@ impl Writer {
             self.shared.counts.failed_writes.fetch_add(1, Ordering::Relaxed);
             format!("the transcript store could not write: {err}")
         })?;
+        redacting.changed = Some(done.threads.clone());
         self.shared.written_over(&done.threads);
         self.behind.took(flushed);
         if !relined.is_empty() {
@@ -17237,6 +17360,93 @@ mod tests {
             assert!(found(&store, "invoice").is_empty());
             let again = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
             assert_eq!((again.blocks, again.pieces, again.details, again.said_rows), (0, 0, 0, 0), "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A thread is looked through whole for a redaction's marker once,
+        /// then only past the piece it was read up to, till a redaction
+        /// changes it: that one's mark goes, no other's; and one under way
+        /// is never read past, nor anything noted of it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_threads_redactions_are_looked_for_past_where_none_were_till_one_changes_it() {
+            let dir = scratch("retention-unredacted");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, quiet, nobody): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let call = |seq: u64| called(&thread, seq, "mcp:gws_gmail:search", "Searched mail", serde_json::json!({ "query": "invoice" }), "an invoice");
+            hand(&store, &node, vec![text(&thread, 1, 1, false, "one"), call(2), text(&thread, 3, 3, false, "three"), text(&quiet, 1, 1, false, "one"), text(&quiet, 2, 2, false, "two")]).await;
+            store.flush().await;
+            let upto = |id: &ThreadId| store.inner.shared.unredacted().upto.get(id).copied();
+            for id in [&thread, &quiet, &nobody] {
+                assert!(!store.holds_redactions(id).unwrap());
+            }
+            assert_eq!((upto(&thread), upto(&quiet), upto(&nobody)), (Some(3), Some(2), None));
+
+            // A marker put where it was read already, behind the store's
+            // back: never read again.
+            let marker = serde_json::to_string(&BodyRef { entry: &Some(EntryBody::Text { text: REDACTED_RECORD_TEXT.into() }), turn: &None, retract: &false }).unwrap();
+            let raw = Connection::open(dir.join("transcripts.db")).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            let changed = raw.execute("UPDATE piece SET body = ?1 WHERE seq = 1 AND t = (SELECT id FROM thread WHERE thread = ?2)", params![marker, quiet.as_str()]).unwrap();
+            assert_eq!(changed, 1);
+            assert!(!store.holds_redactions(&quiet).unwrap(), "only what came since is read");
+
+            // What came since is.
+            hand(&store, &node, vec![text(&thread, 4, 4, false, "four")]).await;
+            store.flush().await;
+            assert!(!store.holds_redactions(&thread).unwrap());
+            assert_eq!(upto(&thread), Some(4));
+
+            // A redaction of what was read already is found, once more too;
+            // the other thread, not changed, keeps its mark.
+            let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+            assert_eq!(done.threads, vec![thread.clone()]);
+            assert_eq!((upto(&thread), upto(&quiet)), (None, Some(2)));
+            assert!(store.holds_redactions(&thread).unwrap() && store.holds_redactions(&thread).unwrap());
+            assert_eq!(upto(&thread), Some(1), "up to the marker, found at once from there");
+            assert!(!store.holds_redactions(&quiet).unwrap());
+
+            // One under way: read whole, and nothing noted.
+            let redacting = Redacting::begin(&store.inner.shared);
+            assert!(store.holds_redactions(&quiet).unwrap() && !store.holds_redactions(&nobody).unwrap());
+            assert_eq!(upto(&quiet), Some(2));
+            // It failed, or it is not known what it changed: every mark goes.
+            drop(redacting);
+            assert_eq!((upto(&thread), upto(&quiet)), (None, None));
+            assert!(store.holds_redactions(&quiet).unwrap());
+            assert_eq!(upto(&quiet), None, "its marker is its first piece");
+
+            // A marker written past where none was.
+            hand(&store, &node, vec![text(&nobody, 1, 1, false, "one")]).await;
+            store.flush().await;
+            assert!(!store.holds_redactions(&nobody).unwrap());
+            hand(&store, &node, vec![text(&nobody, 2, 2, false, REDACTED_RECORD_TEXT)]).await;
+            store.flush().await;
+            assert!(store.holds_redactions(&nobody).unwrap());
+
+            // Dropped, its mark goes with it, and none is made of it again.
+            assert_eq!(upto(&nobody), Some(1));
+            store.forget(&nobody);
+            store.flush().await;
+            assert!(!store.holds_redactions(&nobody).unwrap());
+            assert_eq!(upto(&nobody), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// How far back a bounded look reaches: the newest piece past it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn what_a_bounded_look_never_reads_is_told_by_when_it_was_written() {
+            let dir = scratch("unscanned");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (thread, nobody): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, (1..=5).map(|seq| EntryFrame { at: seq as i64 * 1_000, ..text(&thread, seq, seq, false, "said") }).collect()).await;
+            store.flush().await;
+            let at = |most: u64| store.unscanned_at(&thread, most).unwrap();
+            assert_eq!([at(1), at(3), at(4), at(5), at(20)], [Some(4_000), Some(2_000), Some(1_000), None, None]);
+            assert_eq!(store.unscanned_at(&nobody, 0).unwrap(), None);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

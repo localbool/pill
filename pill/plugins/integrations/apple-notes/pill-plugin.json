@@ -149,7 +149,13 @@
     "test_args": [
       "notes",
       "--flist"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "See your folders and notes",
+        "Read notes, but never locked ones"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "no_upstream_read_api",

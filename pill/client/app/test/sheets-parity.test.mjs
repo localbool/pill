@@ -767,19 +767,14 @@ describe("Iter 2C · the editor's source and stylesheet", () => {
     // Where a frozen row and column meet: the cell's own rule names its row too, as the row's (`tr[data-r]>td`) does, or
     // it weighs less and never applies. Those cells are over every other cell, a merge of any height too (P1-1).
     assert.match(src, /\$\{at\} tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\{z-index:\$\{Z\.both\}\}/);
-    // A merge in the frozen columns that runs down out of the frozen rows is over the frozen rows' cells, which scroll
-    // across under it (Review 3 P2-2).
-    assert.match(src, /const level = \(m: Sel\) => \(m\.c1 <= lastCol \? \(m\.r1 <= lastRow \? Z\.both : raised\(m\.c0, m\.c1\) \? Z\.down : Z\.col\) : m\.r1 <= lastRow \? \(titled\(m\.r0, m\.r1\) \? Z\.title : Z\.row\) : 0\);/);
-    const z = [...(/const Z = \{([^}]*)\}/.exec(src)?.[1] ?? "").matchAll(/(\w+): (\d+)/g)].map(([, k, n]) => [k, Number(n)]);
-    assert.deepEqual(z.map(([k]) => k), ["col", "row", "down", "title", "both", "rowHead", "frozenRowHead", "colHead", "frozenColHead", "corner"]);
-    assert.ok(z.every(([, n], i) => n > (z[i - 1]?.[1] ?? 3) && n < 20), "each over the one before it, over a scrolled cell's fill handle (3), under a function's hint (20)");
+    // What lies over what among merges that cross the panes' edges: "frozen panes under every merge and border", below.
     // The cells before a merge leave its own left border in sight in every row they are over it (Review 2 P2-1): each row
     // it spans where they are frozen columns' cells, the frozen rows elsewhere. With Gridlines off a filled one's fill
     // ends there too (Review 2 M1).
     assert.match(src, /if \(own\["--cb-l"\] && c0 > 0\) for \(let r = r0; r <= Math\.min\(m\.r1, c0 <= lastCol \? extent\(\)\.rows - 1 : lastRow\); r\+\+\) if \(!off\.has\(r\)\) clear\(r, c0 - 1, "right", m\);/);
     // A merge leaves its side clear only where it would cover that border (Review 3 P2-1: the line went from the whole side).
     assert.match(src, /if \(by && \(n\.r0 !== n\.r1 \|\| n\.c0 !== n\.c1\) && !over\(n, by\)\) return;/);
-    assert.match(src, /\.is-nogrid tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\[data-cell\]\{background-clip:padding-box;/);
+    assert.match(src, /\.is-nogrid tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\[data-cell\]\{border-image:none;background-clip:padding-box;/);
     // The line's width is read with the padding as a browser lays it out (cut to 1/64px), or it is short at 90%.
     assert.match(src, /const pad = \(px: number\) => Math\.floor\(px \* z \* 64 \+ 1e-6\) \/ 64;/);
     // A formula's references are drawn with the panes' rule, never in its place or under it (P2-1).
@@ -868,5 +863,101 @@ describe("Iter 2C Step 4 (Review 1 #37536)", () => {
 
   test("P1-1 · a bordered cell lets its edges out of its box; its text stays clipped by its own", () => {
     assert.match(css, /\.dlv-office-sheet \.dlv-grid td\[style\*="--cb-"\]\{overflow:visible\}/);
+  });
+});
+
+// The panes' stylesheet itself, made by the source's own `freezeCss` on sheets described here (itm_01MAQE606A8R6FQHBPFWZ2W6EN,
+// waves/active #73303). What it draws is read off pictures by webkit-qa/freeze-layouts.mjs, on hundreds more.
+describe("frozen panes under every merge and border", async () => {
+  const { liftFreeze } = await import("./freeze-css-lib.mjs");
+  const { css: make } = await liftFreeze();
+  const LINE = "1px solid #000000";
+  const all = (line) => ({ "--cb-t": line, "--cb-r": line, "--cb-b": line, "--cb-l": line });
+  const at = (name) => {
+    const [a, b = a] = name.split(":").map((k) => [k.charCodeAt(0) - 65, Number(k.slice(1)) - 1]);
+    return { r0: a[1], c0: a[0], r1: b[1], c1: b[0] };
+  };
+  const panes = (rows, cols, plain, lined, line = LINE, more = {}) => {
+    const merges = [...plain, ...lined].map(at).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1);
+    const measured = { tops: Array.from({ length: rows }, (_, r) => 24 * (r + 1)), lefts: Array.from({ length: cols }, (_, c) => 40 + 72 * c), line: 1, rule: 2, medium: 2 };
+    return make({ merges, styles: [{}, all(line)], at: new Map(lined.map(at).map((m) => [`${m.r0}:${m.c0}`, 1])), frozen: { rows, cols }, measured, ...more });
+  };
+  const cell = (key) => `tr[data-r="${key.split(":")[0]}"]>td[data-cell="${key}"]`;
+  /** Whether a cell leaves its line on that side clear for the border of the cell past it. */
+  const clear = (css, key, side) => css.includes(`${cell(key)}:not([style*="--cb-${side[0]}"]){border-${side}-color:transparent}`);
+  /** The level a rule of the sheet gives, the last to give one. */
+  const z = (css, sel) => Number([...css.matchAll(new RegExp(`${sel.replace(/[$[\]():.*+>"=^]/g, "\\$&")}\\{[^}]*?z-index:(\\d+)`, "g"))].at(-1)?.[1]);
+  const column = (c) => `td[data-cell$=":${c}"]`;
+  const row = (r) => `tr[data-r="${r}"]>td`;
+
+  test("a border below or beside a raised cell stays in sight with nothing scrolled (Review 4's three)", () => {
+    const below = panes(3, 2, ["A2:A7", "A9:B9"], ["B10"]);
+    assert.ok(clear(below, "8:0", "bottom"), "A9:B9 leaves its foot clear for B10's top border");
+    const over = panes(4, 3, ["A2:A7"], ["B1:E4", "A9:B9"]);
+    assert.ok(clear(over, "7:0", "bottom"), "A8 leaves its foot clear for A9:B9's top border");
+    // B2:B6 is over what stands beside it in the frozen rows, whose gridline lay on its right border.
+    const shared = panes(3, 2, ["B1:F1", "A1:A8"], ["B2:B6"]);
+    assert.ok(z(shared, cell("1:1")) > z(shared, row(1)) && z(shared, cell("1:1")) > z(shared, row(2)));
+    // Row 1 leaves its foot clear for B2:B9's top border and row 2 leads with the gridline: never over A1's own border.
+    const under = panes(3, 2, ["B1:F1"], ["A1", "B2:B9"]);
+    assert.ok(under.includes(`${row(0)}:not([rowspan]):not([style*="--cb-b"]){border-bottom-color:transparent}`));
+    assert.ok(under.includes(`${cell("1:0")}{--_ly:0 0 transparent}`), "A2 draws no gridline over A1's bottom border");
+  });
+
+  test("one order for titles and tall merges: a title over the columns under it, under those before it, its row with it", () => {
+    const shared = panes(3, 2, ["B1:F1", "A1:A8"], ["B2:B6"]);
+    const [a, title, b, rest, both] = [z(shared, column(0)), z(shared, row(0)), z(shared, column(1)), z(shared, row(1)), z(shared, cell("1:0"))];
+    assert.ok(a > title && title > b && b > rest, `column A ${a}, row 1 ${title}, column B ${b}, row 2 ${rest}`);
+    const over = panes(3, 2, ["A1:F1", "A2:A9"], []);
+    assert.ok(z(over, row(0)) > z(over, column(0)) && z(over, column(0)) > z(over, row(1)), "a title over a tall merge");
+    // D1:G2 is in the title's row and in the one under it: over column A's cells (their values showed in row 1), under A2:A9.
+    const partly = panes(3, 2, ["A1:C1", "A2:A9", "D1:G2"], []);
+    const [t, half, cells] = [z(partly, cell("1:0")), z(partly, cell("0:3")), z(partly, column(0))];
+    assert.ok(t > half && half > cells, `A2:A9 ${t}, D1:G2 ${half}, column A's cells ${cells}`);
+    assert.ok(Number.isNaN(both) || both > a);
+  });
+
+  test("every level stays over a fill handle (3) and under a function's hint (20), however many titles there are", () => {
+    const many = panes(9, 9, [...Array.from({ length: 8 }, (_, i) => `${String.fromCharCode(65 + i)}${i + 1}:K${i + 1}`), ...Array.from({ length: 8 }, (_, i) => `${String.fromCharCode(65 + i)}${i + 2}:${String.fromCharCode(65 + i)}14`)], []);
+    for (const css of [many, panes(1, 1, [], []), panes(3, 2, ["A1:F1", "A2:A9"], [])]) {
+      const levels = [...css.matchAll(/z-index:(\d+)/g)].map((m) => Number(m[1])).filter((n) => n > 1);
+      assert.ok(Math.min(...levels) > 3 && Math.max(...levels) < 20, levels.join());
+      const heads = ["thead th.dlv-corner", "thead th", "tbody th"].map((s) => Number(new RegExp(`${s}\\{z-index:(\\d+)`).exec(css)[1]));
+      assert.ok(heads[0] > heads[1] && heads[1] > heads[2] && levels.filter((n) => n >= heads[2]).length >= 3, "the corner, the column heads, the row heads");
+    }
+  });
+
+  test("a title's left border holds as other rows come up beside it; the lines left clear close once the grid has scrolled", () => {
+    const css = panes(4, 2, ["A4:A7"], ["B1:E4"]);
+    const A = `${column(0)}:not([colspan])`;
+    assert.ok(css.includes(`${A}:not([style*="--cb-r"]){border-right-color:transparent}`), "every cell of column A, not rows 1 to 4 alone");
+    assert.ok(css.includes(`[data-scrolled-x] ${cell("0:0")}:not([style*="--cb-r"]){border-right-color:var(--sheet-seam)}`), "closed in its own rows as it scrolls across from under them");
+    assert.ok(!css.includes(`[data-scrolled-x] ${A}:not`), "never down the column: column B's own borders stay beside it");
+    const edge = panes(1, 1, [], []);
+    assert.ok(edge.includes(`[data-scrolled-x] ${column(0)}:not([style*="--cb-r"]){border-right-color:var(--sheet-seam)}`));
+    assert.ok(edge.includes(`[data-scrolled-y] ${row(0)}:not([style*="--cb-b"]){border-bottom-color:var(--sheet-seam)}`));
+    assert.match(src, /wrap\.addEventListener\("scroll", mark, \{ passive: true \}\);\s*return \(\) => wrap\.removeEventListener\("scroll", mark\);/);
+    // A1, with no border past it, draws its own lines: row 1's borders scrolled past under them.
+    assert.ok(edge.includes(`${cell("0:0")}:not([style*="--cb-b"]){border-bottom-color:var(--sheet-seam)}`));
+  });
+
+  test("D2 · a medium border lies half in the next cell here too, whole in its own where the next one's ground would hide it", () => {
+    const css = panes(2, 2, [], ["A1", "B1"], "2px solid #000000");
+    for (const [k, side] of [["r", "right"], ["b", "bottom"]]) assert.ok(css.includes(`td:is([style*="--cb-${k}:2px"],[style*="--cb-${k}: 2px"])::before{${side}:-2.002px}`), side);
+    assert.ok(css.includes(`${cell("0:0")}::before{bottom:-1.002px}`), "A1: 2px shared with B1, whole over A2, which has none");
+    assert.ok(css.includes(`${cell("0:1")}::before{bottom:-1.002px}`), "B1, on the panes' edge: over C1 as it scrolls under");
+    assert.ok(css.includes('td[data-cell^="0:"]::before{top:0}') && css.includes('td[data-cell$=":0"]::before{left:0}'), "row 1's top and column A's left inside the cell");
+    // Its width as drawn: 1.5px at 75% and 2x is cut to whole device pixels.
+    const small = panes(2, 2, [], ["A1", "B1"], "2px solid #000000", { measured: { tops: [24, 48], lefts: [40, 112], line: 0.6667, rule: 2, medium: 2 } });
+    assert.ok(small.includes("::before{right:-2.002px}"));
+    assert.match(src, /medium: Math\.max\(1, Math\.floor\(2 \* unit \+ 1e-6\)\) \/ unit,/);
+  });
+
+  test("a sheet with no merge keeps to a rule a pane, a row or a column, whatever its size", () => {
+    const at = new Map(Array.from({ length: 400 * 12 }, (_, i) => [`${Math.floor(i / 12)}:${i % 12}`, 1]));
+    const t = performance.now();
+    const css = panes(1, 1, [], [], LINE, { at, extent: { rows: 400, cols: 18 } });
+    assert.ok(css.length < 8000, `${css.length} characters`);
+    assert.ok(performance.now() - t < 400);
   });
 });

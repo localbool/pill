@@ -1,5 +1,5 @@
-// Word files made by hand for the picture tests: what no engine op writes (a picture in a tracked change, a file that turns
-// its page), as Word itself writes it.
+// Word files made by hand for the picture and symbol tests: what no engine op writes (a picture in a tracked change, a file
+// that turns its page, a symbol font's character), as Word itself writes it.
 
 import { crc32, deflateRawSync } from "node:zlib";
 
@@ -54,6 +54,8 @@ export const section = (w, h, margin = 1440, was = "") =>
   `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"${w > h ? ' w:orient="landscape"' : ""}/><w:pgMar w:top="1440" w:right="${margin}" w:bottom="1440" w:left="${margin}"/>${was && `<w:sectPrChange w:id="9" w:author="A" w:date="2026-12-01T00:00:00Z">${was}</w:sectPrChange>`}</w:sectPr>`;
 export const para = (inner, props = "") => `<w:p>${props && `<w:pPr>${props}</w:pPr>`}${inner}</w:p>`;
 export const words = (t) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+/** A symbol as Word's Insert Symbol writes it: a character of a symbol font by its code, in a run of its own, no text. */
+export const symbol = (font, char, props = "") => `<w:r>${props && `<w:rPr>${props}</w:rPr>`}<w:sym w:font="${font}" w:char="${char}"/></w:r>`;
 
 /** A `.docx` of `body` (its last `w:sectPr` with it), whose `rId1` is the PNG `png`. */
 export function docxOf(body, png) {

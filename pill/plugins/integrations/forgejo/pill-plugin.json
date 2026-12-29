@@ -703,7 +703,21 @@
       "list",
       "--limit",
       "1"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "See repositories, branches and releases",
+        "Read issues, pull requests, comments and wiki pages",
+        "Read workflow runs and their logs",
+        "See notifications and organizations"
+      ],
+      "standard": [
+        "Create, change and delete repositories, issues and releases",
+        "Review and merge pull requests",
+        "Run workflows, and change their secrets and variables",
+        "Call any of the server's APIs its token allows"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

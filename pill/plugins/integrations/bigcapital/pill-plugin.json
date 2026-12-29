@@ -148,7 +148,20 @@
     ],
     "test_args": [
       "whoami"
-    ]
+    ],
+    "permissions": {
+      "read_only": [
+        "Read accounts, journals, invoices and bills",
+        "Read balance sheets, profit and loss and other reports",
+        "See customers and vendors"
+      ],
+      "standard": [
+        "Read accounts, reports, journals, invoices and bills",
+        "See customers and vendors",
+        "Draft journals, invoices and bills",
+        "Post them to the books"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

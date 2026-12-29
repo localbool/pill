@@ -143,7 +143,14 @@
     ],
     "test_args": [
       "--help"
-    ]
+    ],
+    "permissions": {
+      "standard": [
+        "Search your library",
+        "Read items' details and citations",
+        "Read the saved text of papers"
+      ]
+    }
   },
   "triggers_policy": "none",
   "triggers_none_reason": "reference_lookup",

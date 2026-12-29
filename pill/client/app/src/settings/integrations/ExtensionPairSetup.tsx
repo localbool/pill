@@ -259,7 +259,8 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
 
   /**
    * A row turned over: said once, and the focus follows only where its button went. One still there keeps it: with the
-   * store's button and the link's both shown, "Copy link" never hands the next press to the store.
+   * store's button and the link's both shown, "Copy link" never hands the next press to the store. Safari focuses no
+   * button it presses, so the focus may be on the sheet's box with both there: the last row's button is the step come to.
    */
   const step = (tell: string) => {
     x.say(tell);
@@ -267,7 +268,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       const sheet = document.querySelector<HTMLElement>(".um-int-sheet");
       // The sheet's own box is no button of a row: the window takes the focus there as the one that held it goes.
       if (!focusAdrift(sheet)) return;
-      const next = list()?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+      const next = [...(list()?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])].at(-1);
       const pri = sheet?.querySelector<HTMLButtonElement>(".u-sheet-f .u-btn.pri:not(:disabled)");
       (next ?? pri ?? sheet)?.focus({ preventScroll: true });
     });

@@ -1969,13 +1969,15 @@ pub(crate) fn missed(way: &WayIn, node: &NodeId, answer: &IntegrationResult) {
     }
 }
 
-/// A profile as it is now, and the machine that keeps it.
+/// A profile as it is now, and the machine that keeps it. An error where it or
+/// its connection does not read, and never for another integration's: a move
+/// made past one ([`may_move`]) is settled past it too ([`settle_moves`]).
 async fn hosted(way: &WayIn, profile: &str) -> Result<Option<(IntegrationProfileRow, Option<NodeId>)>, String> {
     let wanted = profile.to_owned();
     way.record
         .read(move |store| {
             let Some(row) = store.find::<IntegrationProfileRow>(&wanted)? else { return Ok(None) };
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+            let connection = store.integration_connection_of(&row.integration_id)?;
             let at = super::pair_node(connection.as_ref(), Some(&row));
             Ok(Some((row, at)))
         })
@@ -2516,23 +2518,28 @@ pub(crate) fn moving(command: &Command) -> Option<Moving> {
 /// the record does not read, or where one could not be noted: never none, nor
 /// one moved unnoted, which would leave its sign-in on the machine it left with
 /// nothing to take it back ([`settle_moved`] goes by the list alone). Another
-/// integration's profile that does not read is no such error.
+/// integration's profile or connection that does not read is no such error.
 pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Result<Vec<(IntegrationProfileId, bool)>, Rejected> {
     let found = way
         .record
         .read(move |store| {
-            let connections = store.all::<IntegrationConnectionRow>()?;
-            let profiles: Vec<IntegrationProfileRow> = match &moving {
-                Moving::Profile(profile) => store.find::<IntegrationProfileRow>(profile.as_str())?.into_iter().collect(),
-                Moving::Connection(id) => match connections.iter().find(|c| c.id == *id) {
-                    Some(connection) => store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|p| p.node_id.is_none()).collect(),
-                    None => Vec::new(),
+            let (connection, profiles): (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>) = match &moving {
+                Moving::Profile(profile) => match store.find::<IntegrationProfileRow>(profile.as_str())? {
+                    Some(row) => (store.integration_connection_of(&row.integration_id)?, vec![row]),
+                    None => (None, Vec::new()),
+                },
+                Moving::Connection(id) => match store.find::<IntegrationConnectionRow>(id.as_str())? {
+                    Some(connection) => {
+                        let following = store.integration_profiles_of(&connection.integration_id)?.into_iter().filter(|p| p.node_id.is_none()).collect();
+                        (Some(connection), following)
+                    }
+                    None => (None, Vec::new()),
                 },
             };
             Ok(profiles
                 .into_iter()
                 .map(|row| {
-                    let at = super::pair_node(connections.iter().find(|c| c.integration_id == row.integration_id), Some(&row));
+                    let at = super::pair_node(connection.as_ref(), Some(&row));
                     (row, at)
                 })
                 .collect::<Vec<_>>())
@@ -4667,40 +4674,102 @@ pub(crate) mod tests {
         }
     }
 
-    /// A connection moved to another machine, or off one, takes the profiles
-    /// that follow it though another integration's does not read: that one is
-    /// none of its own. One of its own that does not read refuses it.
+    /// A revocation let go late holds itself to what is kept as it is sent,
+    /// whatever its caller says was kept before: never sent beside a live
+    /// sign-in to its company, though that very one is what it was told of, nor
+    /// where what is kept does not read. Alone, it is, told of nothing or not.
+    /// One the member asked for goes by what it was told.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_connection_moves_though_another_integrations_profile_does_not_read() {
-        let keeping = Keeping::new("connection-moves", CapabilityTier::Standard, CapabilityTier::Standard).await;
-        let (way, member, vendor) = (&keeping.hub.way, &keeping.flow.member, keeping.brokered(Broker::default()));
-        let _machine = keeping.pinned().await;
-        let connections = keeping.hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap();
-        let connection = connections.into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap().id;
-        let moved = |args: Value| -> Command { serde_json::from_value(json!({ "name": "integration.update", "args": args })).unwrap() };
-        // On its connection's machine, not one of its own.
-        for (id, command) in [("follows", update(&keeping.flow.profile_id, json!({ "clear": ["node"] }))), ("there", moved(json!({ "connection": connection, "default_node": keeping.flow.node })))] {
-            keeping.hub.record.apply(Envelope::new(id, Actor::Member { member: member.clone() }, command)).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
-        }
-        keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
-        let another = another_profile(way, member, "better-stack").await;
-        let (_, another) = of_key(&another).unwrap();
-        let path = keeping.hub.config.record_path();
-        let spoil = |profile: &str| in_keys(&path, &format!("UPDATE r_integration_profile SET body = '~' || body WHERE id = '{profile}'"));
-        let mend = |profile: &str| in_keys(&path, &format!("UPDATE r_integration_profile SET body = substr(body, 2) WHERE id = '{profile}'"));
+    async fn a_late_revocation_goes_by_what_is_kept_whatever_it_is_told() {
+        let keeping = Keeping::new("late-told", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor, store) = (&keeping.hub.way, keeping.brokered(Broker::default()), keeping.store());
+        let past = oauth_broker::PassedOver::default();
+        let revoke = |access: &'static str, there: Option<oauth_broker::KeptTo>, late: bool| {
+            let (gone, past) = (keeping.of_company(access, "1", false), &past);
+            async move { oauth_broker::revoke(way, &gone, there.as_ref(), past, &[Duration::ZERO; 2], late).await }
+        };
+        store.save(&keeping.key, &keeping.of_company("at-live", "1", false), 1).unwrap();
+        let live = oauth_broker::kept_to(way, &keeping.of_company("at-old", "1", false), &past).unwrap();
+        assert_eq!(live.len(), 1);
 
-        spoil(&keeping.flow.profile_id);
-        assert!(matches!(may_move(way, Moving::Connection(connection.clone())).await, Err(Rejected::Failed { .. })), "its own");
-        mend(&keeping.flow.profile_id);
-        spoil(another.as_str());
-        let away = Envelope::new("away", Actor::Member { member: member.clone() }, moved(json!({ "connection": connection, "clear": ["default_node"] })));
-        // As the way in makes it, from here on: what it marks as unchecked
-        // before (`mark_moves_unchecked`) is a read of its own.
-        let moves = may_move(way, moving(&away.command).unwrap()).await.unwrap();
-        assert_eq!(moves, [(keeping.flow.profile_id.parse::<IntegrationProfileId>().unwrap(), true)]);
-        apply_move(way, away, None, moves, Default::default()).await.unwrap();
-        assert_eq!(vendor.revoked(1).await, ["rt of at-kept"]);
-        assert_eq!((keeping.access(), keeping.row().await.auth_state), (None, ProfileAuthState::Expired), "signed out of the machine it left");
+        for there in [None, Some(Default::default()), Some(live.clone())] {
+            let said = revoke("at-old", there.clone(), true).await;
+            assert!(said.is_err(), "beside a live one, told of {there:?}: {said:?}");
+        }
+        assert_eq!(vendor.revoked(0).await, Vec::<String>::new());
+        revoke("at-asked", Some(live.clone()), false).await.unwrap();
+        assert_eq!(vendor.revoked(1).await, ["rt of at-asked"]);
+
+        in_keys(&keeping.hub.config.keys_path(), &format!("UPDATE secret SET value = substr(value, 1, 20) WHERE name = '{}'", keeping.key));
+        for there in [None, Some(Default::default()), Some(live.clone())] {
+            let said = revoke("at-old", there.clone(), true).await;
+            assert!(said.is_err(), "what is kept does not read, told of {there:?}: {said:?}");
+        }
+        assert_eq!(vendor.revoked(1).await, ["rt of at-asked"]);
+
+        assert!(store.remove(&keeping.key).unwrap());
+        revoke("at-old", None, true).await.unwrap();
+        revoke("at-older", Some(live), true).await.unwrap();
+        assert_eq!(vendor.revoked(3).await, ["rt of at-asked", "rt of at-old", "rt of at-older"]);
+    }
+
+    /// A connection taken off its machine takes the profiles that follow it, and
+    /// a profile taken off its own is moved alone, though another integration's
+    /// profile and connection do not read: neither is any of theirs. Settled
+    /// past them as well: signed out, revoked, and asked back from the machine
+    /// left. One of its own that does not read refuses it, with nothing changed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_move_is_made_though_another_integrations_rows_do_not_read() {
+        for how in ["connection", "profile"] {
+            let keeping = Keeping::new(&format!("moves-past-{how}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, member, vendor) = (&keeping.hub.way, &keeping.flow.member, keeping.brokered(Broker::default()));
+            let mut machine = keeping.pinned().await;
+            let connections = keeping.hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap();
+            let connection = connections.into_iter().find(|row| row.integration_id == "zoho-cliq").unwrap().id;
+            let connection_moved = |to: Value| -> Command {
+                let mut args = json!({ "connection": connection });
+                args.as_object_mut().unwrap().extend(to.as_object().unwrap().clone());
+                serde_json::from_value(json!({ "name": "integration.update", "args": args })).unwrap()
+            };
+            let unpinned = || update(&keeping.flow.profile_id, json!({ "clear": ["node"] }));
+            let away = || if how == "connection" { connection_moved(json!({ "clear": ["default_node"] })) } else { unpinned() };
+            if how == "connection" {
+                // On its connection's machine, not one of its own.
+                for (id, command) in [("follows", unpinned()), ("there", connection_moved(json!({ "default_node": keeping.flow.node })))] {
+                    keeping.hub.record.apply(Envelope::new(id, Actor::Member { member: member.clone() }, command)).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+                }
+            }
+            keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+            another_profile(way, member, "better-stack").await;
+            let path = keeping.hub.config.record_path();
+            let spoil = |table: &str, integration: &str| in_keys(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+            let mend = |table: &str, integration: &str| in_keys(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+            let change = |id: String| way.apply(Envelope::new(id, Actor::Member { member: member.clone() }, away()));
+            const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+
+            let before = keeping.row().await;
+            for table in ROWS {
+                spoil(table, "zoho-cliq");
+                // What is marked unchecked before (`mark_moves_unchecked`) may
+                // refuse it first: this refuses it by itself.
+                assert!(matches!(may_move(way, moving(&away()).unwrap()).await, Err(Rejected::Failed { .. })), "{how}: its own {table}");
+                let said = change(format!("away-unread-{table}")).await;
+                mend(table, "zoho-cliq");
+                assert!(matches!(said, Err(Rejected::Failed { .. })), "{how}: its own {table}: {said:?}");
+            }
+            let row = keeping.row().await;
+            assert_eq!((row.rev, row.auth_state, keeping.access().as_deref()), (before.rev, before.auth_state, Some("at-kept")), "{how}");
+            assert_eq!(vendor.revoked(0).await, Vec::<String>::new(), "{how}");
+            assert!(order(&mut machine, 300).await.is_none(), "{how}: nothing is asked back yet");
+
+            ROWS.iter().for_each(|table| spoil(table, "better-stack"));
+            let said = change("away".into()).await;
+            assert!(matches!(&said, Ok(applied) if matches!(applied.output, Output::Done)), "{how}: {said:?}");
+            assert_eq!(vendor.revoked(1).await, ["rt of at-kept"], "{how}");
+            assert_eq!((keeping.access(), keeping.row().await.auth_state), (None, ProfileAuthState::Expired), "{how}: signed out of the machine it left");
+            let back = order(&mut machine, 30_000).await.expect("asked back");
+            assert_eq!(back.op, IntegrationOp::ProfileSecretClear { integration_id: "zoho-cliq".into(), profile: "work".into(), keys: v(&[TOKEN_ENV]) }, "{how}");
+        }
     }
 
     /// A sign-in let go under its `turn` whose caller goes as what else is kept

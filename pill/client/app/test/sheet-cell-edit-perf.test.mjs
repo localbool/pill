@@ -38,7 +38,7 @@ test("each drawn row folds the grid's state to its own marks, kept while they ar
   assert.match(rows, /const marks = createMemo\(\s*\(\): RowMarks => \{/, "a row's marks are one memo");
   assert.match(rows, /\{ equals: sameMarks \}/, "kept while they are the same");
   assert.match(rows, /const rowCells = createMemo\(\(\) => cellsOf\(r\), \{ equals: sameRowCells \}\);/, "a row's cells kept while the engine draws them the same");
-  for (const read of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()"]) assert.ok(rows.slice(0, rows.indexOf("return (")).includes(read), `the row's marks read ${read}`);
+  for (const read of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "ringAt()"]) assert.ok(rows.slice(0, rows.indexOf("return (")).includes(read), `the row's marks read ${read}`);
 });
 
 test("a cell reads its row's marks and cells, never the grid's own state", () => {
@@ -48,7 +48,7 @@ test("a cell reads its row's marks and cells, never the grid's own state", () =>
   // The list's menu reads the rule itself, drawn in the one cell that has it.
   const list = whole.indexOf("<Show when={listHere()}>");
   assert.ok(list > 0 && whole.indexOf("rule()") > list, "rule() is read only inside the list cell's own menu");
-  for (const global of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "typable()", "cellAt(", "cells()"]) {
+  for (const global of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "ringAt()", "typable()", "cellAt(", "cells()"]) {
     assert.ok(!cell.includes(global), `a cell never reads ${global} itself: every cell would run again on its every change`);
   }
   assert.match(cell, /const cell = \(\) => rowCells\(\)\?\.get\(c\);/);
@@ -92,7 +92,8 @@ const lift = (name) => {
 const helpers = new Function(`${lift("sameMarks")}\n${lift("sameRowCells")}\n${lift("sameData")}\nreturn { sameMarks, sameRowCells, sameData };`)();
 
 test("sameMarks: every field counts", () => {
-  const m = { s0: 1, s1: 0, f: -1, e: -1, l: -1, k: -1, b: -1, p0: 1, p1: 0 };
+  const m = { s0: 1, s1: 0, f: -1, e: -1, l: -1, k: -1, b: -1, p0: 1, p1: 0, t: 0, d: 0, i: 0 };
+  assert.deepEqual(Object.keys(m).sort(), [...(/type RowMarks = \{([^}]*)\}/.exec(src)?.[1] ?? "").matchAll(/(\w+):/g)].map((x) => x[1]).sort(), "each of them is read here");
   assert.equal(helpers.sameMarks(m, { ...m }), true);
   for (const k of Object.keys(m)) assert.equal(helpers.sameMarks(m, { ...m, [k]: m[k] + 3 }), false, k);
 });
@@ -3110,22 +3111,27 @@ test("what hangs from the zoomed grid's buttons hangs from where they are drawn,
     // The list's, in the grid's px, from the button's end alone.
     near(g.listAnchor().getBoundingClientRect(), { x: 930 / g.z, y: 300 / g.z, width: 0, height: 30 / g.z }, `the list's at ${pct}%`);
   }
-  // At the foot at 150%: the list, placed 4px under what it hangs from, ends 4px over the button.
+  // At the foot at 150%: the list, placed 6px under what it hangs from, ends 6px over the button.
   const foot = at(150, true, box(761, 826, 791, 857.5)).listAnchor().getBoundingClientRect();
-  assert.ok(Math.abs(foot.y + 4 + 104 + 4 - 826 / 1.5) < 1e-6 && foot.height === 0, `over the button: ${foot.y}`);
+  assert.ok(Math.abs(foot.y + 6 + 104 + 6 - 826 / 1.5) < 1e-6 && foot.height === 0, `over the button: ${foot.y}`);
   // It fits to the pixel, then not.
-  const last = 900 / 1.5 - 8 - 104 - 4;
-  for (const [end, y] of [[last - 0.5, last - 20.5], [last + 0.5, last - 19.5 - 8 - 104]]) assert.ok(Math.abs(at(150, true, box(761, (end - 20) * 1.5, 791, end * 1.5)).listAnchor().getBoundingClientRect().y - y) < 1e-6, `its button ending at ${end}`);
+  const last = 900 / 1.5 - 8 - 104 - 6;
+  for (const [end, y] of [[last - 0.5, last - 20.5], [last + 0.5, last - 19.5 - 12 - 104]]) assert.ok(Math.abs(at(150, true, box(761, (end - 20) * 1.5, 791, end * 1.5)).listAnchor().getBoundingClientRect().y - y) < 1e-6, `its button ending at ${end}`);
   // Below 100% the window's foot lies further than the list's own reckoning puts it, which is left to it.
   near(at(75, true, box(391, 846, 406, 861)).listAnchor().getBoundingClientRect(), { x: 406 / 0.75, y: 846 / 0.75, width: 0, height: 20 }, "at the foot at 75%");
   assert.equal(at(75, true, btn).listRoom(), undefined);
-  // The most it may take: the larger of the room over the button and under it, 4px off it and 8px in.
-  assert.deepEqual(at(150, true, box(761, 300, 791, 330)).listRoom(), { "--u-pop-room": `${900 / 1.5 - 220 - 12}px` });
-  assert.deepEqual(at(150, true, box(761, 750, 791, 780)).listRoom(), { "--u-pop-room": `${500 - 12}px` });
+  // The most it may take: the larger of the room over the button and under it, 6px off it and 8px in.
+  assert.deepEqual(at(150, true, box(761, 300, 791, 330)).listRoom(), { "--u-pop-room": `${900 / 1.5 - 220 - 14}px` });
+  assert.deepEqual(at(150, true, box(761, 750, 791, 780)).listRoom(), { "--u-pop-room": `${500 - 14}px` });
   assert.match(src, /<PopoverContent [^\n]*dlv-filter-pop[^\n]* anchor=\{filterAnchor\(\)\}>/);
   assert.match(src, /<MenuContent class="pop upop dlv-menu dlv-list-menu"[^\n]* anchor=\{listAnchor\(\)\} style=\{listRoom\(\)\}[^\n]* onMouseDown=\{\(e: MouseEvent\) => e\.stopPropagation\(\)\}/, "and a press on a value never reaches the cell, whose pick closes the list");
 
-  // In the body (iOS 16): in the viewport's px, before it is drawn and after, whole; its room its placement's own.
+  // Both in the app's frame where there are no popovers (iOS 16), whose tones they wear, and in place everywhere else.
+  assert.match(src, /dlv-filter-pop[^\n]* container=\{apartIn\(\)\}/);
+  assert.match(src, /dlv-list-menu"[^\n]* container=\{apartIn\(\)\}/);
+  assert.match(src, /const apartIn = \(\) => \(supportsTopLayer\(\) \? undefined : \(grid\?\.closest<HTMLElement>\("\.app"\) \?\? undefined\)\);/);
+
+  // Apart (iOS 16): in the viewport's px, before it is drawn and after, whole; its room its placement's own.
   for (const pct of [75, 100, 150]) {
     for (const up of [false, true]) {
       const g = at(pct, true, btn, { pop: false, up });

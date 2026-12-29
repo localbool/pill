@@ -71,6 +71,20 @@
     "test_mcp_tool": {
       "name": "current_user",
       "arguments": {}
+    },
+    "permissions": {
+      "read_only": [
+        "See pipelines, builds, agents and clusters",
+        "Read job logs, artifacts and test results",
+        "See jobs' environment variables, which can hold secrets"
+      ],
+      "standard": [
+        "See pipelines, builds, logs, artifacts and test results",
+        "Start, retry, cancel and unblock builds",
+        "Change pipelines, clusters and queues",
+        "See jobs' environment variables, and change cluster secrets",
+        "No more than its token allows"
+      ]
     }
   },
   "triggers_policy": "enabled",

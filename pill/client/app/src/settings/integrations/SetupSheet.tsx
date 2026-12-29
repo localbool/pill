@@ -31,7 +31,7 @@ import { useModel } from "../../model";
 import { asSentence } from "./sentence";
 import { linePairsByNode, status } from "../../sync";
 import { Ic, str } from "../../ui";
-import { FaultNote, IntegrationIcon, Scopes, permissionsFor } from "./parts";
+import { FaultNote, IntegrationIcon, LevelRoom, Scopes, permissionsFor } from "./parts";
 import { SetupGuide, guideOnSheet } from "./SetupGuide";
 import { cleanDetails, copyAs, failureCopy } from "./failureCopy";
 import { couldNotFinish } from "./remoteWords";
@@ -313,8 +313,8 @@ export interface Setup {
   after: (ms: number, fn: () => void) => void;
   every: (ms: number, fn: () => void) => void;
   use: (parts: KindParts) => void;
-  /** "Can do": the level and what it lets it do. `label` and `lines` for a key's permissions step. */
-  Can: (p?: { label?: string; lines?: (l: Level) => string[]; always?: boolean }) => JSX.Element;
+  /** "Can do": the level and what it lets it do. `label` and `lines` for a key's permissions step; `note` under them. */
+  Can: (p?: { label?: string; lines?: (l: Level) => string[]; always?: boolean; note?: LevelNote }) => JSX.Element;
   /** Adds the tool to the chosen machine: "" when it is there, else why not. */
   install: () => Promise<string>;
   /**
@@ -442,6 +442,11 @@ const foundOn: Record<string, string[]> = {};
 export const SCREEN_KINDS: ReadonlySet<AuthKind> = new Set(["qr_code", "browser_session", "extension_pair", "local_permission"]);
 /** Whether a way in needs the member at the machine's own screen. A Telegram sign-in's QR is drawn here alone: a server with no screen will do. */
 export const needsScreen = (w: RawWay | undefined): boolean => SCREEN_KINDS.has(kindOf(w)) && !w?.telegram_auth;
+/** A line said under "Can do" at one level alone. */
+export interface LevelNote {
+  level: Level;
+  draw: () => JSX.Element;
+}
 /**
  * Whether "Can do" is one row, its one plain line beside the choice: only where every level offered says no more than a
  * line. Asked of all of them at once, never of the chosen one, so a choice never swaps the control it was made on for
@@ -1781,7 +1786,7 @@ function Frame(props: FrameProps): JSX.Element {
    * here says it too. `raise`: the question before that, on the same row (its value the kept level, then the new one),
    * so agreeing changes what the row ends with and moves nothing.
    */
-  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean; raise?: boolean } = {}): JSX.Element {
+  function Can(p: { label?: string; lines?: (l: Level) => string[]; always?: boolean; raise?: boolean; note?: LevelNote } = {}): JSX.Element {
     const levels = offeredLevels(e);
     const kid = `um-int-can-${++canSeq}`;
     const linesAt = (l: Level): string[] => {
@@ -1789,10 +1794,15 @@ function Frame(props: FrameProps): JSX.Element {
       const own = permissionsFor(wayOf(provider()), l);
       return own.length ? own : [CAN[l]];
     };
+    const at = () => (p.raise ? raiseTarget : level());
     const lines = () => {
-      const l = p.raise ? raiseTarget : level();
+      const l = at();
       return l ? linesAt(l) : [];
     };
+    /** The levels there are to choose from here: none where the level is said, so nothing under it can change. */
+    const choices = levels.length > 1 && !again && !p.raise ? levels : [];
+    const note = p.note && levels.includes(p.note.level) ? p.note : undefined;
+    const noteAt = (l: Level | undefined) => <Show when={l === note?.level && note}>{(n) => n().draw()}</Show>;
     /** One plain line of what the level does ("Reads and makes changes"): a ledger row, its choice on the end edge. */
     const inline = () => !p.label && oneLineEach(levels, linesAt);
     const choice = () => (
@@ -1819,7 +1829,18 @@ function Frame(props: FrameProps): JSX.Element {
                 {p.label ?? t("settingsInline.setupSheet.canDo")}
               </span>
               {choice()}
-              <Scopes lines={lines()} label={t("settingsInline.setupSheet.whatLetsDo", { lowLevelOf: lowLevelOf(p.raise ? raiseTarget : level()) })} />
+              <LevelRoom
+                levels={choices}
+                draw={(l) => (
+                  <>
+                    <Scopes lines={linesAt(l)} />
+                    {noteAt(l)}
+                  </>
+                )}
+              >
+                <Scopes lines={lines()} label={t("settingsInline.setupSheet.whatLetsDo", { lowLevelOf: lowLevelOf(at()) })} />
+                {noteAt(at())}
+              </LevelRoom>
             </div>
           }
         >
@@ -1833,6 +1854,11 @@ function Frame(props: FrameProps): JSX.Element {
             </div>
             <div class="um-int-row-r">{choice()}</div>
           </div>
+          <Show when={note}>
+            <LevelRoom levels={choices} draw={noteAt}>
+              {noteAt(at())}
+            </LevelRoom>
+          </Show>
         </Show>
       </Show>
     );
@@ -2130,15 +2156,27 @@ function Frame(props: FrameProps): JSX.Element {
    * What the member agrees to with Dia, as with any other browser: Your Browser's own first sentence, then how Dia is
    * worked in, and (Standard alone) the debug mode that page control needs, as Dia's manifest says it (`tips`).
    */
-  const diaSays = (): string[] => {
-    if (!uni || e.id === uni.parent.id || again) return [];
+  const diaSays = (l: Level | undefined): string[] => {
+    if (!uni) return [];
     const first = uni.parent.setup.extension_pair?.trust_disclosure?.[0];
-    return diaConsent({ first, machine: hostName(), standard: level() === "standard" });
+    return diaConsent({ first, machine: hostName(), standard: l === "standard" });
   };
-  /** The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. */
+  /**
+   * The same, drawn over Dia's body; nothing for any other sheet, which has no `Unified` to read. It stands over the
+   * choice of level and says more at Standard, so it takes the tallest level's room too (`LevelRoom`).
+   */
   const diaAgree = () => {
-    if (!uni || !idle() || gone() || nowhere() || !diaSays().length) return null;
-    return <For each={diaSays()}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>;
+    if (!uni || e.id === uni.parent.id || again || !idle() || gone() || nowhere()) return null;
+    const at = (l: Level | undefined) => (
+      <div class="um-int-group">
+        <For each={diaSays(l)}>{(line, i) => <p class={i() ? "um-int-say" : "um-int-say um-int-now"}>{line}</p>}</For>
+      </div>
+    );
+    return (
+      <LevelRoom levels={offeredLevels(e)} draw={at}>
+        {at(level())}
+      </LevelRoom>
+    );
   };
   /** Dia already connected on that Mac: said once, over its Allow again. */
   const diaThereSays = () => (uni && e.id !== uni.parent.id && again && !uni.fixed ? t("settingsInline.setupSheet.diaAlreadyConnected", { hostName: hostName() }) : "");

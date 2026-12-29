@@ -742,7 +742,7 @@ fn label(key: &str) -> String {
         "event_coalesce_secs" => "check-in window, in seconds",
         "route_item_events_to_owner" => "task events go to their owner",
         "stale_work_idle_wakes" => "stale work wakes",
-        "empty_micro_backoff_mins" => "pause after empty check-ins, in minutes",
+        "empty_micro_backoff_mins" => "pause after empty event check-ins, in minutes",
         "prompt_cache_ttl" => "prompt cache lifetime",
         other => other,
     };

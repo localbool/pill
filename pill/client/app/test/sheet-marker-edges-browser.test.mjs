@@ -1,6 +1,6 @@
 // A spreadsheet's note marker at its edges (waves/active #32060, Review 1 #32143 M1/M2, Review 2 #33968 N1/N2):
 //
-//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (1px + 20px +
+//   N1  A noted text cell with a list rule: the marker steps in past the list button at the end corner (3px + 18px +
 //       3px), never under or over it, and the cell keeps the marker's room in from the button (51px; a finger's 67px,
 //       the marker's whole touch area). A real list rule keeps that room at rest: a press that shows the button never
 //       widens its column nor moves the columns beside it (#46857 Minor 1, the workbook of its own below), a number's
@@ -42,6 +42,9 @@ import { HUB, cmd, hubRead, registerKept, seedDeliverables } from "./deliverable
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A list button's side in from its cell's edge: 3px (sheet-po2b.css), clear of the selection's ring and its white line,
+// and the gridline's 1px where the cell draws it on that side.
+const inFromEdge = (px) => px >= 2.99 && px <= 4.01;
 const SHOTS = process.env.PILL_SHOTS ? resolve(process.env.PILL_SHOTS) : null;
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 
@@ -152,8 +155,8 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       // N1 and N2: the marker clear of the list button, the words clear of the marker, and the cell's room kept.
       for (const [k, p] of Object.entries({ n1: got.n1, n1rtl: got.n1rtl, n2: got.n2 })) {
         assert.equal(p.rtl, k !== "n1", `${k}: direction: ${J(p)}`);
-        if (p.rtl) assert.ok(p.marker.left >= p.button.right + 2 && p.button.left - p.cell.left <= 2, `${k}: right to left, the button at the left, the marker past it: ${J(p)}`);
-        else assert.ok(p.marker.right <= p.button.left - 2 && p.cell.right - p.button.right <= 2, `${k}: the button at the end, the marker before it: ${J(p)}`);
+        if (p.rtl) assert.ok(p.marker.left >= p.button.right + 2 && inFromEdge(p.button.left - p.cell.left), `${k}: right to left, the button at the left, the marker past it: ${J(p)}`);
+        else assert.ok(p.marker.right <= p.button.left - 2 && inFromEdge(p.cell.right - p.button.right), `${k}: the button at the end, the marker before it: ${J(p)}`);
         assert.ok(p.padEnd >= (touch ? 67 : 51) - 0.01, `${k}: the cell keeps the marker's room in from the button: ${J(p)}`);
         if (p.words) assert.ok(p.rtl ? p.words.left >= p.marker.right - 0.5 : p.words.right <= p.marker.left + 0.5, `${k}: the words clear of the marker: ${J(p)}`);
         if (!touch) {
@@ -555,7 +558,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         if (touch) assert.ok(Math.abs(n.area.w - 44) <= 0.01, `Minor 3 rtl ${noted}: the area 44 across: ${J(n.area)}`);
       }
       const l = rtl.e2list;
-      assert.ok(l.button.left - l.cell.left <= 2 && l.cell.right - l.marker.right <= 4, `Minor 3 rtl: E2's button at the left, its marker at the right: ${J(l)}`);
+      assert.ok(inFromEdge(l.button.left - l.cell.left) && l.cell.right - l.marker.right <= 4, `Minor 3 rtl: E2's button at the left, its marker at the right: ${J(l)}`);
       assert.ok(l.words.left >= l.button.right - 0.5, `Minor 3 rtl: E2's words clear of its button: ${J(l)}`);
       assert.ok(rtl["1:2"].marker.left - rtl["1:2"].cell.left <= 4, `Minor 3 rtl: the Arabic C2's marker at the left corner: ${J(rtl["1:2"])}`);
       await app.run(`(() => { const wrap = document.querySelector(${J(MAIN)} + ' .dlv-grid-wrap'); wrap.setAttribute('dir', 'rtl'); return true; })()`);
@@ -564,7 +567,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       await press("1:1");
       const b2 = (await look(["1:1"]))["1:1"], b2Rest = rtl["1:1"];
       assert.ok(Math.abs(b2.cell.w - b2Rest.cell.w) <= 0.5, `#52189 rtl: B2's column keeps its width: ${b2Rest.cell.w} → ${b2.cell.w}`);
-      assert.ok(b2.button.left - b2.cell.left <= 2 && b2.cell.right - b2.marker.right <= 4, `#52189 rtl: B2's button at the left, its marker at the right: ${J(b2)}`);
+      assert.ok(inFromEdge(b2.button.left - b2.cell.left) && b2.cell.right - b2.marker.right <= 4, `#52189 rtl: B2's button at the left, its marker at the right: ${J(b2)}`);
       assert.ok(b2.words.left >= b2.button.right - 0.5 && b2.words.right <= (touch ? b2.area.left : b2.marker.left) + 0.5, `#52189 rtl: B2's words clear of both: ${J(b2)}`);
       await shots("edges-rtl-tapped");
       await app.run(`(() => { document.querySelector(${J(MAIN)} + ' .dlv-grid-wrap').removeAttribute('dir'); return true; })()`);

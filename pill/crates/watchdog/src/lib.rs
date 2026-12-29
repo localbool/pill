@@ -953,32 +953,68 @@ impl RollbackLeft {
         self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM))
     }
 
-    /// The [`snapshots`](Self::snapshots) still on the disk, then those that
-    /// are not there any more (moved or deleted by hand). One that cannot be
-    /// looked at may still be there, so it is among the first.
-    pub fn kept_and_gone(&self) -> (Vec<&Path>, Vec<&Path>) {
-        self.snapshots.iter().map(PathBuf::as_path).partition(|dir| !matches!(dir.try_exists(), Ok(false)))
+    /// The [`snapshots`](Self::snapshots) still on the disk, each where it
+    /// is, then those that are not there any more (moved or deleted by hand).
+    /// `last.json` names them by whole paths, so one not at its own is looked
+    /// for by its name in the `backups` of `data`, the hub's folder: that may
+    /// have been moved, and a prune keeps them by name ([`backups_in`]). One
+    /// that cannot be looked at may still be there, so it is among the first.
+    pub fn kept_and_gone(&self, data: &Path) -> (Vec<PathBuf>, Vec<&Path>) {
+        let (mut kept, mut gone) = (Vec::new(), Vec::new());
+        for dir in &self.snapshots {
+            let places: Vec<PathBuf> = std::iter::once(dir.clone()).chain(dir.file_name().map(|name| data.join("backups").join(name))).collect();
+            let there = places.iter().find(|place| place.exists()).or_else(|| places.iter().find(|place| place.try_exists().is_err()));
+            match there {
+                Some(place) => kept.push(place.clone()),
+                None => gone.push(dir.as_path()),
+            }
+        }
+        (kept, gone)
     }
 
     /// It in a line fit to be shown: fixed words, and each snapshot still
-    /// there by its name in `backups` alone. Never a problem's own words,
+    /// there ([`kept_and_gone`](Self::kept_and_gone), of the hub's folder
+    /// `data`) by its name in `backups` alone. Never a problem's own words,
     /// which hold paths and OS errors.
-    pub fn detail(&self) -> String {
+    pub fn detail(&self, data: &Path) -> String {
         let what = if self.databases_failed() {
-            "not every database was put back"
+            LEFT_DATABASES
         } else if self.problems.is_empty() {
-            "an earlier rollback did not finish cleanly"
+            LEFT_EARLIER
         } else {
-            "the rollback did not finish cleanly"
+            LEFT_BESIDE
         };
         let plain = |name: &&str| name.starts_with("pre-") && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b));
-        let (kept, _) = self.kept_and_gone();
-        let kept: Vec<String> = kept.into_iter().filter_map(|dir| dir.file_name()?.to_str()).filter(plain).take(3).map(|name| format!("backups/{name}")).collect();
+        let (kept, _) = self.kept_and_gone(data);
+        let kept: Vec<String> = kept.iter().filter_map(|dir| dir.file_name()?.to_str()).filter(plain).take(3).map(|name| format!("backups/{name}")).collect();
         if kept.is_empty() {
             return what.to_owned();
         }
         format!("{what}; the databases from before the update are kept in {}", kept.join(", "))
     }
+}
+
+/// How each [`RollbackLeft::detail`] begins.
+const LEFT_DATABASES: &str = "not every database was put back";
+const LEFT_EARLIER: &str = "an earlier rollback did not finish cleanly";
+const LEFT_BESIDE: &str = "the rollback did not finish cleanly";
+
+/// Why an update was rolled back, then what `last` (a `last.json`) says a
+/// rollback left in the hub's folder `data`, each where there is one to show.
+pub fn why_and_left(why: Option<String>, last: &Value, data: &Path) -> Option<String> {
+    let said: Vec<String> = why.into_iter().chain(rollback_left(last).map(|left| left.detail(data))).collect();
+    (!said.is_empty()).then(|| said.join("; "))
+}
+
+/// The why alone of what [`why_and_left`] said: what was left then may not
+/// be now. None where it gave none. No [`rollback_detail`] holds the words
+/// what was left begins with.
+pub fn why_of(said: &str) -> Option<&str> {
+    let lefts = [LEFT_DATABASES, LEFT_EARLIER, LEFT_BESIDE];
+    if lefts.iter().any(|left| said.starts_with(left)) {
+        return None;
+    }
+    Some(lefts.iter().filter_map(|left| said.find(&format!("; {left}"))).min().map_or(said, |end| &said[..end]))
 }
 
 /// How a rollback's problem with the databases begins; what follows is an OS
@@ -6588,12 +6624,12 @@ mod tests {
         let first = left().unwrap();
         assert!(first.problems[0].starts_with(DATABASES_PROBLEM), "{first:?}");
         assert_eq!(first.snapshots, std::slice::from_ref(&clean));
-        assert_eq!(first.detail(), "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0");
+        assert_eq!(first.detail(&dir), "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0");
         // An update that was not made leaves it as it was.
         watchdog.last(json!({ "result": "refused", "to": "0.3.0", "problems": [] }), None);
         let later = left().unwrap();
         assert_eq!(later, RollbackLeft { problems: Vec::new(), snapshots: vec![clean] });
-        assert_eq!(later.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.2.0");
+        assert_eq!(later.detail(&dir), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.2.0");
         watchdog.last(json!({ "result": "done", "to": "0.3.0" }), None);
         assert_eq!(left(), None);
         drop(watchdog);
@@ -6602,13 +6638,13 @@ mod tests {
 
     #[test]
     fn what_a_rollback_left_is_shown_in_fixed_words_alone() {
-        let left = |problems: Value, snapshots: Value| rollback_left(&json!({ "result": "rolled_back", "problems": problems, "snapshots": snapshots })).map(|left| left.detail());
+        let dir = std::env::temp_dir().join(format!("pill-watchdog-left-words-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let left = |problems: Value, snapshots: Value| rollback_left(&json!({ "result": "rolled_back", "problems": problems, "snapshots": snapshots })).map(|left| left.detail(&dir));
         assert_eq!(left(json!([]), Value::Null), None, "a clean one");
         assert_eq!(left(Value::Null, Value::Null), None, "one that does not say");
         // As a watchdog before `snapshots` said it.
         assert_eq!(left(json!(["the databases: /home/ada/record.db: No space left on device (os error 28)"]), Value::Null).unwrap(), "not every database was put back");
-        let dir = std::env::temp_dir().join(format!("pill-watchdog-left-words-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
         let made = |name: &str| {
             fs::create_dir_all(dir.join(name)).unwrap();
             dir.join(name)
@@ -6629,14 +6665,60 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let snapshots: Vec<PathBuf> = (1..=4).map(|n| dir.join(format!("backups/pre-0.{n}.0"))).collect();
         let left = RollbackLeft { problems: Vec::new(), snapshots: snapshots.clone() };
-        assert_eq!(left.detail(), "an earlier rollback did not finish cleanly");
+        assert_eq!(left.detail(&dir), "an earlier rollback did not finish cleanly");
         fs::create_dir_all(&snapshots[3]).unwrap();
-        assert_eq!(left.kept_and_gone(), (vec![snapshots[3].as_path()], snapshots[..3].iter().map(PathBuf::as_path).collect()));
-        assert_eq!(left.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.4.0");
+        assert_eq!(left.kept_and_gone(&dir), (vec![snapshots[3].clone()], snapshots[..3].iter().map(PathBuf::as_path).collect()));
+        assert_eq!(left.detail(&dir), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.4.0");
         // One that cannot be looked at may still be there.
         let unread = RollbackLeft { snapshots: vec![PathBuf::from("backups/\0/pre-0.1.0")], ..left };
-        assert_eq!(unread.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.0");
+        assert_eq!(unread.detail(&dir), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.0");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The hub's folder moved: `last.json` still names its snapshots where
+    /// they were. One is found where it is now, by its name, as a prune does.
+    #[test]
+    fn a_snapshot_in_a_folder_since_moved_is_found_by_its_name() {
+        let (was, _) = after_a_failed_restore("left-moved");
+        let now = was.with_extension("moved");
+        let _ = fs::remove_dir_all(&now);
+        fs::rename(&was, &now).unwrap();
+        let left = rollback_left(&last_said(&now).unwrap()).unwrap();
+        assert_eq!(left.snapshots, [was.join("backups/pre-0.2.0")], "the premise: named where it was");
+        assert_eq!(left.kept_and_gone(&now), (vec![now.join("backups/pre-0.2.0")], vec![]));
+        assert_eq!(left.detail(&now), "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0");
+        let (snapshots, _) = backups_in(&now, &[], false).unwrap();
+        assert!(snapshots.iter().any(|backup| backup.protected && backup.dir == now.join("backups/pre-0.2.0")), "the one a prune keeps");
+        // Where it was named comes first, should both be there.
+        fs::create_dir_all(was.join("backups/pre-0.2.0")).unwrap();
+        assert_eq!(left.kept_and_gone(&now).0, [was.join("backups/pre-0.2.0")]);
+        // In neither: gone, and named as `last.json` does.
+        fs::remove_dir_all(&was).unwrap();
+        fs::remove_dir_all(now.join("backups/pre-0.2.0")).unwrap();
+        assert_eq!(left.kept_and_gone(&now), (vec![], vec![was.join("backups/pre-0.2.0").as_path()]));
+        assert_eq!(left.detail(&now), "not every database was put back");
+        let _ = fs::remove_dir_all(&now);
+    }
+
+    /// Why an update was rolled back is told from what the rollback left,
+    /// whatever that was; and no reason holds the words that tell them apart.
+    #[test]
+    fn why_an_update_was_rolled_back_is_read_apart_from_what_was_left() {
+        let dir = Path::new("/nowhere");
+        let why = "/healthz said status 503, runner stalled while the gateway was draining";
+        for (problems, snapshots) in [(json!(["the databases: denied"]), json!([])), (json!(["the binaries: denied"]), json!([])), (json!([]), json!(["\0/pre-0.1.0"]))] {
+            let last = json!({ "result": "rolled_back", "problems": problems, "snapshots": snapshots });
+            let both = why_and_left(Some(why.into()), &last, dir).unwrap();
+            assert!(both.starts_with(&format!("{why}; ")), "{both}");
+            assert_eq!(why_of(&both), Some(why), "{both}");
+            assert_eq!(why_of(&why_and_left(None, &last, dir).unwrap()), None);
+        }
+        let clean = json!({ "result": "done" });
+        assert_eq!(why_and_left(Some(why.into()), &clean, dir).as_deref(), Some(why));
+        assert_eq!(why_and_left(None, &clean, dir), None);
+        for reason in ROLLBACK_REASONS.iter().chain(ROLLBACK_BODY_ENDS).chain(&["the swap could not be made"]) {
+            assert_eq!(why_of(reason), Some(*reason));
+        }
     }
 
     #[test]

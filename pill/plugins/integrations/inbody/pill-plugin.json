@@ -90,7 +90,13 @@
       }
     ],
     "test_mcp_tool": { "name": "get_scan_count", "arguments": {} },
-    "test_json_match": { "status": "success" }
+    "test_json_match": { "status": "success" },
+    "permissions": {
+      "read_only": [
+        "Read your scans, with weight, body fat and muscle",
+        "See your height, weight, age and sex"
+      ]
+    }
   },
   "triggers_policy": "enabled",
   "triggers": [

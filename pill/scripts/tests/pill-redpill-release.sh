@@ -966,10 +966,17 @@ winsums() { # dir updates-from
 winargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key")
 windist "$tmp/windist"
 : >"$log"
-exits "--include-windows with no --dry-run is refused" 2 run "${winargs[@]}" --dist "$tmp/windist" --include-windows
-says "  ... saying nothing of Windows is published" "$tmp/err" "Windows is a private pre-release, and no file of it is published"
-exits "  ... a build too" 2 run "${winargs[@]}" --allow-dirty --build --include-windows
+exits "--include-windows on stable is refused" 2 run "${winargs[@]}" --channel stable --dist "$tmp/windist" --include-windows
+says "  ... saying redpill alone" "$tmp/err" "redpill channel alone"
 check "  ... no call at all" test ! -s "$log"
+# With no --dry-run it is a publish as any other (the publish tests below).
+for how in "--dist $tmp/windist" "--allow-dirty --build"; do
+  : >"$log"
+  # shellcheck disable=SC2086 # the flags split on purpose
+  exits "--include-windows with no --dry-run (${how%% /*}) needs R2 keys" 1 run "${winargs[@]}" $how --include-windows
+  says "  ... as any publish" "$tmp/err" "R2_ACCESS_KEY_ID is needed"
+  check "  ... nothing built or signed" sh -c "! grep -Eq '^(home-rust new|pill-release sign)' '$log'"
+done
 exits "--dist with Windows files and no --include-windows" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
 says "  ... leaves the installer out" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe in --dist is left out (no --include-windows)"
 says_not "  ... and the tarball" "$tmp/out" "windows-x86_64"
@@ -1024,8 +1031,8 @@ done
 windist "$tmp/windist"; winsums "$tmp/windist" http://127.0.0.1:8899
 exits "an app built to look elsewhere for updates is taken for a test" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
 says "  ... and said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899"
-# What a publish would do, were Windows ever let through to one. The sums are
-# out of the folder by then, as a run moves them.
+# The check alone, as a publish and as a dry run make it. The sums are out of
+# the folder by then, as a run moves them.
 check_dist_of() { # dry
   mv "$tmp/winonly/pill-v0.1.1-redpill.2-windows-x86_64.sums" "$tmp/winonly.sums" 2>/dev/null
   (cd "$tmp" && bash -c '. "$1"; check_windows_dist "$2" 0.1.1-redpill.2 "$2.sums" "$3"' _ "$script" "$tmp/winonly" "$1")
@@ -1040,7 +1047,10 @@ winsums "$tmp/winonly" https://releases.pill.dev
 exits "  ... one that looks at the live site passes both" 0 check_dist_of 0
 exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
 says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
-says "  ... shipped by a dry run alone" "$tmp/out" "--include-windows --dry-run --feed-out"
+says "  ... shipped with them" "$tmp/out" "--include-windows"
+ship_line="$(grep -F 'pill/scripts/pill-redpill-release --version 0.1.1-redpill.2 --dist' "$tmp/out")"
+holds "  ... on the ship line" grep -qF -- " --include-windows" <<<"$ship_line"
+holds "  ... which publishes: no --dry-run, no --feed-out" sh -c '[ -n "$1" ] && ! printf "%s" "$1" | grep -Eq -- "--(dry-run|feed-out)"' _ "$ship_line"
 exits "--print-job without it" 0 run "${winargs[@]}" --allow-dirty --print-job
 says_not "  ... says nothing of Windows" "$tmp/out" "windows"
 
@@ -1299,6 +1309,34 @@ says "  ... AWS_* are the R2 keys" "$log" "publish-env AWS_ACCESS_KEY_ID=AKIDTES
 says "  ... the commit it was built from past the brand icon gate" "$tmp/out" "icons:     $smoke_sha passes the brand icon gate"
 holds "  ... as that commit has it, before it is signed" sh -c 'grep -q "^brand-icons-tree pill " "$1" && [ "$(grep -n "^brand-icons-tree" "$1" | cut -d: -f1)" -lt "$(grep -n "^pill-release sign" "$1" | cut -d: -f1)" ]' _ "$log"
 holds "  ... handed no secret" sh -c '! grep "^brand-icons " "$1" | grep -vq " secrets=$"' _ "$log"
+# Windows' files, published only when asked for, each named in the manifest
+# and there to upload.
+dist="$pubdist" windist "$tmp/winpub"
+winpub=(env R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HARNESS_SMOKE_GIT="$smokegit"
+  bash "$script" --pill-release "$bin/pill-release" "${winargs[@]}" --dist "$tmp/winpub" --commit "$smoke_sha")
+: >"$log"
+exits "publish --include-windows" 0 "${winpub[@]}" --include-windows
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+says "  ... held to their sums and imports" "$tmp/out" "as their build summed them, no C runtime DLL needed"
+signed_files="$(sed -n 's/^dist-files=//p' "$log")"
+for f in pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe; do
+  holds "  ... with $f" grep -qF -- " $f " <<<" $signed_files"
+done
+holds "  ... never the sums" sh -c '[ -n "$1" ] && case "$1" in *windows-x86_64.sums*) exit 1 ;; esac' _ "$signed_files"
+: >"$log"
+exits "  ... without the flag, published" 0 "${winpub[@]}"
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+signed_files="$(sed -n 's/^dist-files=//p' "$log")"
+holds "  ... with nothing of Windows" sh -c '[ -n "$1" ] && case "$1" in *windows*) exit 1 ;; esac' _ "$signed_files"
+: >"$log"
+FAKE_SIGN_DROP_ARTIFACT=pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe exits "  ... a manifest with no installer is refused" 1 "${winpub[@]}" --include-windows
+says_not "  ... nothing published" "$log" "PUBLISHED"
+winsums "$tmp/winpub" https://test.invalid
+: >"$log"
+exits "  ... an app that looks elsewhere for its updates is refused" 1 "${winpub[@]}" --include-windows
+says "  ... saying where" "$tmp/err" "looks for its updates at https://test.invalid: for a test, never a release"
+says_not "  ... nothing signed" "$log" "pill-release sign"
+says_not "  ... nothing published" "$log" "PUBLISHED"
 for off in FAKE_ICONS_RC FAKE_ICONS_COMMIT_RC; do
   : >"$log"
   exits "brand icons: a publish that does not pass is refused ($off)" 1 env $off=1 R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \

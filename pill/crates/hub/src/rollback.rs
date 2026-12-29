@@ -117,23 +117,25 @@ fn look_left(data: &Path) -> Option<(Option<pill_watchdog::RollbackLeft>, String
     match pill_watchdog::last_said(data) {
         Ok(last) => {
             let left = pill_watchdog::rollback_left(&last)?;
-            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
+            let said = left_words(&left, last["to"].as_str().unwrap_or_default(), data);
             Some((Some(left), said))
         }
         Err(err) => Some((None, format!("whether the last rollback put every database back is not known: {err}"))),
     }
 }
 
-/// What [`say_left`] says of `left`, the last update having been to `to`.
-/// Only a snapshot that is there is one to copy.
-fn left_words(left: &pill_watchdog::RollbackLeft, to: &str) -> String {
+/// What [`say_left`] says of `left` in the hub's folder `data`, the last
+/// update having been to `to`. Only a snapshot that is there is one to copy,
+/// from where it is.
+fn left_words(left: &pill_watchdog::RollbackLeft, to: &str, data: &Path) -> String {
     let mut said = if left.problems.is_empty() {
         "an earlier rollback did not finish cleanly".to_owned()
     } else {
         let what = if left.databases_failed() { "did not put every database back" } else { "did not finish cleanly" };
         format!("the rollback of the update to {to} {what}: {}", left.problems.join("; "))
     };
-    let (kept, gone) = left.kept_and_gone();
+    let (kept, gone) = left.kept_and_gone(data);
+    let kept: Vec<&Path> = kept.iter().map(PathBuf::as_path).collect();
     let named = |dirs: &[&Path]| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
     if !kept.is_empty() {
         said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", named(&kept));
@@ -2722,7 +2724,7 @@ mod tests {
         std::fs::write(w.last(), last.to_string()).unwrap();
 
         let left = say_left(&w.dir).unwrap();
-        let said = left_words(&left, "0.2.0");
+        let said = left_words(&left, "0.2.0", &w.dir);
         assert!(said.starts_with("the rollback of the update to 0.2.0 did not put every database back: the databases: No space left"), "{said}");
         assert!(said.contains(&format!("are in {}: copy them somewhere safe", copy.display())) && !said.contains("not there any more"), "{said}");
         assert_eq!(left_warning(&w.dir), Some(said));
@@ -2734,7 +2736,7 @@ mod tests {
         // Named on by a later update that was not made, and gone by hand.
         std::fs::remove_dir_all(&copy).unwrap();
         std::fs::write(w.last(), json!({ "result": "refused", "to": "0.3.0", "problems": [], "snapshots": [copy] }).to_string()).unwrap();
-        let said = left_words(&say_left(&w.dir).unwrap(), "0.3.0");
+        let said = left_words(&say_left(&w.dir).unwrap(), "0.3.0", &w.dir);
         assert!(said.starts_with("an earlier rollback did not finish cleanly. ") && !said.contains("0.3.0"), "{said}");
         assert!(said.ends_with(&format!("not there any more: {}", copy.display())) && !said.contains("copy them"), "nothing is there to copy: {said}");
         // Nothing left where an update went through, none was made, or the
@@ -2757,7 +2759,7 @@ mod tests {
         std::fs::create_dir_all(&kept).unwrap();
         let words = |problem: &str, snapshots: &[&PathBuf]| {
             let left = pill_watchdog::RollbackLeft { problems: vec![problem.into()], snapshots: snapshots.iter().map(|dir| dir.to_path_buf()).collect() };
-            left_words(&left, "0.2.0")
+            left_words(&left, "0.2.0", &dir)
         };
         for beside in ["the rollback's marker (pending.json): denied", "the binaries: denied"] {
             assert_eq!(words(beside, &[]), format!("the rollback of the update to 0.2.0 did not finish cleanly: {beside}"));
@@ -2766,6 +2768,9 @@ mod tests {
         let said = words("the databases: denied", &[&gone, &kept]);
         assert!(said.contains(&format!("are in {}: copy them", kept.display())), "{said}");
         assert!(said.ends_with(&format!("not there any more: {}", gone.display())), "{said}");
+        // Named where it was before the hub's folder was moved: said where it is.
+        let said = words("the databases: denied", &[&PathBuf::from("/nowhere/backups/pre-0.2.0")]);
+        assert!(said.contains(&format!("are in {}: copy them", kept.display())) && !said.contains("/nowhere"), "{said}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

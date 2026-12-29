@@ -105,6 +105,11 @@
   "auth": {
     "flow": "none",
     "permissions": {
+      "read_only": [
+        "See installed apps and their release history",
+        "Search chart repositories and Artifact Hub",
+        "Read a chart's details, readme and dependencies"
+      ],
       "standard": [
         "Install, upgrade, roll back and uninstall apps on the cluster",
         "Read releases with their settings, secrets included",

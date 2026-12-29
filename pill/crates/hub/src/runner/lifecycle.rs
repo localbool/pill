@@ -268,6 +268,11 @@ enum MarkStands {
     /// unnamed end met it first, say), and which runs on its node now: let
     /// in again, so no turn runs that the hub does not hold open.
     Late,
+    /// The start of the record's last turn, as [`MarkStands::Late`], which a
+    /// member stopped: its run refused once it was let go, which its node
+    /// says as a start and an end, or taken up in spite of the stop. Never
+    /// let in again: a thread stopped would show a turn that failed, or run.
+    Stopped,
     /// Another turn's: over, or lost to the record, and sent again.
     Astray,
     /// Not known: the thread could not be read.
@@ -1063,6 +1068,14 @@ impl Runner {
             // let in, as a turn the node began by itself would be. Unread, a
             // reconcile finds it open.
             TurnMark::Started { .. } if matches!(stands, MarkStands::Astray | MarkStands::Unread) => {}
+            // Its last turn too, but stopped by a member: it stays stopped.
+            // Its end behind it (a run refused as it was let go) is that
+            // turn's own, and ends nothing; one that does run is stopped.
+            TurnMark::Started { .. } if stands == MarkStands::Stopped => {
+                if !self.start_over(&thread, seq) {
+                    self.stop_unadmitted(&thread, seq).await;
+                }
+            }
             TurnMark::Started { harness: started_on, turn_id: named, .. } => {
                 // The record has been told this turn's end already, or the
                 // start is below an end accounted for already
@@ -1074,8 +1087,7 @@ impl Runner {
                 // start would leave the thread running with nothing on its
                 // node until the stale sweep (Track C R3). A new start,
                 // replayed or not, is above every accounted end.
-                let over = self.settled.get(&thread).is_some_and(|ended| *ended > seq)
-                    || self.transcripts.view(&thread).is_some_and(|view| start_already_over(&view, seq));
+                let over = self.start_over(&thread, seq);
                 // A turn began: what it was handed has its own end to come,
                 // and a carry-on kept on disk until its node began it has
                 // been (HC-R2). A start over already says so too where it
@@ -1283,7 +1295,8 @@ impl Runner {
                     // sweep settles it once the thread can be read.
                     MarkStands::Unread => return,
                     MarkStands::Astray => return Box::pin(self.astray_end(&thread, seq, of.as_ref())).await,
-                    MarkStands::Running | MarkStands::Late => {}
+                    // Only a start stands so.
+                    MarkStands::Running | MarkStands::Late | MarkStands::Stopped => {}
                 }
                 self.busy.remove(&thread);
                 self.handed_over.remove(&thread);
@@ -1733,7 +1746,9 @@ impl Runner {
     /// ([`Runner::marked_turn`]), read from `thread`'s row once. The last
     /// turn's start is late, not astray, only where no end came after it on
     /// its node, and no compaction of the hub's own is there: what shows open
-    /// may then be that one's.
+    /// may then be that one's. One a member stopped is told apart from one cut
+    /// or closed some other way ([`Runner::is_user_stopped`]), which may run
+    /// there still.
     async fn mark_stands(&self, thread: &ThreadId, seq: u64, mark: &TurnMark, of: Option<&TurnId>) -> MarkStands {
         if of.is_none() {
             return MarkStands::Running;
@@ -1751,7 +1766,18 @@ impl Runner {
             && row.last_turn.as_ref().map(|last| &last.turn) == of
             && !self.compacting.contains_key(thread)
             && self.transcripts.view(thread).is_some_and(|view| view.ended_seq < seq && standalone_message(&view.sent).is_none());
-        if late { MarkStands::Late } else { MarkStands::Astray }
+        match late {
+            true if self.is_user_stopped(thread, of) => MarkStands::Stopped,
+            true => MarkStands::Late,
+            false => MarkStands::Astray,
+        }
+    }
+
+    /// Whether the turn of `thread` its node began at `seq` is over for the
+    /// record: it has been told this turn's end already, or the start is
+    /// below an end accounted for already ([`ThreadView::told_seq`]).
+    fn start_over(&self, thread: &ThreadId, seq: u64) -> bool {
+        self.settled.get(thread).is_some_and(|ended| *ended > seq) || self.transcripts.view(thread).is_some_and(|view| start_already_over(&view, seq))
     }
 
     /// The end at `seq` of `of`, a turn the record does not run, is the last

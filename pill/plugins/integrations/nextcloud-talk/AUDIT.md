@@ -86,7 +86,7 @@ Exactly 11 tools, all `talk_*`. No WebDAV, Notes, Mail, Calendar, Contacts, Deck
 
 Also registered: one resource, `nc://capabilities`; no prompts. No tool takes a host, URL, server, credential, header or local path: the parameters are room tokens, message text and ids, limits, emoji, a room name and type, and a participant id and source.
 
-The tools send, react and add people, so `capability_tiers` is `["standard"]` only. Pill cannot hold an MCP server's tool calls to a read-only tier, so it claims none. Sending follows Pill's sending rule: Standard sends "as you, after you approve each send".
+The tools send, react and add people, so `capability_tiers` is `["standard"]` only. Pill cannot hold an MCP server's tool calls to a read-only tier, so it claims none. Standard sends as you, and agents are told to ask before each send (Pill does not hold it).
 
 ## Setup check: `talk_list_conversations`
 

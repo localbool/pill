@@ -311,7 +311,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
             const had = td.getAttribute('style'), cls = td.className, sel = td.getAttribute('aria-selected');
             for (const s of ['t', 'r', 'b', 'l']) td.style.setProperty('--cb-' + s, px + 'px solid #000000');
             const offset = (noted, picked, open) => { td.classList.toggle('is-noted', noted); td.classList.toggle('is-editing', open); td.setAttribute('aria-selected', String(picked)); const c = getComputedStyle(td); return c.outlineWidth + ' ' + c.outlineOffset; };
-            try { const out = { noted: offset(true, false, false), clear: clearance(), both: offset(true, true, false), bothClear: clearance(), picked: offset(false, true, false), open: offset(true, true, true) }; return out; }
+            try { const out = { noted: offset(true, false, false), clear: clearance(), both: offset(true, true, false), bothClear: clearance(), picked: (offset(false, true, false), getComputedStyle(td).outlineStyle), open: offset(true, true, true) }; return out; }
             finally { td.className = cls; td.setAttribute('aria-selected', sel); had === null ? td.removeAttribute('style') : td.setAttribute('style', had); }
           };
           // A list rule on this noted number (Review 1 P2-1, M4): the cell's own class and a list button as the editor
@@ -362,7 +362,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         for (const [side, v] of Object.entries(plainClear)) assert.ok(v >= 1 - 0.01, `${m}: the selected ring ${v}px from the noted cell's own ring at its ${side}: ${J(states.selected)}`);
         // With the file's own borders the ring stands inside them (3px in), and the marker still 1px or more inside it.
         for (const [weight, x] of [["thin", states.selected.thin], ["medium", states.selected.medium]]) {
-          assert.deepEqual([x.noted, x.both, x.picked, x.open], ["2px -3px", "2px -3px", "1px -3px", "2px -2px"], `${m}: ${weight} borders, noted, noted and picked, picked, open: ${J(x)}`);
+          assert.deepEqual([x.noted, x.both, x.picked, x.open], ["2px -3px", "2px -3px", "none", "2px -2px"], `${m}: ${weight} borders, noted, noted and picked, picked (its ring is an element of its own), open: ${J(x)}`);
           for (const { ring, ...sides } of [x.clear, x.bothClear]) for (const [side, v] of Object.entries(sides)) assert.ok(ring === 3 && v >= 1 - 0.01, `${m}: ${weight} borders: the marker ${v}px from the ring at its ${side}: ${J(x)}`);
         }
         // A noted number with a list rule: the list button's 24px kept at the end, the digits clear of the button and the
@@ -371,7 +371,8 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           const L = states.list, Q = states.rtlList;
           assert.ok(L.padEnd >= 24 - 0.01, `${m}: a noted list number keeps the button's corner: ${J(L)}`);
           assert.ok(L.words.right <= L.btn.left + 0.5 && L.words.left >= L.marker.right, `${m}: the digits clear of the list button and the marker: ${J(L)}`);
-          assert.ok(Q.rtl && Q.btn.left - Q.cell.left <= 2, `${m}: right to left, the list button at the left: ${J(Q)}`);
+          // 3px in (sheet-po2b.css), clear of the selection's ring, and the gridline's 1px where the cell draws it there.
+          assert.ok(Q.rtl && Q.btn.left - Q.cell.left >= 2.99 && Q.btn.left - Q.cell.left <= 4.01, `${m}: right to left, the list button at the left: ${J(Q)}`);
           assert.ok(Q.marker.left >= Q.btn.right + 2 && Q.words.left >= Q.marker.right && Q.words.right <= Q.cell.right, `${m}: right to left, marker past the list button, the digits clear of both: ${J(Q)}`);
         }
         // A draft alone: hollow, its own inset ring (1.5px as written; Chrome snaps a computed outline width under 2px to

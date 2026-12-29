@@ -205,6 +205,11 @@
           }
         ],
         "permissions": {
+          "read_only": [
+            "Read posts, pages, comments and menus",
+            "See plugins, themes and their updates",
+            "See roles, super admins, scheduled tasks and languages"
+          ],
           "standard": [
             "Create, change and delete posts, pages, media and comments",
             "Manage users, their roles and passwords",
@@ -227,6 +232,11 @@
         "note": "A WordPress folder on this machine, or one reached over SSH",
         "flow": "none",
         "permissions": {
+          "read_only": [
+            "Read posts, pages, comments and menus",
+            "See plugins, themes and their updates",
+            "See roles, super admins, scheduled tasks and languages"
+          ],
           "standard": [
             "Create, change and delete posts, pages, media and comments",
             "Manage users, their roles and passwords",

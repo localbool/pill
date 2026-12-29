@@ -146,6 +146,11 @@
     "flow": "none",
     "test_args": ["version", "--format", "json"],
     "permissions": {
+      "read_only": [
+        "See containers, images, networks and volumes",
+        "Read container logs, live usage and changed files",
+        "Search Docker Hub for images"
+      ],
       "standard": [
         "Build, run, stop and delete containers and images",
         "Read logs, and run commands inside containers",

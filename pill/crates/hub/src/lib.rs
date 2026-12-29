@@ -546,7 +546,7 @@ impl Hub {
         // Only a look, before anything is opened or made: the record is
         // opened, and brought up to this build, once, below.
         if !record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
-            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail())).unwrap_or_default();
+            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail(&config.data))).unwrap_or_default();
             return Err(format!("{}: no workspace has been made here yet{why}", config.data.display()));
         }
         let config = Arc::new(config);
@@ -1771,6 +1771,9 @@ impl Hub {
         let local_node_on = places.local_node_on.clone();
         // And whether that node is connected, once there is one to follow.
         let local_link = Arc::new(front::LocalLink::default());
+        // The first way in there is: nodes are let in only further on.
+        #[cfg(test)]
+        remote_mcp_oauth::tests::listens(&way);
         let clients = match &config.clients {
             Some(listen) => {
                 // Said before any screen is back: whichever devices this
@@ -2365,8 +2368,6 @@ impl Hub {
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
         stages.enter(phase::Phase::Binding { part: "nodes" });
-        #[cfg(test)]
-        remote_mcp_oauth::tests::listens(&way);
         let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
@@ -2507,10 +2508,11 @@ impl Hub {
         // found again, best effort:
         //
         // - a purge not begun yet, of retained data or of synced documents;
-        // - a sign-in a lowering has out of the key store until the record
-        //   answers, in memory alone ([`remote_mcp_oauth::narrow`]): lost where
-        //   the lowering is cut short in between, whether or not it was made,
-        //   so never put back nor revoked, and the profile signs in again;
+        // - a sign-in a lowering has out of the key store until what the record
+        //   answered is seen to, in memory alone ([`remote_mcp_oauth::narrow`]):
+        //   lost where the lowering is cut short in between, whether or not it
+        //   was made, so never put back nor revoked, and the profile signs in
+        //   again;
         // - that a hosted profile's server moved: its sign-in, for the server
         //   it left, is never sent to the new one, but the profile is not
         //   marked signed out ([`remote_mcp_oauth::signed_out_by_move`]) until
