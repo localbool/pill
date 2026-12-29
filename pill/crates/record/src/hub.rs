@@ -3920,8 +3920,10 @@ fn fire_ask_answered(
 /// A wake or a wait is set on `event` for `target`. On `ask.answered:<ask>`
 /// the ask must be one whose answer reaches the target (an unknown ask is
 /// refused alike, so nothing is learned of an ask out of reach), and not
-/// withdrawn: it would never fire. Returns the ask when it is answered
-/// already, for [`fire_answered_already`] once the wake or wait is set.
+/// withdrawn: it would never fire. Nor may a gated item wait on an ask for
+/// one of its gates that is not about it ([`check_gated_item_ask_wait`]).
+/// Returns the ask when it is answered already, for
+/// [`fire_answered_already`] once the wake or wait is set.
 pub(crate) fn ask_answered_on_set(ctx: &Ctx, event: &str, target: &WakeTarget) -> R<Option<Ask>> {
     let Some(id) = ask_named_by(event) else {
         return Ok(None);
@@ -3937,12 +3939,74 @@ pub(crate) fn ask_answered_on_set(ctx: &Ctx, event: &str, target: &WakeTarget) -
             ))
         }
     };
-    match ask.state {
-        AskState::Withdrawn => ctx::conflict(format!(
+    if ask.state == AskState::Withdrawn {
+        return ctx::conflict(format!(
             "{id} was withdrawn and will never be answered; wait on something else"
-        )),
-        AskState::Answered => Ok(Some(ask)),
-        AskState::Open => Ok(None),
+        ));
+    }
+    check_gated_item_ask_wait(ctx, &ask, target)?;
+    Ok((ask.state == AskState::Answered).then_some(ask))
+}
+
+/// Refuses a gated item's wait on an ask for one of its own gates that is
+/// about no item, or another: a gate lifts only by an ask about its item
+/// ([`ask_satisfies_gate`]), so the answer would end the wait and leave the
+/// item gated, its approval to be asked for all over again. An ask about
+/// something else (a choice, another gate) is waited on as before. Called
+/// once the ask is known to be seen; says nothing of the item it is about.
+fn check_gated_item_ask_wait(ctx: &Ctx, ask: &Ask, target: &WakeTarget) -> R<()> {
+    let WakeTarget::Item { item } = target else {
+        return Ok(());
+    };
+    let Some(row) = ctx.get::<Item>(item.as_str())? else {
+        return Ok(());
+    };
+    if !row.state.owed() || row.gate.is_empty() || ask.item.as_ref() == Some(&row.id) {
+        return Ok(());
+    }
+    let mut matched: Vec<&str> = Vec::new();
+    for gate in &row.gate {
+        if !matched.contains(&gate.as_str()) && ask_targets_item_gate(ask, gate) {
+            matched.push(gate);
+        }
+    }
+    if matched.is_empty() {
+        return Ok(());
+    }
+    let most = crate::reduce::item::GATES_NAMED;
+    let mut named: Vec<String> = matched.iter().take(most).map(|gate| as_data(gate)).collect();
+    if matched.len() > most {
+        named.push(format!("+{} more", matched.len() - most));
+    }
+    ctx::conflict(format!(
+        "`{ask}` is not about this item, so its answer will not lift its {gates} ({named}); file the gated item first without `claim` and raise its approval ask with `ask_raise` naming this item and its `gate`, or file an ungated item only after `{ask}` is approved",
+        ask = ask.id,
+        gates = if matched.len() == 1 { "gate" } else { "gates" },
+        named = named.join(", "),
+    ))
+}
+
+/// Whether `ask` asks for what `gate` holds back: it is for that gate
+/// ([`ask_for_gate`]; one open, or may come to be, [`may_ask_for_gate`]), or,
+/// naming no gate, has a part that is that action itself
+/// ([`implied_gate_part`]). Wider than what lifts a gate, and never used to
+/// lift one.
+fn ask_targets_item_gate(ask: &Ask, gate: &str) -> bool {
+    let implied = |parts: Vec<&Part>| !ask.has_gate() && parts.iter().any(|p| implied_gate_part(&p.spec, gate));
+    if ask.state == AskState::Open {
+        may_ask_for_gate(ask, gate) || implied(ask.parts.iter().collect())
+    } else {
+        ask_for_gate(ask, gate) || implied(ask.active_parts())
+    }
+}
+
+/// Whether a part takes the action `gate` is for, its ask naming no gate: a
+/// draft goes outside, a spend spends.
+fn implied_gate_part(spec: &PartSpec, gate: &str) -> bool {
+    match gate {
+        "outside" => matches!(spec, PartSpec::Draft { .. } | PartSpec::OutwardDraft { .. }),
+        "spends" => matches!(spec, PartSpec::Spend { .. }),
+        _ => false,
     }
 }
 

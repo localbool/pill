@@ -1738,8 +1738,9 @@ fn check_gated(ctx: &mut Ctx, item: &mut Item, claimant: &ThreadId) -> R<()> {
     Ok(())
 }
 
-/// The most gates a refused claim names; the rest are counted.
-const GATES_NAMED: usize = 3;
+/// The most gates a refused claim, or a refused wait on an ask
+/// ([`hub::ask_answered_on_set`]), names; the rest are counted.
+pub(crate) const GATES_NAMED: usize = 3;
 
 /// Why `claimant` may not claim the gated `item` yet, and what to do: wait
 /// on the open ask for one of the gates still to lift

@@ -4744,3 +4744,327 @@ fn a_preflights_gate_waits_for_the_members_own_yes_and_an_approvals_takes_his_as
         assert!(lab.gate(&item).is_empty() && dispatched(&applied, &item).is_some(), "{policy}: an approval takes his assistant's yes");
     }
 }
+
+// ------------- a gated item never waits on an ask that cannot lift its gate
+// (`itm_01MB19S64J9N27FV0NWGPG96SX`)
+
+/// An ask in `thread`'s conversation, about `item` or nothing, for `gates`.
+fn loose_ask(thread: &ThreadId, item: Option<&ItemId>, gates: &[&str], parts: Vec<NewPart>) -> Command {
+    let Command::AskRaise(mut ask) = gate_ask(Some(thread), None, &GHOST_ITEM.parse().unwrap(), parts, Vec::new()) else { unreachable!() };
+    ask.item = item.cloned();
+    ask.title = "Send the release note?".into();
+    ask.gate = match gates {
+        [one] => Some((*one).to_owned()),
+        _ => None,
+    };
+    ask.gates = if gates.len() > 1 { named(gates) } else { Vec::new() };
+    Command::AskRaise(ask)
+}
+
+/// The member raises [`loose_ask`] for `thread`: open.
+fn loose(lab: &mut Lab, thread: &ThreadId, item: Option<&ItemId>, gates: &[&str], parts: Vec<NewPart>) -> AskId {
+    let applied = lab.w.ok(lab.w.member(), loose_ask(thread, item, gates, parts));
+    let Output::Raised { ask } = applied.output else { panic!("not raised: {:?}", applied.output) };
+    assert_eq!((ask.state, ask.item.as_ref()), (AskState::Open, item), "the premise");
+    ask.id
+}
+
+fn example(id: &str, kind: PartKind) -> NewPart {
+    let mut part: NewPart = serde_json::from_value(kind.example()).expect("an example is a part");
+    part.id = Some(id.into());
+    part
+}
+
+fn answered_event(ask: &AskId) -> String {
+    format!("ask.answered:{ask}")
+}
+
+fn event_wait(event: &str) -> NewWait {
+    NewWait { on: WaitOn::Event { pattern: event.into() }, stuck_after: None, when: None, on_skip: Default::default() }
+}
+
+/// Every way an item there already is set to wait on `event`.
+fn waits_set(item: &ItemId, event: &str) -> [(&'static str, Command); 4] {
+    [
+        ("item.wait", Command::ItemWait(ItemWait { item: item.clone(), on: vec![event_wait(event)], replace: false })),
+        (
+            "wait.add",
+            Command::WaitAdd(WaitAdd { retention_sources: Default::default(), waiter: Waiter::Item { item: item.clone() }, on: WaitOn::Event { pattern: event.into() }, why: "Goes on once approved.".into(), stuck_after: None }),
+        ),
+        ("item.park", Command::ItemPark(ItemPark { item: item.clone(), until: None, event: Some(event.into()), epoch: None })),
+        ("wake.set", Command::WakeSet(WakeSet { id: None, target: WakeTarget::Item { item: item.clone() }, due_at: None, event: Some(event.into()) })),
+    ]
+}
+
+fn filed_waiting(lab: &Lab, title: &str, gates: &[&str], ask: &AskId) -> Command {
+    let mut file = gated_file(lab, title, gates, &[], false);
+    file.waits_on = vec![event_wait(&answered_event(ask))];
+    Command::ItemFile(file)
+}
+
+/// What a wait on `ask`, for `gates` of an item it is not about, is told.
+fn cannot_lift(ask: &AskId, gates: &str) -> String {
+    let which = if gates.contains(',') { "gates" } else { "gate" };
+    format!("`{ask}` is not about this item, so its answer will not lift its {which} ({gates}); file the gated item first without `claim` and raise its approval ask with `ask_raise` naming this item and its `gate`, or file an ungated item only after `{ask}` is approved")
+}
+
+/// `command` is refused as a conflict in exactly `words`, and nothing at
+/// all is written: no item, wake or thread, and no revision.
+fn wait_refused(lab: &mut Lab, actor: Actor, command: Command, words: &str, what: &str) {
+    let rows = |lab: &Lab| (snapshot(&lab.w.store.all::<Item>().unwrap()), snapshot(&lab.w.store.all::<Wake>().unwrap()), thread_count(lab), lab.w.store.revision());
+    let before = rows(lab);
+    match lab.w.refused(actor, command) {
+        Rejected::Conflict { reason } => assert_eq!(reason, words, "{what}"),
+        other => panic!("{what}: refused as {other:?}, not as a conflict"),
+    }
+    assert!(rows(lab) == before, "{what}: something was written");
+}
+
+/// Every way to wait on `ask` is refused for an item gated by `gates`:
+/// filed waiting on it, or set to once filed.
+fn every_wait_refused(lab: &mut Lab, gates: &[&str], ask: &AskId, says: &str, what: &str) {
+    let hive = lab.hive();
+    let words = cannot_lift(ask, says);
+    let file = filed_waiting(lab, &format!("Send it: {what}"), gates, ask);
+    wait_refused(lab, World::agent(&hive), file, &words, &format!("item.file, {what}"));
+    let item = parked(lab, &format!("There already: {what}"), gates, &[]);
+    for (how, command) in waits_set(&item, &answered_event(ask)) {
+        wait_refused(lab, World::agent(&hive), command.clone(), &words, &format!("{how} by Hive, {what}"));
+        let member = lab.w.member();
+        wait_refused(lab, member, command, &words, &format!("{how} by the member, {what}"));
+    }
+}
+
+/// The live miss: an approval raised before its task was filed, about no
+/// item, then waited on by the task it was meant for. Its yes could never
+/// lift the task's gate, so the wait is refused however it is set, while
+/// the ask is open and once it is answered, whether the ask names the gate,
+/// approves that action, or is itself the draft or spend.
+#[test]
+fn a_gated_item_never_waits_on_an_ask_about_no_item_for_its_gate() {
+    for (what, gate, asks_gate, spec) in [
+        ("an ask for the gate", OUTSIDE, true, approve("p1", OUTSIDE)),
+        ("an approval of the action", OUTSIDE, false, approve("p1", OUTSIDE)),
+        ("a draft", OUTSIDE, false, example("p1", PartKind::Draft)),
+        ("a spend", SPENDS, false, spend("p1")),
+    ] {
+        let mut lab = lab(any_member);
+        let hive = lab.hive();
+        let gates: &[&str] = if asks_gate { &[gate] } else { &[] };
+        let ask = loose(&mut lab, &hive, None, gates, vec![spec]);
+        every_wait_refused(&mut lab, &[gate], &ask, gate, &format!("{what}, open"));
+
+        let member = lab.w.member();
+        lab.w.ok(member, answer(&ask, "p1", AnswerValue::Yes, ""));
+        assert_eq!(lab.w.ask(&ask).state, AskState::Answered, "{what}: the premise");
+        every_wait_refused(&mut lab, &[gate], &ask, gate, &format!("{what}, answered"));
+    }
+
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let ask = loose(&mut lab, &hive, None, &[], vec![part("p1", own_yes_parts().remove(0).1)]);
+    every_wait_refused(&mut lab, &[OUTSIDE], &ask, OUTSIDE, "an outward draft, open");
+}
+
+/// Nor on an ask about another item, whose id the refusal never tells: it
+/// reads as for an ask about none.
+#[test]
+fn a_gated_item_never_waits_on_another_items_ask_for_its_gate() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let other = parked(&mut lab, "Another send", &[OUTSIDE], &[]);
+    let ask = loose(&mut lab, &hive, Some(&other), &[OUTSIDE], vec![approve("p1", OUTSIDE)]);
+    assert!(!cannot_lift(&ask, OUTSIDE).contains(other.as_str()), "the words compared to never name it");
+    every_wait_refused(&mut lab, &[OUTSIDE], &ask, OUTSIDE, "another item's, open");
+    let member = lab.w.member();
+    lab.w.ok(member, answer(&ask, "p1", AnswerValue::Yes, ""));
+    assert!(lab.gate(&other).is_empty(), "the premise: it lifted its own item's");
+    every_wait_refused(&mut lab, &[OUTSIDE], &ask, OUTSIDE, "another item's, answered");
+}
+
+/// Each way still takes the item's own ask, whose yes ends the wait and
+/// lifts the gate: in that same step, or, for an item it brings back from
+/// being parked (only an open item's gate lifts on an answer), as the item
+/// is claimed, with no second ask.
+#[test]
+fn a_gated_item_still_waits_on_its_own_ask() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let member = lab.w.member();
+    let worker = lab.worker("Sending it");
+    for at in 0..4 {
+        let item = parked(&mut lab, &format!("Send note {at}"), &[OUTSIDE], &[]);
+        let ask = loose(&mut lab, &hive, Some(&item), &[OUTSIDE], vec![approve("p1", OUTSIDE)]);
+        let (how, command) = waits_set(&item, &answered_event(&ask))[at].clone();
+        lab.w.ok(World::agent(&hive), command);
+        let pending = |lab: &Lab| lab.w.store.all::<Wake>().unwrap().iter().filter(|w| w.state == WakeState::Pending && w.event.as_deref() == Some(answered_event(&ask).as_str())).count();
+        assert_eq!(pending(&lab), 1, "{how}: the premise: it waits");
+        lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Yes, ""));
+        let row = lab.w.item(&item);
+        assert_eq!(row.gate.is_empty(), how != "item.park", "{how}: lifted by the yes, unless parked");
+        assert_eq!((row.state, row.open_waits().count(), pending(&lab)), (ItemState::Open, 0, 0), "{how}: waits no more");
+        lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+        assert!(lab.gate(&item).is_empty(), "{how}: claimed, ungated");
+    }
+}
+
+/// What a gated item may wait on first, its own approval asked for after:
+/// a question, and an ask for a gate it does not have. An item with no
+/// gate waits on any, and so does a thread.
+#[test]
+fn a_wait_on_an_ask_for_something_else_is_set_as_before() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let member = lab.w.member();
+    for (what, gates, asks, spec) in [
+        ("a question", vec![OUTSIDE], vec![], choice("p1")),
+        ("another gate's ask", vec![OUTSIDE], vec![SPENDS], approve("p1", SPENDS)),
+        ("a draft, its ask for another gate", vec![OUTSIDE], vec![DEPLOY], example("p1", PartKind::Draft)),
+        ("a spend, on an outside item", vec![OUTSIDE], vec![], spend("p1")),
+        ("no gate on the item", vec![], vec![OUTSIDE], approve("p1", OUTSIDE)),
+    ] {
+        let ask = loose(&mut lab, &hive, None, &asks, vec![spec]);
+        let file = filed_waiting(&lab, &format!("Filed: {what}"), &gates, &ask);
+        lab.w.ok(World::agent(&hive), file);
+        for (at, (how, _)) in waits_set(&GHOST_ITEM.parse().unwrap(), "").iter().enumerate() {
+            let item = parked(&mut lab, &format!("{how}: {what}"), &gates, &[]);
+            let (_, command) = waits_set(&item, &answered_event(&ask))[at].clone();
+            lab.w.ok(World::agent(&hive), command);
+        }
+    }
+
+    let ask = loose(&mut lab, &hive, None, &[OUTSIDE], vec![approve("p1", OUTSIDE)]);
+    lab.w.ok(member, Command::WakeSet(WakeSet { id: None, target: WakeTarget::Thread { thread: hive }, due_at: None, event: Some(answered_event(&ask)) }));
+}
+
+/// A gated item's question answered, Hive is woken for it, gated still, to
+/// raise its approval.
+#[test]
+fn a_gated_items_question_answered_wakes_hive_to_ask_for_its_gate() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let member = lab.w.member();
+    let policy = serde_json::json!({ "name": "project.set_check_in_policy", "args": { "project": project, "route_item_events_to_owner": false } });
+    lab.w.ok(member.clone(), serde_json::from_value(policy).unwrap());
+    let worker = lab.worker("Getting it ready");
+    let ask = loose(&mut lab, &worker, None, &[], vec![choice("p1")]);
+    let file = filed_waiting(&lab, "Send the note", &[OUTSIDE], &ask);
+    let Output::Filed { item, .. } = lab.w.ok(member.clone(), file).output else { panic!("not filed") };
+    lab.w.pass(HOUR);
+
+    let applied = lab.w.ok(member, answer(&ask, "p1", pick("a"), ""));
+    let row = lab.w.item(&item);
+    assert_eq!((row.open_waits().count(), row.gate, row.claim.is_none()), (0, named(&[OUTSIDE]), true), "waits no more, gated still");
+    let told = events_of(&applied.events, EventKind::HiveTold);
+    assert!(told.iter().any(|e| e.row.id == item.as_str()), "{told:?}");
+}
+
+/// An approval asked only after a choice counts while it may still come to
+/// be asked, and once it was; answered without it, the ask was never for
+/// the gate and is waited on as any question.
+#[test]
+fn an_approval_never_asked_for_is_no_ask_for_the_gate() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let member = lab.w.member();
+    let parts = || vec![choice("p1"), on_a(approve("p2", OUTSIDE))];
+    let asked = loose(&mut lab, &hive, None, &[], parts());
+    every_wait_refused(&mut lab, &[OUTSIDE], &asked, OUTSIDE, "may yet be asked");
+    lab.w.ok(member.clone(), answer(&asked, "p1", pick("a"), ""));
+    lab.w.ok(member.clone(), answer(&asked, "p2", AnswerValue::Yes, ""));
+    every_wait_refused(&mut lab, &[OUTSIDE], &asked, OUTSIDE, "asked and approved");
+
+    let never = loose(&mut lab, &hive, None, &[], parts());
+    lab.w.ok(member, answer(&never, "p1", pick("b"), ""));
+    assert_eq!(lab.w.ask(&never).state, AskState::Answered, "the premise: answered without it");
+    let file = filed_waiting(&lab, "Hold the note", &[OUTSIDE], &never);
+    lab.w.ok(World::agent(&hive), file);
+    for (at, (how, _)) in waits_set(&GHOST_ITEM.parse().unwrap(), "").iter().enumerate() {
+        let item = parked(&mut lab, &format!("Held: {how}"), &[OUTSIDE], &[]);
+        let (_, command) = waits_set(&item, &answered_event(&never))[at].clone();
+        lab.w.ok(World::agent(&hive), command);
+    }
+}
+
+/// An ask for the item's gate out of sight, across a sealed wall or of
+/// another project, open or answered, is refused word for word as one that
+/// is not there: never told apart by the gate it is for.
+#[test]
+fn a_gate_ask_out_of_sight_reads_as_one_that_is_not_there() {
+    let mut lab = lab(any_member);
+    let project = lab.project.clone();
+    let member = lab.w.member();
+    let hive = lab.hive();
+    let open = lab.w.project("Open work");
+    let root = lab.w.thread(Some(&open), "Open root");
+    let mut create = new_thread(Some(&project), "Under an open root");
+    create.parent = Some(ThreadParent { thread: root.clone(), parent_as: ParentAs::Helper });
+    let straddler: ThreadId = made(&lab.w.ok(member.clone(), Command::ThreadCreate(create)));
+    let item = parked(&mut lab, "Send the client's note", &[OUTSIDE], &[]);
+    let vault: CompartmentId = made(&lab.w.ok(member.clone(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Clients".into(), sealed: true })));
+    lab.w.ok(member.clone(), Command::ProjectSetCompartment(ProjectSetCompartment { project, compartment: Some(vault) }));
+
+    const GHOST_ASK: &str = "ask_01M9ZZZZZZZZZZZZZZZZZZZZZZ";
+    let ghost: AskId = GHOST_ASK.parse().unwrap();
+    for (what, thread) in [("across the wall", &straddler), ("another project's", &root)] {
+        let ask = loose(&mut lab, thread, None, &[OUTSIDE], vec![approve("p1", OUTSIDE)]);
+        for state in ["open", "answered"] {
+            if state == "answered" {
+                lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Yes, ""));
+            }
+            for actor in [World::agent(&hive), member.clone()] {
+                let pairs = std::iter::once((("item.file", filed_waiting(&lab, "Send it", &[OUTSIDE], &ask)), ("item.file", filed_waiting(&lab, "Send it", &[OUTSIDE], &ghost))))
+                    .chain(waits_set(&item, &answered_event(&ask)).into_iter().zip(waits_set(&item, &answered_event(&ghost))))
+                    .collect::<Vec<_>>();
+                for ((how, kept), (_, missing)) in pairs {
+                    let rev = lab.w.store.revision();
+                    let kept = lab.w.refused(actor.clone(), kept);
+                    let missing = lab.w.refused(actor.clone(), missing);
+                    assert!(matches!(&kept, Rejected::Invalid { .. }) && kept.to_string().contains("names no ask whose answer reaches it"), "{how}, {what}, {state}: {kept:?}");
+                    assert_eq!(format!("{kept:?}").replace(ask.as_str(), "<id>"), format!("{missing:?}").replace(GHOST_ASK, "<id>"), "{how}, {what}, {state}");
+                    assert_eq!(lab.w.store.revision(), rev, "{how}, {what}, {state}: nothing was written");
+                }
+            }
+        }
+    }
+}
+
+/// A withdrawn ask for the gate is refused as withdrawn, as ever.
+#[test]
+fn a_withdrawn_gate_ask_is_refused_as_withdrawn() {
+    let mut lab = lab(any_member);
+    let hive = lab.hive();
+    let ask = loose(&mut lab, &hive, None, &[OUTSIDE], vec![approve("p1", OUTSIDE)]);
+    let withdraw = serde_json::json!({ "name": "ask.withdraw", "args": { "ask": ask, "note": "" } });
+    lab.w.ok(lab.w.member(), serde_json::from_value(withdraw).unwrap());
+    let item = parked(&mut lab, "Send the note", &[OUTSIDE], &[]);
+    let words = format!("{ask} was withdrawn and will never be answered; wait on something else");
+    let file = filed_waiting(&lab, "Send it", &[OUTSIDE], &ask);
+    wait_refused(&mut lab, World::agent(&hive), file, &words, "item.file");
+    for (how, command) in waits_set(&item, &answered_event(&ask)) {
+        wait_refused(&mut lab, World::agent(&hive), command, &words, how);
+    }
+}
+
+/// The refusal names each gate of the item the ask is for once, in the
+/// item's order, three at most and the rest counted; never one the ask is
+/// not for.
+#[test]
+fn a_refused_wait_names_each_gate_once_and_counts_the_rest() {
+    let (mut lab, path) = disk_lab("wait-gates");
+    let hive = lab.hive();
+    let ask = loose(&mut lab, &hive, None, &[OUTSIDE, IRREVERSIBLE, SPENDS, DEPLOY], vec![approve("p1", IN_WORDS)]);
+    for (gates, says) in [
+        (vec![OUTSIDE, OUTSIDE], "outside"),
+        (vec![REVIEW, DEPLOY, OUTSIDE, DEPLOY], "deploy, outside"),
+        (vec![SPENDS, DEPLOY, SPENDS, OUTSIDE], "spends, deploy, outside"),
+        (vec![DEPLOY, OUTSIDE, DEPLOY, SPENDS, OUTSIDE, IRREVERSIBLE], "deploy, outside, spends, +1 more"),
+    ] {
+        let item = parked(&mut lab, &format!("Release: {says}"), &[DEPLOY], &[]);
+        regate(&path, &item, &gates);
+        assert_eq!(lab.gate(&item), named(&gates), "the premise");
+        for (how, command) in waits_set(&item, &answered_event(&ask)) {
+            wait_refused(&mut lab, World::agent(&hive), command, &cannot_lift(&ask, says), &format!("{how}: {says}"));
+        }
+    }
+}
