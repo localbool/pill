@@ -24801,6 +24801,41 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
         std::fs::remove_file(&gate).unwrap();
     }
 
+    /// itm_01MAZTX6XCT043YPCTDN2DREME (Review 2's Minor B): a rollback past
+    /// its day by the time its journal could be read may never have been put
+    /// right, so what it left is not ended as a stopped hub's is while this
+    /// hub runs, though it has not tried for a day: the next start does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn jobs_of_a_rollback_past_its_day_unread_are_left_for_the_next_start() {
+        let mut w = World::new("rollback-over-unread").await;
+        let (jobs, _plugin, machine) = w.sandboxed().await;
+        let job = w.sandbox_job("echo never", json!({ "upload": false })).await;
+        let copy = w.copied();
+        jobs.crash();
+        w.rolled_back("r1", &copy);
+        // Within its day still as this hub starts, by less than this hub is
+        // to try for.
+        w.clock.advance(pill_proto::wire::HUB_RESTORE_RECENT_MS - 60_000);
+        // None was written yet (nor its folder made), and none can be read.
+        let journal = w.dir.join("data/sandbox-job-journal.json");
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&w.dir, &journal).unwrap();
+        let again = w.sandboxed_again_with(&machine, retried_soon).await;
+        let trying = || again.inner().runs.iter().any(|run| !run.is_finished());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(trying() && w.row(&job).await.state == JobState::Queued, "the premise: tried again");
+        w.clock.advance(120_000);
+        until("it is given up", || !trying()).await;
+        assert_eq!(w.row(&job).await.state, JobState::Queued, "left for the next start");
+        again.crash();
+        std::fs::remove_file(&journal).unwrap();
+
+        let _next = w.sandboxed_again(&machine).await;
+        let row = w.ended(&job).await;
+        assert_eq!((row.state, row.log.as_deref()), (JobState::Failed, Some(LOST)), "as after any restart");
+    }
+
     /// itm_01MAZTX6XCT043YPCTDN2DREME (Review 1's Minor 4): a kept sandbox
     /// destroyed whose job's row names none is kept no more in the journal
     /// either, so its row never comes to name it after a rollback. Another of
