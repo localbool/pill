@@ -401,9 +401,16 @@ fn ref_moved(summary: &str, stderr: &str, remote_ref: &str) -> bool {
     if let Some(why) = summary.strip_prefix("[rejected]") {
         return ["(stale info)", "(non-fast-forward)", "(fetch first)"].contains(&why.trim());
     }
-    // Git's own server says why on a `remote:` line, others in the summary.
-    summary == "[remote rejected] (failed to update ref)" && stderr.lines().any(|line| lost_at_the_lock(line, remote_ref))
-        || summary.starts_with("[remote rejected]") && lost_at_the_lock(summary, remote_ref)
+    match summary {
+        // Git 2.51 and on, which says no more of it up to 2.53.
+        "[remote rejected] (incorrect old value provided)" => true,
+        // Why is on a `remote:` line: git up to 2.50 says the first of any
+        // failure at the lock, and 2.52 and on the second of a lock left
+        // behind too. Without that line (2.51 to 2.53) it stays a refusal.
+        "[remote rejected] (failed to update ref)" | "[remote rejected] (reference already exists)" => stderr.lines().any(|line| lost_at_the_lock(line, remote_ref)),
+        // Other servers say why in the summary.
+        _ => summary.starts_with("[remote rejected]") && lost_at_the_lock(summary, remote_ref),
+    }
 }
 
 /// Whether `line` says origin found `remote_ref` elsewhere, or made, as it
@@ -6038,6 +6045,8 @@ mod tests {
         let (x, y) = ("a".repeat(40), "b".repeat(40));
         let at = format!("is at {x} but expected {y}");
         let failed = "[remote rejected] (failed to update ref)";
+        // As git says them from 2.51 on.
+        let (old_value, exists, clash) = ("[remote rejected] (incorrect old value provided)", "[remote rejected] (reference already exists)", "[remote rejected] (refname conflict)");
         // Git's own words here, a race origin lost, and one said in the summary.
         for (summary, stderr) in [
             ("[rejected] (stale info)", String::new()),
@@ -6045,6 +6054,9 @@ mod tests {
             ("[rejected] (fetch first)", String::new()),
             (failed, lock(main, &at)),
             (failed, lock(main, "reference already exists")),
+            (old_value, String::new()),
+            (old_value, lock(main, &at)),
+            (exists, lock(main, "reference already exists")),
             (format!("[remote rejected] (cannot lock ref '{main}': {at})").as_str(), String::new()),
         ] {
             assert!(ref_moved(summary, &stderr, main), "{summary}: {stderr}");
@@ -6057,6 +6069,12 @@ mod tests {
             (failed, lock(main, "Unable to create '/o.git/refs/heads/main.lock': File exists.")),
             (failed, lock("refs/heads/main-2", &at)),
             (failed, String::new()),
+            (clash, String::new()),
+            (clash, lock(main, "'refs/heads/main/sub' exists; cannot create 'refs/heads/main'")),
+            ("[remote rejected] (failed to update refs)", String::new()),
+            (exists, String::new()),
+            (exists, lock(main, "Unable to create '/o.git/refs/heads/main.lock': File exists.")),
+            (exists, lock("refs/heads/main-2", "reference already exists")),
             ("[remote rejected] (pre-receive hook declined)", lock(main, &at)),
             ("[remote rejected] (cannot lock ref 'refs/heads/main': 'refs/heads/main/non-fast-forward' exists)", String::new()),
             ("[remote failure] (remote failed to report status)", String::new()),

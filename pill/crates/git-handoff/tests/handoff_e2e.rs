@@ -2319,7 +2319,9 @@ fn a_ref_named_in_gits_words_for_a_moved_one_is_still_said_refused() {
 
 /// Origin taking a push that seems fine and finding the ref elsewhere, or
 /// made, as it goes to lock it: moved. A name that clashes with another
-/// ref's fails at the same lock, and nothing moved there: refused.
+/// ref's fails at the same lock, and nothing moved there: refused. Git says
+/// each in other words from 2.51 on, and from 2.51 to 2.53 no more than a
+/// summary: a branch made meanwhile is not told from a lock left behind.
 #[test]
 fn a_race_lost_at_origins_ref_lock_is_said_as_moved_and_a_name_clash_as_refused() {
     let tmp = Dir::new("push-lock");
@@ -2331,11 +2333,13 @@ fn a_race_lost_at_origins_ref_lock_is_said_as_moved_and_a_name_clash_as_refused(
 
     race("refs/heads/main", &c1);
     let why = git.push_fast_forward(&cache, &remote, &rewrite, "main").unwrap_err();
-    assert!(why.starts_with("origin refused the push as not a fast-forward (its `main` moved)") && why.contains(&format!("is at {c1} but expected {b0}")), "{why}");
+    assert!(why.starts_with("origin refused the push as not a fast-forward (its `main` moved)"), "{why}");
+    assert!(why.contains(&format!("is at {c1} but expected {b0}")) || why.contains("[remote rejected] (incorrect old value provided)"), "{why}");
     assert_eq!(at("refs/heads/main"), c1);
     race("refs/heads/wip/new", &b0);
     let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/new").unwrap_err();
-    assert!(why.starts_with("origin's `wip/new` was made meanwhile"), "{why}");
+    let unsaid = why.starts_with("origin refused the push to `wip/new`: ") && why.contains("[remote rejected] (reference already exists)") && !why.contains("cannot lock ref");
+    assert!(why.starts_with("origin's `wip/new` was made meanwhile") || unsaid, "{why}");
     assert_eq!(at("refs/heads/wip/new"), b0);
 
     race("refs/heads/wip/feat-x", &b0);
@@ -2354,11 +2358,19 @@ fn a_race_lost_at_origins_ref_lock_is_said_as_moved_and_a_name_clash_as_refused(
     assert!(why.starts_with("lease mismatch: origin refused the deletion (its tag `t` moved)"), "{why}");
     assert_eq!(at("refs/tags/t"), b0);
 
-    // `other` is there, so `other/sub` cannot be.
+    // A lock left behind: nothing moved, whatever git calls it.
     std::fs::remove_file(bare.join("hooks").join("pre-receive")).unwrap();
+    let left = bare.join("refs/heads/wip/held.lock");
+    std::fs::write(&left, "").unwrap();
+    let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/held").unwrap_err();
+    assert!(why.starts_with("origin refused the push to `wip/held`: ") && !why.contains("meanwhile"), "{why}");
+    assert_eq!(at("refs/heads/wip/held"), "");
+    std::fs::remove_file(&left).unwrap();
+
+    // `other` is there, so `other/sub` cannot be.
     sh(&dev, &["push", "-q", "origin", &format!("{b0}:refs/heads/wip/other")]);
     let why = git.push_fast_forward(&cache, &remote, &rewrite, "wip/other/sub").unwrap_err();
-    assert!(why.starts_with("origin refused the push to `wip/other/sub`: ") && why.contains("cannot lock ref"), "{why}");
+    assert!(why.starts_with("origin refused the push to `wip/other/sub`: ") && (why.contains("cannot lock ref") || why.contains("[remote rejected] (refname conflict)")), "{why}");
     assert!(!why.contains("moved") && !why.contains("meanwhile"), "{why}");
     // Its own rule against a rewrite, the lease holding: refused too.
     sh(&bare, &["config", "receive.denyNonFastForwards", "true"]);
