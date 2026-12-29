@@ -1676,11 +1676,12 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
             });
         }
     }
-    // A routine a thread makes or changes is checked as the member's yes
-    // would check it, before anything is asked or applied: what would be
-    // refused (a program ill-formed, or placed where its work may not run)
-    // is refused now, never asked.
-    if matches!(command, Command::RoutineCreate(_) | Command::RoutineUpdate(_)) {
+    // A routine a thread makes, changes, turns on or tests is checked as the
+    // member's yes would check it, before anything is asked or applied: what
+    // would be refused (a program ill-formed, or placed where its work may
+    // not run, or may no longer) is refused now, never asked, and in the
+    // thread's words, not in those the member is refused with.
+    if matches!(command, Command::RoutineCreate(_) | Command::RoutineUpdate(_) | Command::RoutineTurnOn(_) | Command::RoutineTest(_)) {
         super::routine::precheck(ctx, command)?;
     }
     // A connection the thread is not told of ([`reach_seen`]: one kept for
@@ -1728,6 +1729,21 @@ pub(crate) fn guard(ctx: &Ctx, command: &Command) -> R<()> {
         }
     }
     Ok(())
+}
+
+/// Whether one of `routine`'s programs (its watcher, gate or script) is
+/// pinned to `node`.
+fn runs_a_program_on(routine: &Routine, node: &NodeId) -> bool {
+    let watch = match &routine.when {
+        RoutineWhen::Watch(watch) => Some(&watch.runs_on),
+        _ => None,
+    };
+    let script = match &routine.does {
+        RoutineDoes::Script { runs_on, .. } => Some(runs_on),
+        _ => None,
+    };
+    let gate = routine.gate.as_ref().map(|gate| &gate.runs_on);
+    [watch, script, gate].into_iter().flatten().any(|on| matches!(on, RoutineRunsOn::Node { node: pinned } if pinned == node))
 }
 
 /// [`CHOSEN_ID_REFUSED`], for a command that names a new row's id.
@@ -2144,32 +2160,57 @@ impl Viewer {
     }
 
     /// Where a routine's program (watcher, gate or script) runs, when it
-    /// names a place ([`Viewer::place_seen`]). A node is not looked up
-    /// here: `routine::runs_on_serves` refuses one that serves none of the
-    /// routine scope's work (not the thread's sight; the scope is one the
-    /// thread already sees, `project_of`) as no node, before its state or
-    /// kind is said.
-    fn routine_runs_on_seen(&self, ctx: &Ctx, runs_on: &RoutineRunsOn) -> R<()> {
+    /// names a place ([`Viewer::place_seen`]) or a machine
+    /// ([`Viewer::machine_to_run_on_seen`]). A machine the routine's programs
+    /// run on already (`was`, the routine a change is to) is no new word of
+    /// the thread's, though it sends it again: the member may have pinned it
+    /// there. Whether what it names serves the routine's own work is
+    /// `routine::runs_on_serves`'s to say.
+    fn routine_runs_on_seen(&self, ctx: &Ctx, runs_on: &RoutineRunsOn, was: Option<&Routine>) -> R<()> {
         match runs_on {
             RoutineRunsOn::Place { place } => self.place_seen(ctx, place),
-            RoutineRunsOn::ProjectDefault | RoutineRunsOn::Kind { .. } | RoutineRunsOn::Node { .. } => Ok(()),
+            RoutineRunsOn::Node { node } if was.is_some_and(|was| runs_a_program_on(was, node)) => Ok(()),
+            RoutineRunsOn::Node { node } => self.machine_to_run_on_seen(ctx, node, false),
+            RoutineRunsOn::ProjectDefault | RoutineRunsOn::Kind { .. } => Ok(()),
         }
+    }
+
+    /// A machine (or, `isolated`, the one an Isolated VM is on) a routine's
+    /// program or its threads are to run on: one the thread is not told of
+    /// (`plain::machine_seen`) is refused as one that is not there, as every
+    /// other setting naming one is ([`machines_seen`]): the member is never
+    /// asked to run anything on a machine his ask could not name to him, and
+    /// nothing is put on it on his direct word.
+    fn machine_to_run_on_seen(&self, ctx: &Ctx, node: &NodeId, isolated: bool) -> R<()> {
+        let told = match super::plain::Sight::of_viewer(self) {
+            Some(mine) => super::plain::machine_seen(ctx, node.as_str(), isolated, Some(&mine))?.is_some(),
+            None => false,
+        };
+        if !told {
+            return no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) });
+        }
+        Ok(())
     }
 
     /// Every row a routine a thread proposes, makes or changes names by
     /// its id: the connection it reads, where its watcher, gate and script
-    /// run, the outcome it files under, the thread it turns in, the role it
+    /// run (a place or a machine), the outcome it files under, the thread it turns in, the role it
     /// runs as, where its runs go (a thread, an outcome or a task), the
-    /// thread and role a failed script wakes, and the place its threads
-    /// run. One that is not there and one kept from the thread (across a
+    /// thread and role a failed script wakes, and the place, or the machine
+    /// or Isolated VM (`settings.target`), its threads run. One that is not there and one kept from the thread (across a
     /// sealed wall, or a conversation the assistant holds from it) are
     /// refused alike, as that row not being there, before the routine's own
     /// checks (`routine::check`) say anything of it.
     ///
-    /// Not looked up here, on purpose: `runs_on: node` (see
-    /// [`Viewer::routine_runs_on_seen`]), `settings.target` (node and
-    /// provider ids) and `when.on.filter.channel`, which `routine::check`
-    /// never resolves. Should it start to, they belong here too.
+    /// `was` is the routine a change is to, which the thread sees
+    /// ([`guard`]): a machine its programs run on, or the target its threads
+    /// start on, stays though the thread is not told of it.
+    ///
+    /// Not looked up here, on purpose: the sandbox providers in
+    /// `settings.target` and `when.on.filter.channel`, which
+    /// `routine::check` never resolves. Should it start to, they belong here
+    /// too.
+    #[allow(clippy::too_many_arguments)]
     fn routine_refs_seen(
         &self,
         ctx: &Ctx,
@@ -2178,12 +2219,13 @@ impl Viewer {
         does: Option<&RoutineDoes>,
         settings: Option<&RoutineSettings>,
         gate: Option<&RoutineGate>,
+        was: Option<&Routine>,
     ) -> R<()> {
         if let Some(reads) = reads {
             self.connection_seen(ctx, &reads.connection)?;
         }
         if let Some(RoutineWhen::Watch(watch)) = when {
-            self.routine_runs_on_seen(ctx, &watch.runs_on)?;
+            self.routine_runs_on_seen(ctx, &watch.runs_on, was)?;
         }
         match does {
             Some(RoutineDoes::File { outcome: Some(outcome) }) => self.outcome_seen(ctx, outcome)?,
@@ -2207,7 +2249,7 @@ impl Viewer {
                 }
             }
             Some(RoutineDoes::Script { runs_on, on_error, .. }) => {
-                self.routine_runs_on_seen(ctx, runs_on)?;
+                self.routine_runs_on_seen(ctx, runs_on, was)?;
                 if let Some(wake) = on_error {
                     if let Some(thread) = &wake.thread {
                         self.thread_seen(ctx, thread)?;
@@ -2220,10 +2262,15 @@ impl Viewer {
             Some(RoutineDoes::Check { .. } | RoutineDoes::File { outcome: None }) | None => {}
         }
         if let Some(gate) = gate {
-            self.routine_runs_on_seen(ctx, &gate.runs_on)?;
+            self.routine_runs_on_seen(ctx, &gate.runs_on, was)?;
         }
         if let Some(place) = settings.and_then(|s| s.place.as_ref()) {
             self.place_seen(ctx, place)?;
+        }
+        if let Some(target) = settings.and_then(|s| s.target.as_ref()).filter(|target| was.is_none_or(|was| was.settings.target.as_ref() != Some(*target))) {
+            if let Some(node) = target.node() {
+                self.machine_to_run_on_seen(ctx, node, target.isolated())?;
+            }
         }
         Ok(())
     }
@@ -2603,9 +2650,10 @@ fn items_and_placement_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()>
         // `routine::check` never answers differently for a kept row and a
         // missing one, nor takes a kept one.
         C::RoutineCreate(a) | C::RoutinePropose(a) => {
-            return Viewer::thread(ctx, row)?.routine_refs_seen(ctx, a.reads.as_ref(), Some(&a.when), Some(&a.does), Some(&a.settings), a.gate.as_ref());
+            return Viewer::thread(ctx, row)?.routine_refs_seen(ctx, a.reads.as_ref(), Some(&a.when), Some(&a.does), Some(&a.settings), a.gate.as_ref(), None);
         }
         C::RoutineUpdate(a) => {
+            let was = ctx.get::<Routine>(a.routine.as_str())?;
             return Viewer::thread(ctx, row)?.routine_refs_seen(
                 ctx,
                 a.reads.as_ref(),
@@ -2613,6 +2661,7 @@ fn items_and_placement_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()>
                 a.does.as_ref(),
                 a.settings.as_ref(),
                 a.gate.as_ref().and_then(Option::as_ref),
+                was.as_ref(),
             );
         }
         // The owner's assistant's routine (`assistant.routine.upsert`): a
@@ -10035,6 +10084,283 @@ mod tests {
         assert!(said.windows(2).all(|two| two[0] == two[1]), "each reads as one that has stopped: {said:?}");
     }
 
+    /// A routine's fields that put `slot` (its script, gate or watcher, or
+    /// where its threads run: on a machine, or in the Isolated VM on it) on
+    /// the machine `it`.
+    fn putting(slot: &str, it: &str) -> Value {
+        let (script, on) = (json!({ "kind": "argv", "program": "sweep" }), json!({ "kind": "node", "node": it }));
+        let target = |target: String| json!({ "settings": { "ends": { "kind": "never" }, "target": target } });
+        match slot {
+            "script" => json!({ "does": { "kind": "script", "script": script, "runs_on": on } }),
+            "gate" => json!({ "gate": { "script": script, "runs_on": on } }),
+            "watcher" => json!({ "when": { "kind": "watch", "script": script, "runs_on": on } }),
+            "threads" => target(format!("node:{it}")),
+            "vm" => target(format!("vm:{it}")),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// A routine of `project` that runs a script, with `fields` in place of
+    /// what it has of its own.
+    fn sweeping(project: &ProjectId, name: &str, fields: &Value) -> Value {
+        let mut routine = json!({
+            "scope": { "kind": "project", "project": project },
+            "name": name,
+            "when": { "kind": "manual" },
+            "does": { "kind": "script", "script": { "kind": "argv", "program": "sweep" } },
+        });
+        for (field, value) in fields.as_object().unwrap() {
+            routine[field] = value.clone();
+        }
+        routine
+    }
+
+    /// The routines there are, whole.
+    fn routines_kept(fleet: &super::super::plain::fleet::Fleet) -> Value {
+        serde_json::to_value(fleet.store.all::<Routine>().unwrap()).unwrap()
+    }
+
+    /// A routine a thread makes, proposes or changes, its own project's or
+    /// another open one's, runs its programs and its threads only on machines
+    /// the thread is told of. Any other, though it serves the routine's own
+    /// project, is refused as one that is not there, asked or on the member's
+    /// direct word: he is asked nothing his ask could not name, and nothing
+    /// is made or changed. One it is told of is named to him.
+    #[test]
+    fn a_routine_is_put_only_on_machines_the_thread_that_sends_it_is_told_of() {
+        use super::super::plain::fleet::{command, Fleet, MISSING};
+
+        const SLOTS: [&str; 5] = ["script", "gate", "watcher", "threads", "vm"];
+        for scope in ["Launch", "Office"] {
+            for on_his_word in [false, true] {
+                let mut fleet = Fleet::new();
+                let (launch, project) = (fleet.asker("Launch"), fleet.project(scope));
+                let base = fleet.made("routine.create", sweeping(&project, "Base", &json!({})));
+                if on_his_word {
+                    fleet.his_turn(&launch, "Set the routines up");
+                }
+                let sends = |slot: &str, it: &str, name: &str| {
+                    let fields = putting(slot, it);
+                    let mut change = fields.clone();
+                    change["routine"] = json!(base);
+                    let mut sends = vec![("routine.create", sweeping(&project, name, &fields)), ("routine.update", change)];
+                    // Proposed only by its own project's Hive.
+                    if scope == "Launch" {
+                        sends.push(("routine.propose", sweeping(&project, name, &fields)));
+                    }
+                    sends
+                };
+                let (asks, routines) = (fleet.store.all::<Ask>().unwrap(), routines_kept(&fleet));
+                for slot in SLOTS {
+                    for name in ["Studio", "Office mac", "Tower A", "Wide", "Narrow", "one not there"] {
+                        let machine = fleet.machines.iter().find(|m| m.name == name);
+                        let (id, told) = machine.map_or((MISSING.to_owned(), false), |m| (m.id.to_string(), m.told(slot == "vm", "Launch")));
+                        for (send, args) in sends(slot, &id, "Sweep") {
+                            let at = format!("{scope}, on his word {on_his_word}: {send}, its {slot} on {name}");
+                            if told {
+                                let sent = command(send, args);
+                                fleet.store.in_test_ctx(launch.clone(), |ctx| guard(ctx, &sent)).unwrap_or_else(|_| panic!("{at}: refused"));
+                                continue;
+                            }
+                            let why = fleet.send(&launch, send, args).expect_err(&at);
+                            assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Node, &id) }, "{at}");
+                        }
+                    }
+                }
+                assert!(fleet.store.all::<Ask>().unwrap() == asks && routines_kept(&fleet) == routines, "{scope}, on his word {on_his_word}: asked, or made");
+
+                let studio = fleet.machine("Studio").to_string();
+                for slot in SLOTS {
+                    for (send, args) in sends(slot, &studio, &format!("Sweep by its {slot}")) {
+                        let at = format!("{scope}, on his word {on_his_word}: {send}, its {slot} on Studio");
+                        // What a thread proposes is always asked.
+                        let made = on_his_word && send != "routine.propose";
+                        match fleet.send(&launch, send, args).unwrap_or_else(|why| panic!("{at}: {why:?}")) {
+                            Output::Raised { ask } => {
+                                assert!(!made, "{at}: asked");
+                                assert!(serde_json::to_string(&ask.parts).unwrap().contains("Studio"), "{at}: not named: {:?}", ask.parts);
+                                // One open ask of a kind at a time.
+                                fleet.member_sends("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "no" }, "through": "web" }));
+                            }
+                            other => assert!(made, "{at}: not asked: {other:?}"),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A machine the member put a routine on stays though the thread changing
+    /// the routine is not told of it: sent again as it was, or left out, the
+    /// change is made, or asked with the machine unnamed. Its threads moved
+    /// from that machine's Isolated VM onto the machine itself, or anything
+    /// put on another machine the thread is not told of, is refused.
+    #[test]
+    fn a_change_to_a_routine_keeps_a_machine_the_member_put_it_on() {
+        use super::super::plain::fleet::Fleet;
+
+        for on_his_word in [false, true] {
+            let mut fleet = Fleet::new();
+            let (launch, project) = (fleet.asker("Launch"), fleet.project("Office"));
+            let (office, tower) = (fleet.machine("Office mac"), fleet.machine("Tower A"));
+            let mut fields = putting("script", office.as_str());
+            fields["settings"] = putting("vm", office.as_str())["settings"].clone();
+            let id = fleet.made("routine.create", sweeping(&project, "Sweep", &fields));
+            if on_his_word {
+                fleet.his_turn(&launch, "Mend the routine");
+            }
+            let kept = |fleet: &Fleet| fleet.store.find::<Routine>(&id).unwrap().unwrap();
+            let change = |fields: Value| {
+                let mut change = fields;
+                change["routine"] = json!(id);
+                change
+            };
+
+            let (asks, before) = (fleet.store.all::<Ask>().unwrap(), routines_kept(&fleet));
+            for (slot, it) in [("threads", &office), ("script", &tower), ("gate", &tower), ("watcher", &tower), ("vm", &tower)] {
+                let why = fleet.send(&launch, "routine.update", change(putting(slot, it.as_str()))).expect_err(slot);
+                assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Node, it.as_str()) }, "on his word {on_his_word}: its {slot}");
+            }
+            assert!(fleet.store.all::<Ask>().unwrap() == asks && routines_kept(&fleet) == before, "on his word {on_his_word}: asked, or changed");
+
+            let mut script = putting("script", office.as_str());
+            script["does"]["script"]["program"] = json!("sweep-twice");
+            let mut settings = putting("vm", office.as_str());
+            settings["settings"]["limits"] = json!({ "per_day": 3 });
+            // A gate of its own where its script runs already.
+            for fields in [script, settings, json!({ "note": "Every morning" }), putting("gate", office.as_str())] {
+                let at = format!("on his word {on_his_word}: {fields}");
+                let was = kept(&fleet);
+                match fleet.send(&launch, "routine.update", change(fields)).unwrap_or_else(|why| panic!("{at}: {why:?}")) {
+                    Output::Raised { ask } => {
+                        assert!(!on_his_word, "{at}: asked");
+                        assert!(!serde_json::to_string(&ask).unwrap().contains("Office mac"), "{at}: named: {ask:?}");
+                        assert_eq!(said_yes_to(&mut fleet, &ask).state, AskState::Answered, "{at}");
+                    }
+                    other => assert!(on_his_word, "{at}: not asked: {other:?}"),
+                }
+                let now = kept(&fleet);
+                assert!(now.rev > was.rev, "{at}: not changed");
+                assert_eq!(now.settings.target.as_ref().and_then(|target| target.node()), Some(&office), "{at}");
+                assert!(matches!(&now.does, RoutineDoes::Script { runs_on: RoutineRunsOn::Node { node }, .. } if *node == office), "{at}");
+            }
+        }
+    }
+
+    /// The member's yes puts a routine on a machine only while the thread
+    /// that asked is told of it: kept since for the routine's own project
+    /// alone, it still serves the routine, yet nothing is made.
+    #[test]
+    fn a_yes_puts_a_routine_on_a_machine_only_while_the_thread_that_asked_is_told_of_it() {
+        use super::super::plain::fleet::Fleet;
+
+        for slot in ["script", "threads"] {
+            for kept_since in [false, true] {
+                let mut fleet = Fleet::new();
+                let (launch, studio, office) = (fleet.asker("Launch"), fleet.machine("Studio"), fleet.project("Office"));
+                let ask = raised(&mut fleet, &launch, "routine.create", sweeping(&office, "Sweep", &putting(slot, studio.as_str())));
+                if kept_since {
+                    fleet.keep(&studio, &Reach { projects: ProjectReach::Only { projects: vec![office.clone()] }, ..Reach::nowhere() });
+                }
+                let ask = said_yes_to(&mut fleet, &ask);
+                assert_eq!(ask.state, if kept_since { AskState::Withdrawn } else { AskState::Answered }, "its {slot}, kept since {kept_since}");
+                assert_eq!(fleet.store.all::<Routine>().unwrap().len(), usize::from(!kept_since), "its {slot}, kept since {kept_since}");
+            }
+        }
+    }
+
+    /// Takes `machine` from the work it served: renamed, with its place, as
+    /// what no thread outside may be told, then kept for a sealed project or
+    /// revoked.
+    fn taken_away(fleet: &mut super::super::plain::fleet::Fleet, machine: &NodeId, since: &str) {
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(machine)).unwrap().id;
+        fleet.member_sends("node.rename", json!({ "node": machine, "name": "SECRET vault" }));
+        fleet.member_sends("place.update", json!({ "place": place, "name": "SECRET vault" }));
+        match since {
+            "sealed" => {
+                let sealed = Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Client A")] }, ..Reach::nowhere() };
+                fleet.keep(machine, &sealed);
+            }
+            "revoked" => {
+                fleet.member_sends("node.revoke", json!({ "node": machine }));
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// A routine whose program may no longer run where it is pinned (the
+    /// machine or its place kept since for sealed work, or revoked) is not
+    /// turned on, nor put in test, by a thread: refused before the member is
+    /// asked, as on his direct word or his own turn, in words that name
+    /// nothing of where it is. He is told what it is.
+    #[test]
+    fn a_routine_pinned_to_a_machine_taken_away_is_turned_on_for_no_thread_and_names_it_to_none() {
+        use super::super::plain::fleet::Fleet;
+
+        for (slot, since) in [("script", "sealed"), ("gate", "sealed"), ("watcher", "sealed"), ("place", "sealed"), ("script", "revoked"), ("gate", "revoked"), ("watcher", "revoked")] {
+            // Its own project's (his own turn applies it), and another's (his
+            // direct word does).
+            for scope in ["Launch", "Office"] {
+                for on_his_word in [false, true] {
+                    let at = format!("{scope}, on his word {on_his_word}: its {slot} on one {since}");
+                    let mut fleet = Fleet::new();
+                    let (launch, project, studio) = (fleet.asker("Launch"), fleet.project(scope), fleet.machine("Studio"));
+                    let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).unwrap().id;
+                    let mut fields = putting(if slot == "place" { "script" } else { slot }, studio.as_str());
+                    if slot == "place" {
+                        fields["does"]["runs_on"] = json!({ "kind": "place", "place": place });
+                    }
+                    let id = fleet.made("routine.create", sweeping(&project, "Sweep", &fields));
+                    fleet.member_sends("routine.turn_off", json!({ "routine": id }));
+                    taken_away(&mut fleet, &studio, since);
+                    if on_his_word {
+                        fleet.his_turn(&launch, "Turn the sweep on");
+                    }
+                    let asks = fleet.store.all::<Ask>().unwrap();
+                    let what = if slot == "place" { "script" } else { slot };
+                    let reason = format!("its {what} no longer runs where it may: what it is pinned to is not there, or does not serve this routine's work");
+                    for send in ["routine.turn_on", "routine.test"] {
+                        let why = fleet.send(&launch, send, json!({ "routine": id })).expect_err(&at);
+                        assert_eq!(why, Rejected::Conflict { reason: reason.clone() }, "{at}: {send}");
+                    }
+                    assert!(fleet.store.all::<Ask>().unwrap() == asks, "{at}: asked");
+                    assert_eq!(fleet.store.find::<Routine>(&id).unwrap().unwrap().state, RoutineState::Off, "{at}");
+                    // The member is told which it is.
+                    let member = fleet.member.clone();
+                    let why = fleet.send(&member, "routine.turn_on", json!({ "routine": id })).expect_err(&at).to_string();
+                    assert!(why.contains(&format!("its {what} no longer runs where it may: SECRET vault")), "{at}: {why}");
+                }
+            }
+        }
+    }
+
+    /// Asked to turn a routine on while its machine served it: his yes does,
+    /// but not once the machine is taken away, and the ask is then withdrawn,
+    /// never left open on a yes that cannot be done, naming nothing of it to
+    /// the thread.
+    #[test]
+    fn a_yes_turns_a_routine_on_only_while_it_may_run_where_it_is_pinned() {
+        use super::super::plain::fleet::Fleet;
+
+        for since in [None, Some("sealed"), Some("revoked")] {
+            let mut fleet = Fleet::new();
+            let (launch, project, studio) = (fleet.asker("Launch"), fleet.project("Launch"), fleet.machine("Studio"));
+            let id = fleet.made("routine.create", sweeping(&project, "Sweep", &putting("script", studio.as_str())));
+            fleet.member_sends("routine.turn_off", json!({ "routine": id }));
+            let ask = raised(&mut fleet, &launch, "routine.turn_on", json!({ "routine": id }));
+            if let Some(since) = since {
+                taken_away(&mut fleet, &studio, since);
+            }
+            let ask = said_yes_to(&mut fleet, &ask);
+            let on = since.is_none();
+            assert_eq!(ask.state, if on { AskState::Answered } else { AskState::Withdrawn }, "{since:?}");
+            assert_eq!(fleet.store.find::<Routine>(&id).unwrap().unwrap().state, if on { RoutineState::On } else { RoutineState::Off }, "{since:?}");
+            let told: Vec<String> = fleet.store.find::<Thread>(launch.thread().unwrap().as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+            let said = format!("{:?} {told:?}", ask.withdrawn);
+            assert!((on || !told.is_empty()) && !said.contains("SECRET") && !said.contains(studio.as_str()), "{since:?}: {said}");
+        }
+    }
+
     /// The settings a thread may send that name a machine and weigh it by
     /// themselves, each before it is asked and again on the member's yes, or
     /// that name none of the thread's choosing; each with where.
@@ -10044,8 +10370,8 @@ mod tests {
         ("node.set_folder_access", "`folder_access::seen`"),
         ("project.set_folder_access", "`folder_access::seen`"),
         ("node.remote_commands_configure", "`remote::configure_seen`"),
-        ("routine.create", "`routine::precheck`"),
-        ("routine.update", "`routine::precheck`"),
+        ("routine.create", "`Viewer::routine_refs_seen`"),
+        ("routine.update", "`Viewer::routine_refs_seen`"),
         ("node.pair", "a new row's id, refused (`names_chosen_id`)"),
     ];
 

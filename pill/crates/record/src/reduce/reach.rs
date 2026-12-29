@@ -122,13 +122,20 @@ pub(crate) fn reach_of(ctx: &Ctx, target: &ReachTarget) -> R<(String, Reach)> {
             let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
             match ws.sandbox_providers.into_iter().find(|p| &p.id == provider) {
                 Some(p) => (p.name, p.reach.unwrap_or_else(Reach::everywhere)),
-                // To a thread, refused as one kept from it is
-                // (`setting::reach_seen`), so neither tells the other apart.
-                None if matches!(ctx.actor, Actor::Thread { .. }) => return no(Rejected::NotFound { row: target.row() }),
-                None => return invalid("no such sandbox provider"),
+                None => return no_provider(ctx, target),
             }
         }
     })
+}
+
+/// The refusal of a sandbox provider that is not there. To a thread, as one
+/// kept from it is refused (`setting::reach_seen`), so neither tells the
+/// other apart.
+fn no_provider<T>(ctx: &Ctx, target: &ReachTarget) -> R<T> {
+    if matches!(ctx.actor, Actor::Thread { .. }) {
+        return no(Rejected::NotFound { row: target.row() });
+    }
+    invalid("no such sandbox provider")
 }
 
 /// A machine whose Isolated VM a reach is set on: never revoked, never a
@@ -333,7 +340,7 @@ fn own_reach(ctx: &Ctx, target: &ReachTarget) -> R<Option<Reach>> {
             let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
             match ws.sandbox_providers.into_iter().find(|p| &p.id == provider) {
                 Some(p) => p.reach,
-                None => return invalid("no such sandbox provider"),
+                None => return no_provider(ctx, target),
             }
         }
         _ => None,
@@ -353,7 +360,7 @@ fn put_own_reach(ctx: &mut Ctx, target: &ReachTarget, reach: Option<Reach>) -> R
         ReachTarget::SandboxProvider { provider } => {
             let mut ws: Workspace = ctx.need(WORKSPACE_KEY)?;
             let Some(p) = ws.sandbox_providers.iter_mut().find(|p| &p.id == provider) else {
-                return invalid("no such sandbox provider");
+                return no_provider(ctx, target);
             };
             p.reach = reach;
             ctx.put(&mut ws)?;
@@ -1491,6 +1498,21 @@ mod tests {
                 assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Workspace, WORKSPACE_KEY) }, "{id}, on his word {on_his_word}");
             }
         }
-        assert_eq!(fleet.send(&member, "reach.set", set(gone, &wanted)).unwrap_err(), Rejected::Invalid { reason: "no such sandbox provider".into() });
+        let none = Rejected::Invalid { reason: "no such sandbox provider".into() };
+        assert_eq!(fleet.send(&member, "reach.set", set(gone, &wanted)).unwrap_err(), none);
+        // By itself too, with no check in front of it.
+        fleet
+            .store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let target = ReachTarget::SandboxProvider { provider: gone.parse().unwrap() };
+                for (actor, why) in [(&launch, Rejected::NotFound { row: target.row() }), (&member, none.clone())] {
+                    ctx.actor = actor.clone();
+                    assert_eq!(refused(reach_of(ctx, &target)), Some(why.clone()), "{actor:?}, read");
+                    assert_eq!(refused(own_reach(ctx, &target)), Some(why.clone()), "{actor:?}, its own");
+                    assert_eq!(refused(put_own_reach(ctx, &target, None)), Some(why), "{actor:?}, set");
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 }

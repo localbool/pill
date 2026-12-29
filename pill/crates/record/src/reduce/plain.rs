@@ -951,10 +951,14 @@ fn provider_reached(ctx: &Ctx, mine: &Sight, name: &str) -> bool {
 
 /// A sandbox provider's name, by its id, where whoever asks may be told it:
 /// a thread only of one that covers its work (`targets::provider_covers`;
-/// one with no reach of its own covers every work), anyone else of any.
+/// one with no reach of its own covers every work) and none in a contact's
+/// conversation, as no machine is ([`machine_told`]); anyone else of any.
 /// None alike for one that is not there, one out of the thread's reach and
 /// one with no name, so what is said of an id never tells them apart.
 pub(super) fn sandbox_provider_name(ctx: &Ctx, id: &str, sight: Option<&Sight>) -> R<Option<String>> {
+    if sight.is_some_and(|mine| mine.contact) {
+        return Ok(None);
+    }
     let reaching = sight.map(|mine| &mine.reaching);
     Ok(ctx
         .get::<Workspace>(WORKSPACE_KEY)?
@@ -1023,16 +1027,22 @@ fn vm_named(target: &Value, named: &dyn Fn(&str) -> Name) -> Option<Name> {
     Some(named(&format!("{VM_ON}{node}")))
 }
 
-/// Where threads run, in words: on a machine, or in the Isolated VM on it,
-/// named only to whoever is told of it ([`machine_name`]) and otherwise "a
-/// node", as one that is not there is; elsewhere as a routine's ask says it
-/// (`routine::target_words`).
+/// Where threads run, in words (`routine::target_words`, as a routine's ask
+/// says it): on a machine, or in the Isolated VM on it, named only to whoever
+/// is told of it ([`machine_name`]) and otherwise "a node", or at a sandbox
+/// provider, likewise ([`sandbox_provider_name`]) or "a provider", as one
+/// that is not there is. By `sight` alone; with none, the member and the hub
+/// are told each, and anyone else none.
 fn target_named(ctx: &Ctx, target: &ExecTarget, sight: Option<&Sight>) -> R<String> {
-    let Some(node) = target.node() else {
-        return super::routine::target_words(ctx, target);
-    };
-    let name = machine_name(ctx, node.as_str(), target.isolated(), sight)?.unwrap_or_else(|| "a node".to_owned());
-    Ok(if target.isolated() { format!("in the Isolated VM on {name}") } else { format!("on {name}") })
+    let told = sight.is_some() || matches!(ctx.actor, Actor::Member { .. } | Actor::Hub);
+    super::routine::target_words(
+        target,
+        |node, isolated| Ok(machine_name(ctx, node.as_str(), isolated, sight)?.unwrap_or_else(|| "a node".to_owned())),
+        |provider| {
+            let name = if told { sandbox_provider_name(ctx, provider.as_str(), sight)? } else { None };
+            Ok(name.unwrap_or_else(|| "a provider".to_owned()))
+        },
+    )
 }
 
 /// A row's name, by its id: what a member would know it by. A row the
@@ -1143,9 +1153,9 @@ pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id:
         // Told of across open projects, on purpose, unlike a machine
         // ([`machine_told`]): open work may name and ask about a place kept
         // for another open project (`reach.set`, `Viewer::place_seen`), and
-        // reads list it so. A place named as its machine is therefore says
-        // that name to open work; one kept for a sealed compartment is named
-        // to nobody outside it, either way.
+        // reads list it so. So a place that has its machine's name tells
+        // open work that name. One kept for a sealed compartment is named to
+        // nobody outside it, and one kept for open work to nobody inside one.
         RowKind::Place | RowKind::Connection | RowKind::GitAccount => {
             let Ok(reach) = serde_json::from_value::<Reach>(row["reach"].clone()) else {
                 return Ok(true);
@@ -3295,7 +3305,54 @@ mod tests {
                     let said = |target: ExecTarget| target_named(ctx, &target, sight.as_ref());
                     assert_eq!(said(ExecTarget::Node { node: server.clone() })?, format!("on {name}"), "{actor:?}");
                     assert_eq!(said(ExecTarget::Vm { node: server.clone() })?, format!("in the Isolated VM on {name}"), "{actor:?}");
-                    assert_eq!(said(ExecTarget::SandboxAuto)?, super::super::routine::target_words(ctx, &ExecTarget::SandboxAuto)?);
+                    assert_eq!(said(ExecTarget::SandboxAuto)?, "in a sandbox, at each provider that runs threads in turn");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A target at a sandbox provider names it by the sight given alone,
+    /// whoever sends the command: to a thread only one that covers its work,
+    /// and none to a contact's conversation, though one with no reach of its
+    /// own covers every work. With no sight, the member and the hub are told
+    /// each, and anyone else none.
+    #[test]
+    fn a_target_names_a_sandbox_provider_by_the_sight_given_whoever_sends_it() {
+        use fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        for (plugin, name) in [("/opt/shared", "Shared lab"), ("/opt/theirs", "Office lab")] {
+            fleet.member_sends("sandbox_provider.add", serde_json::json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {} }));
+        }
+        let providers = fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers;
+        let [shared, theirs] = ["Shared lab", "Office lab"].map(|name| providers.iter().find(|p| p.name == name).unwrap().id.clone());
+        let reach = Reach { projects: ProjectReach::Only { projects: vec![fleet.project("Office")] }, ..Reach::nowhere() };
+        fleet.member_sends("reach.set", serde_json::json!({ "target": { "kind": "sandbox_provider", "provider": theirs }, "reach": reach, "force": true }));
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let said = |ctx: &Ctx, sight: Option<&Sight>| -> R<[String; 3]> {
+                    Ok([
+                        target_named(ctx, &ExecTarget::Sandbox { provider: shared.clone() }, sight)?,
+                        target_named(ctx, &ExecTarget::Sandbox { provider: theirs.clone() }, sight)?,
+                        target_named(ctx, &ExecTarget::SandboxChain { providers: vec![shared.clone(), theirs.clone()] }, sight)?,
+                    ])
+                };
+                let words = |one: &str, two: &str| [format!("in a sandbox at {one}"), format!("in a sandbox at {two}"), format!("in a sandbox at {one}, else at {two}")];
+                for (who, one, two) in [("Launch", "Shared lab", "a provider"), ("Office", "Shared lab", "Office lab"), ("Client A", "Shared lab", "a provider"), ("a contact", "a provider", "a provider")] {
+                    let asker = askers.iter().find(|a| a.name == who).unwrap();
+                    let sight = Sight::of_thread(ctx, &ctx.need::<Thread>(asker.actor.thread().unwrap().as_str())?)?;
+                    for by in [&asker.actor, &member, &Actor::Hub] {
+                        ctx.actor = by.clone();
+                        assert_eq!(said(ctx, Some(&sight))?, words(one, two), "{who}, sent by {by:?}");
+                    }
+                }
+                let nobody = Actor::Thread { thread: ThreadId::parse("thr_01JD0000000000000000000099").unwrap() };
+                for (by, one, two) in [(&member, "Shared lab", "Office lab"), (&Actor::Hub, "Shared lab", "Office lab"), (&nobody, "a provider", "a provider")] {
+                    ctx.actor = by.clone();
+                    assert_eq!(said(ctx, None)?, words(one, two), "no sight, sent by {by:?}");
                 }
                 Ok(())
             })

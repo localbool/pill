@@ -503,22 +503,29 @@ fn check_role(ctx: &Ctx, project: Option<&Project>, role: &RoleId, wall: Option<
 /// is no machine to pin a script to, nor is one revoked: a thread is told of
 /// neither (`plain::machine_seen`), so to one they are not there either, never
 /// refused by name.
+///
+/// A thread's command applied as the member (on his direct word, or on the
+/// turn he started) is answered as the thread is: its refusal goes back to
+/// the thread ([`answers_a_thread`]).
 fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn) -> R<()> {
     let work = super::reach::of_work(ctx, project.map(|p| &p.id))?;
+    let for_thread = answers_a_thread(ctx);
     let refuse = |row: RowRef, name: &str| -> R<()> {
-        match &ctx.actor {
-            Actor::Thread { .. } => no(Rejected::NotFound { row }),
-            _ => invalid(format!("{name} does not serve this routine's work: a script runs only where its project may run")),
+        if for_thread {
+            return no(Rejected::NotFound { row });
         }
+        invalid(format!("{name} does not serve this routine's work: a script runs only where its project may run"))
     };
     match runs_on {
         RoutineRunsOn::ProjectDefault | RoutineRunsOn::Kind { .. } => Ok(()),
         RoutineRunsOn::Place { place } => {
             let row: Place = ctx.need(place.as_str())?;
-            if !row.kind.takes_threads() {
+            let serves = work.covers(&row.reach);
+            // To a thread, whether it serves the work first, as a node's.
+            if !row.kind.takes_threads() && (serves || !for_thread) {
                 return invalid(format!("{} is the hub: a script runs on a node", row.name));
             }
-            if !work.covers(&row.reach) {
+            if !serves {
                 return refuse(ctx::row_ref(&row), &row.name);
             }
             Ok(())
@@ -532,7 +539,7 @@ fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn)
                 .into_iter()
                 .filter(|p| p.node.as_ref() == Some(node) && p.kind.takes_threads())
                 .any(|p| work.covers(&p.reach));
-            let hidden = matches!(ctx.actor, Actor::Thread { .. }) && (row.revoked || row.sandbox.is_some());
+            let hidden = for_thread && (row.revoked || row.sandbox.is_some());
             if !serves || hidden {
                 return refuse(ctx::row_ref(&row), &row.name);
             }
@@ -547,6 +554,13 @@ fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn)
             Ok(())
         }
     }
+}
+
+/// Whether what this command is refused with is read by a thread: one that
+/// sent it, or one whose command is applied as the member, on his direct
+/// word (`Ctx::directed`) or on the turn he started (`Ctx::in_turn`).
+fn answers_a_thread(ctx: &Ctx) -> bool {
+    matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some() || ctx.in_turn.is_some()
 }
 
 /// Where a program runs, in words.
@@ -798,12 +812,6 @@ fn node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
     machine_named_for(ctx, sight, node, false)
 }
 
-/// The name of the machine an Isolated VM is on, as the asker may read it
-/// ([`machine_named_for`]).
-fn vm_node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
-    machine_named_for(ctx, sight, node, true)
-}
-
 /// A sandbox provider's name as the asker may read it
 /// (`plain::sandbox_provider_name`: a thread only of one that covers its
 /// work): one it is not told of, one gone and one with no name is only "a
@@ -824,22 +832,23 @@ fn provider_named_for(ctx: &Ctx, sight: &Sight, provider: &SandboxProviderId) ->
 /// the provider by its name, never by its id. What it is by the row itself
 /// is the field's ([`Field::raw`]).
 fn target_named_for(ctx: &Ctx, sight: &Sight, target: &ExecTarget) -> R<String> {
+    target_words(target, |node, isolated| machine_named_for(ctx, sight, node, isolated), |provider| provider_named_for(ctx, sight, provider))
+}
+
+/// Where threads run, in words: a machine (or, `true`, the one an Isolated
+/// VM is on) and a sandbox provider each as `machine` and `provider` name
+/// it. The one wording of it, here and in any other ask's (`plain`).
+pub(super) fn target_words(target: &ExecTarget, machine: impl Fn(&NodeId, bool) -> R<String>, provider: impl Fn(&SandboxProviderId) -> R<String>) -> R<String> {
     Ok(match target {
-        ExecTarget::Node { node } => format!("on {}", node_named_for(ctx, sight, node)?),
-        ExecTarget::Vm { node } => format!("in the Isolated VM on {}", vm_node_named_for(ctx, sight, node)?),
-        ExecTarget::Sandbox { provider } => format!("in a sandbox at {}", provider_named_for(ctx, sight, provider)?),
+        ExecTarget::Node { node } => format!("on {}", machine(node, false)?),
+        ExecTarget::Vm { node } => format!("in the Isolated VM on {}", machine(node, true)?),
+        ExecTarget::Sandbox { provider: at } => format!("in a sandbox at {}", provider(at)?),
         ExecTarget::SandboxAuto => "in a sandbox, at each provider that runs threads in turn".to_owned(),
         ExecTarget::SandboxChain { providers } => {
-            let each = providers.iter().map(|provider| provider_named_for(ctx, sight, provider)).collect::<R<Vec<String>>>()?;
+            let each = providers.iter().map(&provider).collect::<R<Vec<String>>>()?;
             format!("in a sandbox at {}", each.join(", else at "))
         }
     })
-}
-
-/// [`target_named_for`] whoever sends this command, for the words of an ask
-/// that names a target in any field (`plain`).
-pub(crate) fn target_words(ctx: &Ctx, target: &ExecTarget) -> R<String> {
-    target_named_for(ctx, &Sight::of(ctx, &ctx.actor)?, target)
 }
 
 /// An outcome's title as the asker may read it ([`named_for`]).
@@ -1573,9 +1582,12 @@ fn assistant_may(row: &Routine) -> R<()> {
     Ok(())
 }
 
-/// A thread's `routine.create` or `routine.update`, checked as the member's
-/// yes would check it, before anything is asked or applied: what would be
-/// refused is refused now, never asked.
+/// A thread's `routine.create`, `routine.update`, `routine.turn_on` or
+/// `routine.test`, checked as the member's yes would check it, before
+/// anything is asked or applied: what would be refused is refused now, never
+/// asked. A routine turned on whose program may no longer run where it is
+/// pinned is refused so in words that name no machine and no place
+/// ([`PINNED_NOWHERE`]).
 pub(crate) fn precheck(ctx: &Ctx, command: &Command) -> R<()> {
     let by = match &ctx.actor {
         Actor::Thread { thread } => Some(ctx.need::<Thread>(thread.as_str())?),
@@ -1596,6 +1608,8 @@ pub(crate) fn precheck(ctx: &Ctx, command: &Command) -> R<()> {
             }
             check_changed(ctx, &was.does, &row)
         }
+        Command::RoutineTurnOn(a) => turns_to(ctx, &ctx.need(a.routine.as_str())?, RoutineState::On),
+        Command::RoutineTest(a) => turns_to(ctx, &ctx.need(a.routine.as_str())?, RoutineState::Test),
         _ => Ok(()),
     }
 }
@@ -1697,8 +1711,14 @@ fn placements_serve(ctx: &Ctx, row: &Routine) -> R<Result<(), String>> {
     integrations_given_now(ctx, row)
 }
 
+/// Why a program may not run where it is pinned, as a thread is told it: the
+/// same for a machine or a place gone, revoked, a provider's sandbox or kept
+/// for other work, naming none and saying no id.
+const PINNED_NOWHERE: &str = "what it is pinned to is not there, or does not serve this routine's work";
+
 /// Whether one program's place serves the routine's work now; the words
-/// say why not. Only the store failing is an error.
+/// say why not, to a thread by no name ([`PINNED_NOWHERE`]). Only the store
+/// failing is an error.
 fn serves_now(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(), String>> {
     let project = match &row.scope {
         Scope::Project { project } => ctx.get::<Project>(project.as_str())?,
@@ -1706,6 +1726,7 @@ fn serves_now(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(),
     };
     match runs_on_serves(ctx, project.as_ref(), runs_on) {
         Ok(()) => Ok(Ok(())),
+        Err(Stop::No(Rejected::NotFound { .. })) if answers_a_thread(ctx) => Ok(Err(PINNED_NOWHERE.to_owned())),
         Err(Stop::No(refused)) => Ok(Err(refused.to_string())),
         Err(other) => Err(other),
     }
@@ -2090,6 +2111,18 @@ pub(crate) fn update(ctx: &mut Ctx, a: &RoutineUpdate) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// A program is never turned on (or put in test) where it may no longer
+/// run: the member changes where it runs first. One that is so already
+/// changes nothing, and is not weighed.
+fn turns_to(ctx: &Ctx, row: &Routine, state: RoutineState) -> R<()> {
+    if row.state != state && matches!(state, RoutineState::On | RoutineState::Test) && row.runs_scripts() {
+        if let Err(why) = placements_serve(ctx, row)? {
+            return conflict(why);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn set_state(ctx: &mut Ctx, a: &OnRoutine, state: RoutineState, kind: EventKind) -> R<Output> {
     let mut row: Routine = ctx.need(a.routine.as_str())?;
     if row.state == state {
@@ -2097,13 +2130,7 @@ pub(crate) fn set_state(ctx: &mut Ctx, a: &OnRoutine, state: RoutineState, kind:
             reason: "it is already so".into(),
         });
     }
-    // A program is never turned on where it may no longer run: the member
-    // changes where it runs first.
-    if matches!(state, RoutineState::On | RoutineState::Test) && row.runs_scripts() {
-        if let Err(why) = placements_serve(ctx, &row)? {
-            return conflict(why);
-        }
-    }
+    turns_to(ctx, &row, state)?;
     row.state = state;
     // Turned on or off by hand, its machine's stretch of failures starts
     // over: a later one is told afresh.
@@ -8091,6 +8118,85 @@ mod tests {
                 assert!(answer(ctx, &ids[0]).unwrap().to_string().contains("Retired is revoked"));
                 assert!(answer(ctx, &ids[1]).unwrap().to_string().contains("Cloud link is a provider's sandbox"));
                 assert!(answer(ctx, &ids[2]).unwrap().to_string().contains("Office mac does not serve this routine's work"));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A thread's command applied as the member, on his direct word or on the
+    /// turn he started, is refused as the thread's own is, by itself and with
+    /// no check in front of it: where a program may no longer run, by no name
+    /// and no id. The member's own is refused by name.
+    #[test]
+    fn a_program_is_refused_by_no_name_when_a_threads_command_is_applied_as_the_member() {
+        use super::super::plain::fleet::{self, Fleet};
+        use pill_proto::DirectAuth;
+
+        let mut fleet = Fleet::new();
+        let (launch, project, sealed) = (fleet.asker("Launch"), fleet.project("Launch"), fleet.project("Client A"));
+        let nodes = ["Studio", "Retired", "Cloud link"].map(|name| (name, fleet.machine(name)));
+        let place = fleet.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&nodes[0].1)).unwrap().id;
+        let id = fleet.made(
+            "routine.create",
+            json!({
+                "scope": { "kind": "project", "project": project },
+                "name": "Sweep",
+                "when": { "kind": "manual" },
+                "does": { "kind": "script", "script": { "kind": "argv", "program": "sweep" } },
+            }),
+        );
+        fleet.member_sends("routine.turn_off", json!({ "routine": id }));
+        let thread = launch.thread().unwrap().clone();
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+        let Actor::Member { member: owner } = member.clone() else { panic!("a member") };
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                // Kept since for sealed work, and once more as a place that
+                // is the hub's.
+                let mut kept: Place = ctx.need(place.as_str())?;
+                kept.name = "Studio".into();
+                kept.reach = Reach { projects: ProjectReach::Only { projects: vec![sealed.clone()] }, ..Reach::nowhere() };
+                ctx.put(&mut kept)?;
+                let pinned = nodes.iter().map(|(name, node)| (*name, RoutineRunsOn::Node { node: node.clone() }, false));
+                let at_place = [false, true].map(|hub| ("Studio", RoutineRunsOn::Place { place: place.clone() }, hub));
+                for (name, on, hub) in pinned.chain(at_place) {
+                    if hub {
+                        kept.kind = PlaceKind::Hub;
+                        ctx.put(&mut kept)?;
+                    }
+                    let mut row: Routine = ctx.need(&id)?;
+                    let RoutineDoes::Script { runs_on, .. } = &mut row.does else { panic!("a script") };
+                    *runs_on = on.clone();
+                    ctx.put(&mut row)?;
+                    for state in [RoutineState::On, RoutineState::Test] {
+                        let mut refused = |actor: &Actor, directed: bool, in_turn: bool| -> R<String> {
+                            ctx.actor = actor.clone();
+                            ctx.directed = directed.then(|| (thread.clone(), DirectAuth::of(owner.clone(), &thread)));
+                            ctx.in_turn = in_turn.then(|| thread.clone());
+                            let out = turns_to(ctx, &row, state);
+                            (ctx.directed, ctx.in_turn) = (None, None);
+                            match out {
+                                Err(Stop::No(Rejected::Conflict { reason })) => Ok(reason),
+                                Err(Stop::No(why)) => panic!("{name}: {why:?}"),
+                                Err(other) => Err(other),
+                                Ok(()) => panic!("{name}, {on:?}: turned to {state:?}"),
+                            }
+                        };
+                        let as_thread = refused(&launch, false, false)?;
+                        assert_eq!(as_thread, format!("its script no longer runs where it may: {PINNED_NOWHERE}"), "{name}");
+                        assert_eq!(refused(&member, true, false)?, as_thread, "{name}, on his word");
+                        assert_eq!(refused(&member, false, true)?, as_thread, "{name}, on his turn");
+                        let as_member = refused(&member, false, false)?;
+                        let why = match name {
+                            "Retired" => "Retired is revoked",
+                            "Cloud link" => "Cloud link is a provider's sandbox",
+                            _ if hub => "Studio is the hub: a script runs on a node",
+                            _ => "Studio does not serve this routine's work",
+                        };
+                        assert!(as_member.contains(why), "{name}: {as_member}");
+                    }
+                }
                 Ok(())
             })
             .unwrap();

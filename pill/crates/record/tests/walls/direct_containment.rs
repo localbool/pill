@@ -2783,7 +2783,10 @@ fn a_handoff_that_changes_nothing_lets_go_of_nothing() {
 
 /// A routine is weighed by where its thread's machine is to the thread that
 /// makes it, not to its scope: one of the project a machine is kept to, sent
-/// there by a target, a place or a thread of that project's, is asked.
+/// there by a place or a thread of that project's, is asked. One that names
+/// the machine itself, as its target, is refused as naming one that is not
+/// there: the thread is not told of it, so the member is never asked to say
+/// yes to a machine his ask could not name.
 #[test]
 fn a_routine_sent_to_a_machine_kept_to_another_project_is_asked() {
     let mut r = rig(On::Cloud, Machine::Limited, true, false);
@@ -2802,7 +2805,7 @@ fn a_routine_sent_to_a_machine_kept_to_another_project_is_asked() {
     let into = |thread: &ThreadId| json!({ "kind": "thread", "thread": thread });
     r.applies("naming no machine", made(&other, "Theirs", anew(), json!({})));
     r.applies("a thread in a sandbox", made(&other, "Theirs, boxed", into(&boxed), json!({})));
-    r.asks("at a target", made(&other, "At a target", anew(), json!({ "target": format!("node:{mac}") })));
+    r.not_there("at a target", made(&other, "At a target", anew(), json!({ "target": format!("node:{mac}") })));
     r.asks("at a place", made(&other, "At a place", anew(), json!({ "place": r.mac_place })));
     r.asks("a thread there", made(&other, "In a thread", into(&there), json!({})));
 }

@@ -1172,8 +1172,9 @@ fn an_ask_about_a_routine_names_the_machine_its_threads_run_on_and_never_its_id(
 /// A thread's own `routine.create` or `routine.update` that touches no
 /// program is asked in plain words: where its threads run is said there by
 /// the machine's name, never by its id. A machine kept for a sealed
-/// compartment, or not there at all, is only "a node": the thread that
-/// raised the ask reads it, and may send any id it likes.
+/// compartment is refused just as one not there at all is, and nothing is
+/// asked: the thread may send any id it likes and learns nothing by it, and
+/// the member is never asked to say yes to a machine his ask could not name.
 #[test]
 fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_never_its_id() {
     let mut w = World::new();
@@ -1196,9 +1197,6 @@ fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_neve
     for (n, (target, want)) in [
         (ExecTarget::Node { node: studio.clone() }, "target on Studio"),
         (ExecTarget::Vm { node: studio }, "target in the Isolated VM on Studio"),
-        (ExecTarget::Node { node: cellar.clone() }, "target on a node"),
-        (ExecTarget::Vm { node: cellar }, "target in the Isolated VM on a node"),
-        (ExecTarget::Node { node: gone }, "target on a node"),
         (ExecTarget::SandboxAuto, "target in a sandbox, at each provider that runs threads in turn"),
     ]
     .into_iter()
@@ -1215,6 +1213,26 @@ fn an_ask_to_make_or_change_a_routine_with_no_program_names_its_machine_and_neve
             for words in [&ask.title, before, after, &blocks] {
                 assert!(!words.contains(NodeId::PREFIX) && !words.contains("Vault cellar"), "{words}");
             }
+        }
+    }
+
+    for (n, target) in [
+        ExecTarget::Node { node: cellar.clone() },
+        ExecTarget::Vm { node: cellar },
+        ExecTarget::Node { node: gone.clone() },
+        ExecTarget::Vm { node: gone },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let missing = Rejected::NotFound { row: RowRef::new(RowKind::Node, target.node().unwrap().as_str()) };
+        let settings = RoutineSettings { target: Some(target.clone()), ..RoutineSettings::default() };
+        let mut fresh = create(in_project(&ops), &format!("Kept digest {n}"), hourly(), turn("Write the digest."), None);
+        fresh.settings = settings.clone();
+        for command in [Command::RoutineUpdate(RoutineUpdate { settings: Some(settings), ..update(&id) }), Command::RoutineCreate(fresh)] {
+            let asks = w.store.all::<Ask>().unwrap().len();
+            assert_eq!(w.refused(World::agent(&hive), command), missing, "{target:?}");
+            assert_eq!(w.store.all::<Ask>().unwrap().len(), asks, "{target:?}: nothing is asked");
         }
     }
 }
