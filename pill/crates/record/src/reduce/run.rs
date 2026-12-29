@@ -3487,11 +3487,12 @@ pub(crate) fn thread_snooze(ctx: &mut Ctx, a: &ThreadSnooze) -> R<Output> {
 /// conflict (it ended before the wait was set: a race, not a mistake): it
 /// is reported at once, or with the rest when it waits for all. Only one
 /// that never ran and is not about to is refused. `wake_on_blocked` also
-/// wakes it when one it waits on raises an ask, is stuck or fails;
-/// `timeout_ms` has the hub wake it with where each stands once that much
-/// time has passed. The rules of any command that changes a thread
-/// ([`may_manage_thread`]): a thread the caller may not see, and a helper
-/// named that it may not see, read as no thread at all.
+/// wakes it when one it waits on raises an ask that holds it up (a blocking
+/// one, or its harness's own), is stuck or fails; `timeout_ms` has the hub
+/// wake it with where each stands once that much time has passed. The
+/// rules of any command that changes a thread ([`may_manage_thread`]): a
+/// thread the caller may not see, and a helper named that it may not see,
+/// read as no thread at all.
 pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Output> {
     by_member_hub_or_thread(ctx, "thread.wait_helpers")?;
     let target = match (&a.thread, &ctx.actor) {
@@ -3861,13 +3862,14 @@ struct Block {
     why: String,
 }
 
-/// How a thread is blocked now, oldest ask first: each open ask it raised
-/// that blocks it (with `any_ask`, each open ask it raised), then each item
-/// it holds said to be stuck.
+/// How a thread is blocked now, oldest ask first: each open ask that holds
+/// it up (a blocking one, or its harness's own, which the turn that asked
+/// waits on though never marked blocking; with `any_ask`, each open ask of
+/// its), then each item it holds said to be stuck.
 fn blocks_of(ctx: &Ctx, thread: &ThreadId, any_ask: bool) -> R<Vec<Block>> {
     let id = [Sql::Text(thread.to_string())];
     let mut asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &id)?;
-    asks.retain(|ask| any_ask || ask.blocking);
+    asks.retain(|ask| any_ask || ask.blocking || ask.from == AskFrom::Harness);
     asks.sort_by(|a, b| a.id.cmp(&b.id));
     let mut blocks: Vec<Block> = asks
         .into_iter()

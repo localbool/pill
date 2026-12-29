@@ -15,7 +15,9 @@
 //!   helper of its own that ends wakes it, waited on by name or not;
 //!   cleared, it is settled and archived as any thread is.
 //! - An open ask keeps a helper waited on only when it blocks it: one that
-//!   ends its turn with a non-blocking ask still open has settled.
+//!   ends its turn with a non-blocking ask still open has settled. Under
+//!   `wake_on_blocked`, its harness's own ask is a block too, though never
+//!   marked blocking: the turn that asked waits on it.
 //! - `thread.wait_helpers` is held to the rules of any command that changes
 //!   a thread; a helper it names that the caller may not see reads as no
 //!   thread, one that is no helper of it is refused.
@@ -96,7 +98,10 @@ struct Shop {
 /// One workhorse at a time, three scouts at a time, on a machine with room
 /// for all.
 fn shop() -> Shop {
-    let mut w = World::new();
+    shop_in(World::new())
+}
+
+fn shop_in(mut w: World) -> Shop {
     w.place("The office machine", 8);
     let launch = w.project("Spring launch");
     let workhorse = w.role("workhorse", |role| role.at_once = Some(1));
@@ -2894,4 +2899,90 @@ fn an_answer_after_the_helper_settled_wakes_it_and_never_its_parent_again() {
     assert!(events_of(&again.events, EventKind::ThreadResumeQueued).is_empty(), "{:?}", again.events);
     assert!(told(&s.w, &s.first).is_empty(), "{:?}", told(&s.w, &s.first));
     assert_eq!(row(&s.w, &s.first).state, ThreadState::Warm);
+}
+
+/// The ask of `thread`'s own harness, mid-turn: the hub raises it for the
+/// thread, never marked blocking.
+fn harness_asks(w: &mut World, thread: &ThreadId) -> AskId {
+    w.hub(command(
+        "ask.raise",
+        json!({
+            "thread": thread,
+            "title": "Approve command",
+            "blocking": false,
+            "parts": [{ "kind": "text", "question": "It wants to run `make clean`. Allow it?" }]
+        }),
+    ))
+    .unwrap();
+    let ask = w.store.all::<Ask>().unwrap().into_iter().find(|ask| ask.thread.as_ref() == Some(thread) && ask.from == AskFrom::Harness).expect("its harness's ask");
+    assert!(!ask.blocking && ask.state == AskState::Open, "the premise: {ask:?}");
+    ask.id
+}
+
+/// Set under `wake_on_blocked` on a helper whose turn already stands still
+/// on its harness's ask, the wait tells of it at once, and once: set again,
+/// it tells nothing more. An ask the helper raised that does not block it
+/// is never told.
+#[test]
+fn a_wait_set_on_a_helper_its_harness_holds_up_tells_of_that_ask_once() {
+    let mut s = shop();
+    assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+    let errand = started_errand(&mut s, "The audit");
+    let open = raises_ask(&mut s.w, &errand, false);
+    let wait = || wait_helpers(json!({ "helpers": [errand], "wake_on_blocked": true }));
+    s.w.ok(World::agent(&s.first), wait());
+    assert!(told(&s.w, &s.first).is_empty(), "an ask that blocks nothing: {:?}", told(&s.w, &s.first));
+
+    let asked = harness_asks(&mut s.w, &errand);
+    for _ in 0..2 {
+        s.w.ok(World::agent(&s.first), wait());
+        let text = said(&s.w, &s.first);
+        assert_eq!(text.matches("is blocked").count(), 1, "told once: {text}");
+        assert!(text.contains(asked.as_str()) && !text.contains(open.as_str()), "{text}");
+        let parent = row(&s.w, &s.first);
+        assert_eq!(parent.helper_blocks_told, vec![format!("ask:{asked}")]);
+        assert_eq!(parent.waits_on_helpers, vec![errand.clone()], "still waited on");
+    }
+}
+
+/// The folder of a record kept on disk, removed with its test.
+struct Folder(std::path::PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A helper at rest with nothing out but a non-blocking ask, still joined
+/// because nothing told the record its other work went (its wake is gone
+/// behind the record's back), as one joined before such an ask stopped
+/// counting is: the wait's time out reports it finished and lets it go,
+/// its ask left open, and the parent waits on the other alone.
+#[test]
+fn a_timed_out_wait_lets_go_of_a_helper_with_only_a_non_blocking_ask_open() {
+    let folder = Folder(std::env::temp_dir().join(format!("pill-helper-wait-timed-out-ask-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("record.db");
+    let mut s = shop_in(World::with(SqliteStore::open(&path).unwrap()));
+    let [errand, slow] = parked_on_errands(&mut s, ["The audit", "The benchmark"], json!({ "mode": "all", "timeout_ms": 60_000 }));
+    let ask = raises_ask(&mut s.w, &errand, false);
+    wakes_later(&mut s.w, &errand);
+    ended(&mut s.w, &errand);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let gone = conn.execute("UPDATE r_wake SET state = 'cancelled', body = json_set(body, '$.state', 'cancelled') WHERE state = 'pending'", []).unwrap();
+    drop(conn);
+    assert_eq!(gone, 1, "the premise: its wake went");
+    assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone(), slow.clone()], "the premise: still joined");
+
+    let due = wait_times_out(&mut s.w, &s.first);
+    assert_eq!(due.output, Output::Done);
+    let text = said(&s.w, &s.first);
+    assert!(text.contains(&format!("\u{201c}The audit\u{201d} ({errand}) finished")), "{text}");
+    assert!(text.contains("timed out with 1 still not settled") && text.contains(slow.as_str()), "{text}");
+    let parent = row(&s.w, &s.first);
+    assert_eq!(parent.waits_on_helpers, vec![slow.clone()], "waits on the other alone");
+    assert!(parent.helper_turns_told.contains(&last_turn(&s.w, &errand)));
+    assert!(ask_open(&s.w, &ask), "the ask still waits for its answer");
 }
