@@ -2247,6 +2247,10 @@ pub(crate) mod test_node {
             std::fs::create_dir_all(at.join("tmp")).unwrap();
             std::fs::write(at.join("overlay.img"), b"").unwrap();
             let meta = json!({ "id": id, "key": thread.as_str(), "compartment": null, "label": "a", "folder": self.work(), "started_at": 1, "driver": null });
+            // Its turn kept the thread in first.
+            let kept = self.data().join("vm").join("isolated");
+            std::fs::create_dir_all(&kept).unwrap();
+            std::fs::write(kept.join(thread.as_str()), b"1").unwrap();
             crate::vm::image::write_meta(&self.data(), id, meta.to_string().as_bytes()).unwrap();
         }
     }

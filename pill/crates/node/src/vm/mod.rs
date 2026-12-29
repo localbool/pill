@@ -185,6 +185,9 @@ struct Vm {
     /// copy at a time. Whoever waits for it may hold `slot`; who has it never waits
     /// for that. No command it runs is counted for it (`running`).
     keeping: tokio::sync::Mutex<()>,
+    /// Held while what it is is written to disk ([`VmManager::keep_meta`]), which may
+    /// take a while: `meta` is not, for whoever looks at the VMs waits for that.
+    writing: Mutex<()>,
 }
 
 impl Vm {
@@ -378,6 +381,9 @@ pub struct VmManager {
     /// VMs stopped whose folders could not be removed yet: tried again now
     /// and then ([`VmManager::remove_leftovers`]).
     unremoved: Mutex<std::collections::BTreeSet<String>>,
+    /// The VMs whose record could not be read as the node started: none of `vms`, and
+    /// their folders are there still ([`VmManager::load_instances`]).
+    unread: Mutex<Vec<String>>,
     /// Held while settings are taken: each is taken whole, to its last VM
     /// stopped, before the next ([`VmManager::configure`]).
     configuring: tokio::sync::Mutex<()>,
@@ -1044,6 +1050,10 @@ fn quoted(path: &Path) -> String {
 /// What is kept in `<data>/vm/` of the threads that run in an Isolated VM: a
 /// file for each, named by its id ([`VmManager::keep_in`]).
 const KEPT_IN: &str = "isolated";
+/// A file there while [`KEPT_IN`] may not name every thread that is kept in: all of it
+/// was gone, and not each thread with a VM is known to be in it again
+/// ([`VmManager::kept_in_is_whole`]).
+const KEPT_IN_LOST: &str = "isolated-lost";
 
 /// The threads kept in an Isolated VM on the node whose folder is `data`, read
 /// at once and with no node running: as [`VmManager::is_kept_in`] says of each.
@@ -1078,14 +1088,14 @@ enum NoMeta {
     Unread(std::io::Error),
 }
 
-/// [`sessions::take`], out of the folder of a VM that is about to go. As with that
+/// `take` ([`sessions::take`]), out of the folder of a VM that is about to go. As with that
 /// folder ([`REMOVE_WITHIN`]), asked again for a while: Windows moves no folder a
 /// process just killed still has a file of open. It may wait.
-fn take_in_time(tmp: &Path, store: &Path) -> std::io::Result<usize> {
+fn take_in_time(take: impl Fn() -> std::io::Result<usize>) -> std::io::Result<usize> {
     let until = std::time::Instant::now() + REMOVE_WITHIN;
     let mut backoff = driver::Backoff::new();
     loop {
-        match sessions::take(tmp, store) {
+        match take() {
             Err(_) if cfg!(windows) && std::time::Instant::now() < until => std::thread::sleep(backoff.delay()),
             taken => return taken,
         }
@@ -1129,6 +1139,7 @@ impl VmManager {
             for_check: AtomicBool::new(false),
             new_launchers: AtomicBool::new(false),
             unremoved: Mutex::default(),
+            unread: Mutex::default(),
             configuring: tokio::sync::Mutex::new(()),
             assigning: Mutex::new(()),
             me: me.clone(),
@@ -1345,9 +1356,8 @@ impl VmManager {
             // Not there when it was given (or a VM from before this was kept):
             // where it leads the first time it is shared is its place.
             None => {
-                let mut meta = vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                meta.resolved = Some(now.clone());
-                self.keep_meta(vm, &meta);
+                vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner).resolved = Some(now.clone());
+                self.keep_meta(vm);
                 Ok(Some(now))
             }
         }
@@ -1445,13 +1455,19 @@ impl VmManager {
         image::write_meta(&self.data, &meta.id, &serde_json::to_vec(meta)?)
     }
 
-    /// As [`VmManager::write_meta`], of `vm`, which goes on whatever comes of it.
-    /// Nothing of one being stopped for good: it is about to be forgotten.
-    fn keep_meta(&self, vm: &Vm, meta: &Meta) {
+    /// As [`VmManager::write_meta`], of what `vm` is by now, and `vm` goes on whatever
+    /// comes of it. Whoever changed `Vm::meta` calls it once it let go of that. One
+    /// write at a time, each of what the VM is as it begins, so the last is never of
+    /// an earlier change. Nothing of a VM being stopped for good: it is about to be
+    /// forgotten.
+    fn keep_meta(&self, vm: &Vm) {
+        let _one = vm.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (Asked with that held: whoever stops it waits for a write begun before.)
         if vm.is_stopping() {
             return;
         }
-        if let Err(err) = self.write_meta(meta) {
+        let meta = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Err(err) = self.write_meta(&meta) {
             tracing::warn!(vm = %meta.id, error = %err, "what a VM is could not be kept: the node's next run has it as it was before");
         }
     }
@@ -1500,7 +1516,10 @@ impl VmManager {
             match self.kept_meta(id) {
                 Ok(meta) => found.push((meta, dir)),
                 Err(NoMeta::Nobodys(why)) => nobodys.push((id.to_owned(), dir, why)),
-                Err(NoMeta::Unread(err)) => tracing::warn!(vm = id, error = %err, "what a VM is could not be read now: not loaded, and left for the node's next start"),
+                Err(NoMeta::Unread(err)) => {
+                    tracing::warn!(vm = id, error = %err, "what a VM is could not be read now: not loaded, and left for the node's next start");
+                    self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(id.to_owned());
+                }
             }
         }
         // (Every shell is read for it: only where one is asked about.)
@@ -1509,26 +1528,42 @@ impl VmManager {
             tracing::warn!(vm = id, why, "a VM's folder that nothing trusted says what it is: removed");
             if let Some([key]) = shims.get(&id).map(Vec::as_slice)
                 && !found.iter().any(|(meta, _)| meta.key == *key)
+                && self.is_kept_in(key)
             {
-                self.keep_sessions_of(key, &dir);
+                self.keep_sessions_of(key, &dir, None);
             }
             self.remove_now_or_later(&id);
         }
         image::sweep_meta(&self.data);
-        // A thread has one VM, the last it was given: an earlier one is there still
-        // where the node ended as it was removed, and goes now: left, it would be the
-        // thread's again once the last is gone. (The thread's shell and its sessions
-        // are the last one's.)
-        found.sort_by(|(a, _), (b, _)| (b.started_at, &b.id).cmp(&(a.started_at, &a.id)));
-        let mut threads = HashSet::new();
+        // A thread let out, or removed, while what its VM is could not be read has that
+        // VM no more, and nothing of what it ran there ([`VmManager::let_out`]). A
+        // thread is kept in, on disk, before it has a VM: one that is not was let out.
+        // Where what says so may not name them all, each is kept in again, below.
+        let mut all_kept_in = self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty();
+        let known = self.kept_in_is_whole(!found.is_empty() || !all_kept_in);
         found.retain(|(meta, _)| {
-            let last = threads.insert(meta.key.clone());
-            if !last {
-                tracing::warn!(vm = %meta.id, thread = %meta.key, "a thread has a later VM than this one: removed");
+            let kept = !known || self.is_kept_in(&meta.key);
+            if !kept {
+                tracing::warn!(vm = %meta.id, thread = %meta.key, "a VM's thread no longer runs in one: removed");
                 self.remove_now_or_later(&meta.id);
             }
-            last
+            kept
         });
+        // A thread has one VM, the last it was given: an earlier one is there still
+        // where the node ended as it was removed, or could not read what it is as it
+        // last started, and goes now: left, it would be the thread's again once the
+        // last is gone. (The thread's shell is the last one's.)
+        found.sort_by(|(a, _), (b, _)| (b.started_at, &b.id).cmp(&(a.started_at, &a.id)));
+        let mut threads = HashSet::new();
+        let (found, earlier): (Vec<_>, Vec<_>) = found.into_iter().partition(|(meta, _)| threads.insert(meta.key.clone()));
+        // The latest first: of each harness's sessions the latest are kept, and those of
+        // an earlier VM go with it. The last VM is given what is kept, below.
+        for (meta, dir) in earlier {
+            tracing::warn!(vm = %meta.id, thread = %meta.key, "a thread has a later VM than this one: removed");
+            let last = found.iter().find(|(last, _)| last.key == meta.key).map(|(_, dir)| dir.as_path());
+            self.keep_sessions_of(&meta.key, &dir, last);
+            self.remove_now_or_later(&meta.id);
+        }
         let image = image::find(&self.data).ok().map(|image| BootedImage::of(&image));
         let mut vms = self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (mut meta, dir) in found {
@@ -1546,7 +1581,9 @@ impl VmManager {
             // Its thread is isolated (kept so by itself only since #55810),
             // and nothing of it runs yet: the node only starts.
             // Its shell was in the VM's folder then.
-            if let Err(err) = self.keep_in(&meta.key).and_then(|_| self.settle_in(&meta.key)).and_then(|()| self.write_shim(&meta.key, &meta.id)) {
+            let kept_in = self.keep_in(&meta.key).and_then(|_| self.settle_in(&meta.key));
+            all_kept_in &= kept_in.is_ok();
+            if let Err(err) = kept_in.and_then(|()| self.write_shim(&meta.key, &meta.id)) {
                 tracing::warn!(vm = %meta.id, "that a VM's thread is isolated could not be kept: {err}");
             }
             // A node that ended as it stopped this one had taken them out. (On this
@@ -1554,6 +1591,51 @@ impl VmManager {
             self.give_sessions(&meta.key, &dir);
             vms.insert(meta.id.clone(), Arc::new(Self::vm(meta, dir, 0)));
         }
+        if all_kept_in && let Err(err) = self.kept_in_is_whole_again() {
+            tracing::warn!(error = %err, "that every thread with a VM is kept in again could not be kept: the node's next start does so once more");
+        }
+    }
+
+    /// Whether [`KEPT_IN`] names every thread that is kept in, so that one it does not
+    /// name was let out. Not where it is gone; nor from then on, though a thread kept in
+    /// makes it anew, until every VM there was has been read and its thread kept in
+    /// again: a start cut short, or a VM not read, leaves that to the next. Nor through
+    /// a link, which is none of the node's. `any`: there are VMs.
+    fn kept_in_is_whole(&self, any: bool) -> bool {
+        let vm = self.data.join("vm");
+        let gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+        if !std::fs::symlink_metadata(vm.join(KEPT_IN_LOST)).is_err_and(|err| gone(&err)) {
+            return false;
+        }
+        match std::fs::symlink_metadata(vm.join(KEPT_IN)) {
+            Ok(kept) => kept.is_dir(),
+            Err(err) => {
+                // On disk before the first thread is kept in again.
+                if any
+                    && gone(&err)
+                    && let Err(err) = std::fs::File::create(vm.join(KEPT_IN_LOST)).and_then(|file| file.sync_all()).and_then(|()| pill_platform::sealed_root::sync_dir(&vm))
+                {
+                    tracing::warn!(error = %err, "that which threads are isolated was lost could not be kept");
+                }
+                false
+            }
+        }
+    }
+
+    /// [`KEPT_IN`] names every thread with a VM, on disk, from now on.
+    fn kept_in_is_whole_again(&self) -> std::io::Result<()> {
+        let vm = self.data.join("vm");
+        let lost = vm.join(KEPT_IN_LOST);
+        if std::fs::symlink_metadata(&lost).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(());
+        }
+        match pill_platform::sealed_root::sync_dir(&vm.join(KEPT_IN)) {
+            // No thread has a VM any more.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            synced => synced?,
+        }
+        pill_platform::sealed_root::sync_dir(&vm)?;
+        std::fs::remove_file(lost)
     }
 
     fn vm(meta: Meta, dir: PathBuf, now: u64) -> Vm {
@@ -1570,6 +1652,7 @@ impl VmManager {
             allocated_memory_mb: AtomicU32::new(0),
             allocated_cpus: AtomicU32::new(0),
             keeping: tokio::sync::Mutex::new(()),
+            writing: Mutex::new(()),
         }
     }
 
@@ -2014,12 +2097,16 @@ impl VmManager {
 
     /// Moves the harness sessions in `dir`, the folder of a VM of thread `key` that
     /// is about to go, to where its next VM is given them, as
-    /// [`VmManager::take_sessions`] does. (On this thread: the node only starts.)
-    fn keep_sessions_of(&self, key: &str, dir: &Path) {
-        if !self.is_kept_in(key) {
-            return;
-        }
-        match self.sessions_at(key).and_then(|store| take_in_time(&dir.join("tmp"), &store)) {
+    /// [`VmManager::take_sessions`] does. Where the thread has a later VM, in the folder
+    /// `last`, only what is neither there nor kept already. (On this thread: the node
+    /// only starts.)
+    fn keep_sessions_of(&self, key: &str, dir: &Path, last: Option<&Path>) {
+        let tmp = dir.join("tmp");
+        let take = |store: &Path| match last {
+            Some(last) => sessions::take_missing(&tmp, store, &last.join("tmp")),
+            None => sessions::take(&tmp, store),
+        };
+        match self.sessions_at(key).and_then(|store| take_in_time(|| take(&store))) {
             Ok(0) => {}
             Ok(folders) => tracing::info!(thread = key, folders, "the harness sessions in a VM's folder that goes are kept for its thread's next"),
             Err(err) => tracing::warn!(thread = key, error = %err, "a thread's harness sessions could not all be kept as its VM's folder goes"),
@@ -2137,7 +2224,7 @@ impl VmManager {
         // On a thread that may wait: Windows has each folder asked for again a
         // while, and every VM may be stopping at once.
         let (tmp, to) = (vm.dir.join("tmp"), store.clone());
-        let taken = tokio::task::spawn_blocking(move || take_in_time(&tmp, &to)).await;
+        let taken = tokio::task::spawn_blocking(move || take_in_time(|| sessions::take(&tmp, &to))).await;
         if let Err(err) = taken.unwrap_or_else(|err| Err(std::io::Error::other(err))) {
             tracing::warn!(thread = key, error = %err, "a thread's harness sessions could not be kept as its VM stopped: its harness starts afresh in the next");
         }
@@ -2159,6 +2246,18 @@ impl VmManager {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
             _ => {}
         }
+        // Nor a VM of its that could not be read as the node started, where it can be
+        // now: else it goes as the node next starts, if the thread is out still.
+        self.unread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| match self.kept_meta(id) {
+            Ok(meta) if meta.key == key => {
+                tracing::info!(vm = id, thread = key, "a VM that could not be read as the node started goes with its thread let out");
+                self.remove_now_or_later(id);
+                false
+            }
+            // Nobody's by now: no thread's to go with, and the next start removes it.
+            Err(NoMeta::Nobodys(_)) => false,
+            Ok(_) | Err(NoMeta::Unread(_)) => true,
+        });
         if let Some(dir) = self.shim_at(key)?.parent() {
             let _ = at::remove_tree(dir);
         }
@@ -2216,6 +2315,11 @@ impl VmManager {
 
     /// The VM a thread's commands run in from now on, made (not booted)
     /// if it has none. Its id.
+    ///
+    /// The thread is kept in first ([`VmManager::keep_in`]), by whoever asks: a VM
+    /// whose thread is not is taken for one let out, and goes with all that is in it
+    /// as the node next starts ([`VmManager::load_instances`]). Only `vm check` asks
+    /// without, for threads of its own that are to leave nothing behind.
     pub fn assign(&self, isolation: &Isolation, folder: &Path) -> Result<String, String> {
         self.usable()?;
         // Where it leads, once it is there to look at.
@@ -2245,11 +2349,11 @@ impl VmManager {
                     // network at the next command (`wake`).
                     meta.folder = folder.to_owned();
                     meta.network = isolation.network;
-                    self.keep_meta(&vm, &meta);
                 }
                 (meta.id.clone(), changed)
             };
             if changed {
+                self.keep_meta(&vm);
                 self.told();
             }
             // Each isolated turn assigns its VM as it starts: one asleep is
@@ -2618,16 +2722,20 @@ impl VmManager {
                 }
                 self.metrics.last_wake_ms.store(wake_ms.saturating_add(1), Ordering::SeqCst);
                 tracing::info!(vm = %spec.id, restored, wake_ms, pool_hit = false, prewarm = room == Room::SpareOnly, memory_mb, cpus, driver = ?kind, "a VM is up");
-                {
+                let changed = {
                     let mut meta = vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let booted = if spec.network.is_some() { self.network_of(&meta) } else { VmNetwork::OFF };
-                    if meta.driver != Some(kind) || meta.booted_network != Some(booted) || meta.booted_harnesses != harnesses || meta.booted_image != image {
+                    let changed = meta.driver != Some(kind) || meta.booted_network != Some(booted) || meta.booted_harnesses != harnesses || meta.booted_image != image;
+                    if changed {
                         meta.driver = Some(kind);
                         meta.booted_network = Some(booted);
                         meta.booted_harnesses = harnesses;
                         meta.booted_image = image;
-                        self.keep_meta(vm, &meta);
                     }
+                    changed
+                };
+                if changed {
+                    self.keep_meta(vm);
                 }
                 *slot = Some(running);
                 vm.ballooned.store(false, Ordering::SeqCst);
@@ -2708,7 +2816,7 @@ impl VmManager {
         self.told();
         // Whoever began to keep what it is before that is done first: it would be
         // kept again after it is forgotten. Nobody begins now ([`VmManager::keep_meta`]).
-        drop(vm.meta.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop(vm.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let mut slot = vm.slot.lock().await;
         vm.set(VmState::Stopping);
         if let Some(running) = slot.take() {
@@ -4035,6 +4143,13 @@ mod share_tests {
         }
     }
 
+    /// Thread `key`, kept in as a turn keeps it before it is given a VM.
+    fn kept_in(w: &World, key: &str) {
+        let kept = w.data.join("vm").join(KEPT_IN);
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(key), b"1").unwrap();
+    }
+
     /// VM `id` of thread `key`, as an earlier run of the node left it.
     fn left(w: &World, id: &str, key: &str, started_at: u64) -> Meta {
         let meta = Meta {
@@ -4052,6 +4167,7 @@ mod share_tests {
             booted_image: None,
         };
         std::fs::create_dir_all(image::instances_dir(&w.data).join(id).join("tmp")).unwrap();
+        kept_in(w, key);
         image::write_meta(&w.data, id, &serde_json::to_vec(&meta).unwrap()).unwrap();
         meta
     }
@@ -4208,6 +4324,187 @@ mod share_tests {
         let again = manager(&w);
         assert_eq!(again.live_keys(), HashSet::from(["thr_a".to_owned()]));
         assert!(disk.exists() && again.unremoved.lock().unwrap().is_empty());
+        assert_eq!(*again.unread.lock().unwrap(), [id.as_str()]);
+        // Nor does a thread let out take it: it may be another's.
+        again.let_out("thr_b").unwrap();
+        assert!(disk.exists());
+        assert_eq!(*again.unread.lock().unwrap(), [id]);
+    }
+
+    /// The harness session `says` in folder `kept` of VM `id`'s.
+    fn has(w: &World, id: &str, kept: &str, says: &str) {
+        let at = image::instances_dir(&w.data).join(id).join("tmp").join(kept);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("s.jsonl"), says).unwrap();
+    }
+
+    /// A VM that could not be read as the node last started, and whose thread was
+    /// given another since, goes, and the thread keeps its harness sessions: each
+    /// harness's of the latest VM that has any, the thread's own VM first, and then
+    /// what was kept for that.
+    #[test]
+    fn a_thread_keeps_the_sessions_of_its_earlier_vms() {
+        let w = World::new();
+        for (id, started_at) in [("vm-2", 2), ("vm-3", 3), ("vm-1", 1)] {
+            left(&w, id, "thr_a", started_at);
+        }
+        for id in ["vm-1", "vm-2", "vm-3"] {
+            has(&w, id, sessions::PI, id);
+        }
+        for id in ["vm-1", "vm-2"] {
+            has(&w, id, sessions::CODEX, id);
+            has(&w, id, sessions::MUSE.kept, id);
+        }
+        has(&w, "vm-1", sessions::CLAUDE, "vm-1");
+        let store = w.data.join("vm").join(SESSIONS_DIR).join("thr_a").join(sessions::MUSE.kept);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join("s.jsonl"), "kept").unwrap();
+        // Another's is none of it.
+        left(&w, "vm-b", "thr_b", 1);
+        has(&w, "vm-b", sessions::CLAUDE, "vm-b");
+        let again = manager(&w);
+        assert_eq!((again.id_for("thr_a").as_deref(), again.id_for("thr_b").as_deref()), (Some("vm-3"), Some("vm-b")));
+        let of = |id: &str, kept: &str| std::fs::read_to_string(image::instances_dir(&w.data).join(id).join("tmp").join(kept).join("s.jsonl")).ok();
+        assert_eq!([sessions::PI, sessions::CODEX, sessions::MUSE.kept, sessions::CLAUDE].map(|kept| of("vm-3", kept)), ["vm-3", "vm-2", "kept", "vm-1"].map(|says| Some(says.to_owned())));
+        assert_eq!([sessions::CLAUDE, sessions::CODEX].map(|kept| of("vm-b", kept)), [Some("vm-b".to_owned()), None]);
+        for id in ["vm-1", "vm-2"] {
+            assert!(!image::instances_dir(&w.data).join(id).exists() && !image::meta_path(&w.data, id).exists(), "{id}");
+        }
+        assert!(again.unremoved.lock().unwrap().is_empty());
+        assert!(!again.sessions_at("thr_a").unwrap().exists(), "what a later VM's sessions replaced is left behind");
+    }
+
+    /// What is kept of a thread is later than what an earlier VM of its has, and stays
+    /// though its last VM cannot be given it.
+    #[test]
+    fn an_earlier_vms_sessions_replace_none_that_are_kept() {
+        let w = World::new();
+        for (id, started_at) in [("vm-1", 1), ("vm-2", 2), ("vm-3", 3)] {
+            left(&w, id, "thr_a", started_at);
+        }
+        for id in ["vm-1", "vm-2"] {
+            has(&w, id, sessions::CODEX, id);
+            has(&w, id, sessions::PI, id);
+        }
+        let store = w.data.join("vm").join(SESSIONS_DIR).join("thr_a");
+        std::fs::create_dir_all(store.join(sessions::CODEX)).unwrap();
+        std::fs::write(store.join(sessions::CODEX).join("s.jsonl"), "kept").unwrap();
+        let tmp = image::instances_dir(&w.data).join("vm-3").join("tmp");
+        std::fs::remove_dir(&tmp).unwrap();
+        let of = |at: &Path| [sessions::CODEX, sessions::PI].map(|kept| std::fs::read_to_string(at.join(kept).join("s.jsonl")).unwrap());
+        assert_eq!(manager(&w).id_for("thr_a").as_deref(), Some("vm-3"));
+        assert_eq!(of(&store), ["kept", "vm-2"]);
+        assert!(["vm-1", "vm-2"].iter().all(|id| !image::instances_dir(&w.data).join(id).exists()));
+        // It has them once it can be given them.
+        std::fs::create_dir(&tmp).unwrap();
+        manager(&w);
+        assert_eq!((of(&tmp), store.exists()), (["kept", "vm-2"].map(str::to_owned), false));
+    }
+
+    /// A thread let out, or removed, while what its VM is could not be read: the VM
+    /// goes then where it can be read by then, and else as the node next starts,
+    /// which neither keeps the thread in again nor keeps anything it ran there.
+    #[test]
+    fn a_vm_not_read_goes_once_its_thread_is_let_out() {
+        let there = |w: &World, id: &str| image::instances_dir(&w.data).join(id).exists() || image::meta_path(&w.data, id).exists();
+        for readable in [true, false] {
+            let w = World::new();
+            let node = manager(&w);
+            // As if neither had been read as it started.
+            for (id, key) in [("vm-a", "thr_a"), ("vm-b", "thr_b")] {
+                left(&w, id, key, 1);
+                has(&w, id, sessions::CODEX, id);
+                if readable {
+                    // (Nothing is kept of the other by now: it is not asked about again.)
+                    node.unread.lock().unwrap().extend([id.into(), format!("{id}-gone")]);
+                }
+            }
+            node.let_out("thr_a").unwrap();
+            assert_eq!((there(&w, "vm-a"), there(&w, "vm-b")), (!readable, true));
+            assert_eq!(*node.unread.lock().unwrap(), if readable { vec!["vm-b"] } else { vec![] });
+            let again = manager(&w);
+            assert_eq!(again.live_keys(), HashSet::from(["thr_b".to_owned()]));
+            assert!(!there(&w, "vm-a") && !again.is_kept_in("thr_a") && !again.shim_at("thr_a").unwrap().exists());
+            assert!(!again.sessions_at("thr_a").unwrap().exists() && again.unremoved.lock().unwrap().is_empty());
+        }
+    }
+
+    /// Where nothing at all is kept of which threads are kept in, none is known to be
+    /// let out: each with a VM is kept in again.
+    #[test]
+    fn threads_with_vms_are_kept_in_again_where_none_is_known_to_be() {
+        let w = World::new();
+        for (id, key, started_at) in [("vm-a", "thr_a", 1), ("vm-c", "thr_a", 2), ("vm-b", "thr_b", 1)] {
+            left(&w, id, key, started_at);
+        }
+        has(&w, "vm-a", sessions::CODEX, "vm-a");
+        std::fs::remove_dir_all(w.data.join("vm").join(KEPT_IN)).unwrap();
+        let again = manager(&w);
+        assert_eq!((again.id_for("thr_a").as_deref(), again.id_for("thr_b").as_deref()), (Some("vm-c"), Some("vm-b")));
+        assert!(again.is_kept_in("thr_a") && again.is_kept_in("thr_b"));
+        assert!(image::instances_dir(&w.data).join("vm-c").join("tmp").join(sessions::CODEX).exists());
+        // From then on it is known: a thread let out is out.
+        assert!(!w.data.join("vm").join(KEPT_IN_LOST).exists());
+        std::fs::remove_file(again.isolated_at("thr_b").unwrap()).unwrap();
+        assert_eq!(manager(&w).live_keys(), HashSet::from(["thr_a".to_owned()]));
+        // A node with no VM has lost nothing.
+        let none = World::new();
+        manager(&none);
+        assert!(!none.data.join("vm").join(KEPT_IN_LOST).exists());
+    }
+
+    /// Nor once some are kept in again and others not, for the node ended meanwhile.
+    #[test]
+    fn threads_are_kept_in_again_where_a_start_that_did_so_was_cut_short() {
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        left(&w, "vm-b", "thr_b", 1);
+        std::fs::remove_file(w.data.join("vm").join(KEPT_IN).join("thr_b")).unwrap();
+        std::fs::write(w.data.join("vm").join(KEPT_IN_LOST), "").unwrap();
+        let again = manager(&w);
+        assert_eq!(again.live_keys(), HashSet::from(["thr_a".to_owned(), "thr_b".to_owned()]));
+        assert!(again.is_kept_in("thr_b") && !w.data.join("vm").join(KEPT_IN_LOST).exists());
+    }
+
+    /// Nor while a VM is not read, whose thread is not known: that one is kept in again
+    /// by the start that reads it, though others were by the one before.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_not_read_as_the_others_were_kept_in_again_is_so_later() {
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        // (Not read, as in `a_vm_whose_record_cannot_be_read_now_is_left_as_it_is`.)
+        let unread = image::instances_dir(&w.data).join("v".repeat(253));
+        std::fs::create_dir_all(&unread).unwrap();
+        std::fs::remove_dir_all(w.data.join("vm").join(KEPT_IN)).unwrap();
+        for _ in 0..2 {
+            let again = manager(&w);
+            assert!(again.is_kept_in("thr_a"), "it runs in its VM meanwhile too");
+            assert!(w.data.join("vm").join(KEPT_IN_LOST).exists());
+        }
+        // It reads now, and is another's.
+        std::fs::remove_dir(&unread).unwrap();
+        left(&w, "vm-b", "thr_b", 1);
+        std::fs::remove_file(w.data.join("vm").join(KEPT_IN).join("thr_b")).unwrap();
+        let again = manager(&w);
+        assert_eq!(again.live_keys(), HashSet::from(["thr_a".to_owned(), "thr_b".to_owned()]));
+        assert!(again.is_kept_in("thr_b") && !w.data.join("vm").join(KEPT_IN_LOST).exists());
+    }
+
+    /// Nor where a link is in its place: what that leads to is not the node's word for
+    /// it that a thread was let out.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_who_is_kept_in_lets_nobody_out() {
+        let w = World::new();
+        left(&w, "vm-a", "thr_a", 1);
+        let (at, elsewhere) = (w.data.join("vm").join(KEPT_IN), w.at.join("elsewhere"));
+        std::fs::remove_dir_all(&at).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        link(&elsewhere, &at);
+        let again = manager(&w);
+        assert_eq!(again.live_keys(), HashSet::from(["thr_a".to_owned()]));
+        assert!(again.is_kept_in("thr_a"));
     }
 
     /// The VMs' folders on a disk that is not there as the node starts: what they
@@ -5236,8 +5533,9 @@ mod tests {
         running.lets.notify_one();
         let up = w.vm.by_id(UP).unwrap();
         let stop = {
-            // As `assign` has it, past its look at whether the VM is stopping.
-            let keeping = up.meta.read().unwrap();
+            // As `keep_meta` has it, past its look at whether the VM is stopping.
+            let _writing = up.writing.lock().unwrap();
+            let keeping = up.meta.read().unwrap().clone();
             let manager = w.vm.clone();
             let stop = tokio::spawn(async move { manager.stop_and_remove(UP, false).await });
             let by = std::time::Instant::now() + SOON;
@@ -5251,8 +5549,46 @@ mod tests {
             stop
         };
         assert!(tokio::time::timeout(SOON, stop).await.expect("in time").unwrap().unwrap());
-        w.vm.keep_meta(&up, &up.meta.read().unwrap());
+        w.vm.keep_meta(&up);
         assert!(!is_there(&w.vm) && !image::meta_path(w.vm.data(), UP).exists());
+    }
+
+    /// While what a VM is is written to a slow disk, the VMs are looked at and changed
+    /// all the same; and what is on disk in the end is the last change, though it was
+    /// made while an earlier one waited to be written.
+    #[tokio::test]
+    async fn a_slow_write_of_what_a_vm_is_holds_up_no_look_at_the_vms() {
+        let (w, id) = bootable(MockDriver::new()).await;
+        let up = w.vm.by_id(&id).unwrap();
+        let folder = w.vm.data().join("threads").join(KEY);
+        let labels = || w.vm.report().active.iter().map(|vm| vm.label.clone()).collect::<Vec<_>>();
+        let (said, told) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            // The disk is slow for as long as this is held.
+            let writing = up.writing.lock().unwrap();
+            for label in ["first", "second"] {
+                let (vm, folder) = (&w.vm, &folder);
+                threads.spawn(move || vm.assign(&Isolation { key: KEY.into(), compartment: None, label: label.into(), network: None }, folder).unwrap());
+                let (said, labels) = (said.clone(), &labels);
+                // On a thread of its own: held up, it fails this and does not hang it.
+                threads.spawn(move || {
+                    let by = std::time::Instant::now() + SOON;
+                    while labels() != [label] && std::time::Instant::now() < by {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    let _ = said.send(labels());
+                });
+                let seen = told.recv_timeout(SOON * 2);
+                if seen.as_deref().ok() != Some(&[label.to_owned()][..]) {
+                    drop(writing);
+                    panic!("held up by the write: {seen:?}");
+                }
+            }
+            assert_eq!(w.vm.kept_meta(&id).ok().unwrap().label, "", "it is not written yet");
+            drop(writing);
+        });
+        assert_eq!(w.vm.kept_meta(&id).ok().unwrap(), *up.meta.read().unwrap());
+        assert_eq!(labels(), ["second"]);
     }
 
     /// A VM that could not be made whole leaves nothing a later start would take for

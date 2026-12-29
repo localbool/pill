@@ -192,11 +192,35 @@ impl Patience {
 /// one's is there, and stays where that cannot be moved. One folder that cannot
 /// be moved keeps none of the others back. It may wait ([`Patience`]).
 pub fn take(tmp: &Path, store: &Path) -> io::Result<usize> {
+    take_where(tmp, store, |_, _| Ok(true))
+}
+
+/// As [`take`], of a VM before the thread's last one, whose scratch folder is
+/// `last`: only what neither that VM nor `store` has any of. What either has is
+/// later, and stays as it is. Of several such VMs, the latest is asked first.
+pub fn take_missing(tmp: &Path, store: &Path, last: &Path) -> io::Result<usize> {
+    // (What the last VM has that cannot be told is kept: there is no other time to.)
+    let last = open(last).unwrap_or_default();
+    take_where(tmp, store, |name, patience| {
+        if last.as_ref().is_some_and(|last| has(last, name).unwrap_or(false)) {
+            return Ok(false);
+        }
+        let Some(kept) = open(store)? else { return Ok(true) };
+        put_back(&kept, store, name, patience)?;
+        Ok(!holds_any(&kept, name.as_ref())?)
+    })
+}
+
+/// [`take`], of the folders `wanted` says.
+fn take_where(tmp: &Path, store: &Path, wanted: impl Fn(&str, Patience) -> io::Result<bool>) -> io::Result<usize> {
     let Some(from) = open(tmp)? else { return Ok(0) };
     let patience = Patience::new();
     let (mut moved, mut failed) = (0, None);
     for name in KEPT {
-        match mend(&from, name, patience).and_then(|()| holds_any(&from, name.as_ref())).and_then(|any| if any { take_one(&from, store, name, patience) } else { Ok(false) }) {
+        let taken = mend(&from, name, patience)
+            .and_then(|()| Ok(holds_any(&from, name.as_ref())? && wanted(name, patience)?))
+            .and_then(|takes| if takes { take_one(&from, store, name, patience) } else { Ok(false) });
+        match taken {
             Ok(taken) => moved += usize::from(taken),
             Err(err) => failed = failed.or(Some(err)),
         }
@@ -245,6 +269,12 @@ fn mend(from: &at::Dir, name: &str, patience: Patience) -> io::Result<()> {
     if !there(from, name)? && holds_any(from, aside.as_ref())? { rename(from, &aside, from, name, patience) } else { Ok(()) }
 }
 
+/// Whether the VM whose scratch folder is `dir` has a folder `name`, if only as what
+/// a copy in the guest that was cut short set aside: the guest puts that back itself.
+fn has(dir: &at::Dir, name: &str) -> io::Result<bool> {
+    Ok(there(dir, name)? || holds_any(dir, format!("{ASIDE}{name}").as_ref())?)
+}
+
 /// Puts right what a [`take`] cut short left: what it had set aside is `name`
 /// again, or goes where the later one's came. One that will not go is in nobody's
 /// way: it is asked again the next time, and goes with the thread's folder.
@@ -286,7 +316,7 @@ pub fn give(store: &Path, tmp: &Path) -> io::Result<usize> {
 
 fn give_one(from: &at::Dir, store: &Path, to: &at::Dir, name: &str, patience: Patience) -> io::Result<bool> {
     put_back(from, store, name, patience)?;
-    if !holds_any(from, name.as_ref())? || there(to, name)? {
+    if !holds_any(from, name.as_ref())? || has(to, name)? {
         return Ok(false);
     }
     rename(from, name, to, name, patience).map(|()| true)
@@ -416,6 +446,37 @@ mod tests {
         write(tmp.join(CLAUDE).join("its-own.jsonl"), "x");
         assert_eq!(give(&store, &tmp).unwrap(), 0);
         assert_eq!((names(&tmp.join(CLAUDE)), names(&store.join(CLAUDE))), (vec!["its-own.jsonl".to_owned()], vec!["after.jsonl".to_owned()]));
+    }
+
+    /// Of a VM before the last one, only what nobody has is taken: what is kept, whole
+    /// or set aside by a take cut short, and what the last VM has, whole or set aside by
+    /// a copy cut short, are all later.
+    #[test]
+    fn an_earlier_vms_sessions_take_nobodys_place() {
+        let (_scratch, tmp, store) = scratch();
+        let last = tmp.with_file_name("last");
+        let (kept, before) = (OPENCODE.kept, format!("{BEFORE}{PI}"));
+        let aside = format!("{ASIDE}{}", MUSE.kept);
+        for name in [CLAUDE, CODEX, PI, MUSE.kept] {
+            write(tmp.join(name).join("earlier.jsonl"), "x");
+        }
+        // Its own copy was cut short: that is what it has.
+        write(tmp.join(format!("{ASIDE}{kept}")).join("earlier.db"), "x");
+        write(store.join(CLAUDE).join("kept.jsonl"), "x");
+        write(store.join(&before).join("kept.jsonl"), "x");
+        write(last.join(CODEX).join("last.jsonl"), "x");
+        write(last.join(&aside).join("last.jsonl"), "x");
+        assert_eq!(take_missing(&tmp, &store, &last).unwrap(), 1);
+        assert_eq!(names(&store), { let mut all = [CLAUDE, PI, kept]; all.sort(); all });
+        assert_eq!([CLAUDE, PI, kept].map(|name| names(&store.join(name))), [["kept.jsonl"], ["kept.jsonl"], ["earlier.db"]]);
+        // The last one is given what it has none of, and keeps what is its own.
+        assert_eq!(give(&store, &last).unwrap(), 3);
+        assert_eq!((names(&last.join(CODEX)), last.join(MUSE.kept).exists(), names(&last.join(&aside))), (vec!["last.jsonl".to_owned()], false, vec!["last.jsonl".to_owned()]));
+        assert!(!store.exists());
+        // With no folder of the last one's to look in, all that is not kept is taken.
+        write(store.join(CLAUDE).join("kept.jsonl"), "x");
+        assert_eq!(take_missing(&tmp, &store, &last.join("gone")).unwrap(), 3);
+        assert_eq!([CLAUDE, CODEX, PI, MUSE.kept].map(|name| names(&store.join(name))), [["kept.jsonl"], ["earlier.jsonl"], ["earlier.jsonl"], ["earlier.jsonl"]]);
     }
 
     /// A take that fails or is cut short loses neither VM's: what was kept is
