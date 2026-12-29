@@ -708,6 +708,9 @@ impl Hub {
         let ids: Arc<Mutex<IdGen>> = Arc::new(Mutex::new(IdGen::new()));
         let tokens = Arc::new(Tokens::load_sharing(keys.clone(), ids.clone())?);
         let mut tasks = Vec::new();
+        // A token taken away as a move copied the hub goes from disk too,
+        // once the copy is called off.
+        tasks.push(tokio::spawn(tokens.clone().drop_as_it_thaws(record.each_thaw())));
         // What the gateway is told of every thread, before it can ask: a
         // token whose thread is not known here yet would be called ended.
         let seated = record.read(reach::seats).await.map_err(|err| err.to_string())?;

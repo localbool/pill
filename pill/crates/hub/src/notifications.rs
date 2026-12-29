@@ -761,6 +761,12 @@ pub struct Notifications {
     /// was half done (kept, the record not yet told) would otherwise see no
     /// registration and let the fresh one go, whatever the clock says.
     reg_lock: tokio::sync::Mutex<()>,
+    /// The devices whose registration was to be let go while a move copied
+    /// the hub, which refused it: let go once the record thaws
+    /// ([`Notifications::let_go_as_it_thaws`]), unless the device registers
+    /// again first. Changed only with `reg_lock` held. In memory alone:
+    /// nothing may be written while the hub is copied.
+    unregister_owed: Mutex<HashSet<DeviceId>>,
     /// A test's pause in [`Notifications::register`], between keeping the
     /// registration and the record taking it.
     #[cfg(test)]
@@ -807,6 +813,7 @@ impl Notifications {
             activity: Mutex::new(Limiter::default()),
             catch_up: Mutex::default(),
             reg_lock: tokio::sync::Mutex::new(()),
+            unregister_owed: Mutex::default(),
             #[cfg(test)]
             paused: Mutex::new(None),
         })
@@ -824,7 +831,8 @@ impl Notifications {
     }
 
     /// Starts reading the record's events from now on; registrations of
-    /// devices no longer paired, or no longer registered, are let go first.
+    /// devices no longer paired, or no longer registered, are let go first,
+    /// and those a move's copy refused to let go, each time one is called off.
     pub fn start(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<Event>>();
         self.record.subscribe(move |events| {
@@ -833,15 +841,49 @@ impl Notifications {
                 let _ = tx.send(wanted);
             }
         });
+        // From now, not from the task's first turn: no thaw is missed.
+        let mut thaws = self.record.each_thaw();
         let me = self.clone();
         tokio::spawn(async move {
             me.prune().await;
-            while let Some(events) = rx.recv().await {
-                for event in events {
-                    me.on_event(event).await;
+            let mut may_thaw = true;
+            loop {
+                tokio::select! {
+                    events = rx.recv() => {
+                        let Some(events) = events else { return };
+                        for event in events {
+                            me.on_event(event).await;
+                        }
+                    }
+                    thawed = thaws.next(), if may_thaw => {
+                        may_thaw = thawed;
+                        if thawed {
+                            me.let_go_as_it_thaws().await;
+                        }
+                    }
                 }
             }
         })
+    }
+
+    /// Lets go of the registrations a move's copy refused to, now that it is
+    /// called off. One a next copy refuses again is owed still. Then of
+    /// those a clear or a revocation, read off the record as the copy was
+    /// made, could not take from `keys.db`.
+    async fn let_go_as_it_thaws(&self) {
+        let owed: Vec<DeviceId> = self.owed().iter().cloned().collect();
+        for device in owed {
+            let _held = self.reg_lock.lock().await;
+            // Registered again since: that stands.
+            if self.owed().contains(&device) {
+                self.let_go(&device).await;
+            }
+        }
+        self.prune().await;
+    }
+
+    fn owed(&self) -> std::sync::MutexGuard<'_, HashSet<DeviceId>> {
+        self.unregister_owed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn now(&self) -> Millis {
@@ -943,6 +985,10 @@ impl Notifications {
         if row.revoked || row.member.as_ref() != Some(member) {
             return Err("not the member's own device".into());
         }
+        // The device's last word is that it wants pushes, even where a
+        // move's copy refuses this too: no unregistration from before it is
+        // carried out after it.
+        self.owed().remove(device);
         let now = self.now();
         // Until the record holds it, or it is let go again: a move copies
         // neither one without the other.
@@ -986,17 +1032,46 @@ impl Notifications {
     }
 
     /// Lets a device's registration go: kept keys and the record's row, both
-    /// or, while a move copies the hub, neither.
+    /// or, while a move copies the hub, neither until the copy is called off
+    /// ([`Notifications::let_go_as_it_thaws`]).
     async fn unregister(&self, device: &DeviceId) {
         let _held = self.reg_lock.lock().await;
-        let Ok(_writing) = self.keys.writing().await else { return };
-        let _ = self.keys.remove_device_push(device);
+        self.let_go(device).await;
+    }
+
+    /// [`Notifications::unregister`], with `reg_lock` held.
+    async fn let_go(&self, device: &DeviceId) {
+        let _writing = match self.keys.writing().await {
+            Ok(writing) => writing,
+            Err(refused) => return self.not_let_go(device, &refused),
+        };
+        self.owed().remove(device);
+        if let Err(why) = self.keys.remove_device_push(device) {
+            eprintln!("pill-hub: {device}'s push registration was not dropped from disk: {why}");
+        }
         self.clear_record(device).await;
     }
 
+    /// Clears a device's registration in the record, with `reg_lock` held.
+    /// The record can freeze for a move's copy after `keys.db` let the
+    /// registration go: the rest is owed then too.
     async fn clear_record(&self, device: &DeviceId) {
         let command = DeviceSetPushMeta { device: device.clone(), meta: None, enabled: None, clear: true };
-        let _ = self.record.hub(push_command_id("device-push-clear", device, self.now()), pill_proto::Command::HubDevicePush(command)).await;
+        if let Err(refused) = self.record.hub(push_command_id("device-push-clear", device, self.now()), pill_proto::Command::HubDevicePush(command)).await {
+            self.not_let_go(device, &refused);
+        }
+    }
+
+    /// A device's registration was not let go, or not all of it: said, and
+    /// owed where only a move's copy refused it. Any other refusal is for
+    /// good here (the hub moved, or has to be started again).
+    fn not_let_go(&self, device: &DeviceId, refused: &pill_proto::Rejected) {
+        if crate::record::is_frozen_out(refused) {
+            self.owed().insert(device.clone());
+            eprintln!("pill-hub: {device}'s push registration is let go once the hub's move is called off: {refused}");
+        } else {
+            eprintln!("pill-hub: {device}'s push registration was not let go: {refused}");
+        }
     }
 
     // ------------------------------------------------------------ the events

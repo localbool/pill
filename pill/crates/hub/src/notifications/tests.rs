@@ -590,23 +590,56 @@ async fn a_registered_device_is_sent_a_signed_sealed_push_and_a_dead_token_is_le
     assert!(w.keys.get_member_push_devices(&w.owner).unwrap().is_empty());
 }
 
+impl World {
+    /// The hub closed for a move's copy, as `mobility::export` closes it.
+    async fn copying(&self) {
+        self.record.freeze(true).await;
+        self.keys.closed_for_copy().await;
+    }
+
+    /// The copy called off.
+    async fn called_off(&self) {
+        self.keys.opened_after_copy();
+        self.record.freeze(false).await;
+    }
+
+    /// Whether the phone's registration is in `keys.db`, and in the record.
+    async fn registered(&self) -> (bool, bool) {
+        (!self.keys.push_device_ids().unwrap().is_empty(), self.device().await.push.is_some())
+    }
+
+    async fn unregister(&self) {
+        self.notifications.device_notice(self.owner.clone(), Some(DEV.into()), 1, pill_sync::DeviceNotice::UnregisterPush).await;
+    }
+}
+
 /// A device's registration goes from the vault and the record both, or, while
 /// a move copies the hub, from neither: whoever lets it go, a relay that says
-/// its token is dead or the hub itself.
+/// its token is dead or the device itself. The copy called off, what the
+/// device asked is done, without its asking again.
 #[tokio::test]
 async fn a_registration_is_not_half_let_go_as_a_move_copies_the_hub() {
     let w = World::new("moving").await;
     w.keys.moves_with(&w.record);
     w.register().await;
     let _watching = w.notifications.start();
-    let device = DeviceId::parse(DEV).unwrap();
-    let kept = || w.keys.get_member_push_devices(&w.owner).unwrap().len();
-    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "the premise");
+    assert_eq!(w.registered().await, (true, true), "the premise");
 
-    w.record.freeze(true).await;
-    w.notifications.unregister(&device).await;
-    w.record.freeze(false).await;
-    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "let go by the hub");
+    w.copying().await;
+    w.unregister().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(w.registered().await, (true, true), "neither, as it is copied");
+    w.called_off().await;
+    for _ in 0..500 {
+        if w.registered().await == (false, false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(w.registered().await, (false, false), "both, the copy called off");
+    assert!(w.notifications.owed().is_empty());
+    w.register().await;
+    assert_eq!(w.registered().await, (true, true), "registered again");
 
     // The relay's word comes, and waits for the registrations' turn.
     *w.relay.answer.lock().unwrap() = Some(RelayAnswer { status: 410, drop_token: true, ..Default::default() });
@@ -614,15 +647,107 @@ async fn a_registration_is_not_half_let_go_as_a_move_copies_the_hub() {
     w.agent_notice(json!({ "text": "The build is green." })).await;
     assert_eq!(w.posts(1).await.len(), 1);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    w.record.freeze(true).await;
+    w.copying().await;
     drop(turn);
     tokio::time::sleep(Duration::from_millis(200)).await;
     drop(w.notifications.reg_lock.lock().await);
-    w.record.freeze(false).await;
-    assert_eq!((kept(), w.device().await.push.is_some()), (1, true), "let go on the relay's word");
+    w.called_off().await;
+    assert_eq!(w.registered().await, (true, true), "let go on the relay's word");
 
-    w.notifications.unregister(&device).await;
-    assert_eq!((kept(), w.device().await.push.is_some()), (0, false), "the copy called off");
+    w.unregister().await;
+    assert_eq!(w.registered().await, (false, false), "no copy under way");
+}
+
+/// A device that registers again after a move's copy refused its
+/// unregistration keeps its registration: registered before the refused one
+/// is made up for, or refused itself as the hub was still copied.
+#[tokio::test]
+async fn a_refused_unregistration_never_takes_a_later_registration() {
+    for registers_while_copied in [false, true] {
+        let w = World::new(&format!("owed-then-registered-{registers_while_copied}")).await;
+        w.keys.moves_with(&w.record);
+        w.register().await;
+        w.copying().await;
+        w.unregister().await;
+        assert!(w.notifications.owed().contains(&dev()), "the premise: refused, and owed");
+        if registers_while_copied {
+            let said = w.notifications.register(&w.owner, &dev(), apns_registration()).await;
+            assert!(said.is_err(), "the premise: refused too: {said:?}");
+        }
+        w.called_off().await;
+        if !registers_while_copied {
+            w.register().await;
+        }
+        assert!(w.notifications.owed().is_empty(), "owed no longer");
+        // What the engine does as the record thaws.
+        w.notifications.let_go_as_it_thaws().await;
+        assert_eq!(w.registered().await, (true, true), "while copied: {registers_while_copied}");
+        assert_eq!(w.keys.get_member_push_devices(&w.owner).unwrap()[0].token.as_str(), APNS_TOKEN);
+    }
+}
+
+/// What a registration the hub refuses for itself (another member's device,
+/// a token no provider gives) says is no word of the device's: an
+/// unregistration owed stays owed. So does one a second copy refuses.
+#[tokio::test]
+async fn an_owed_unregistration_outlives_a_bad_registration_and_a_second_copy() {
+    let w = World::new("owed-again").await;
+    w.keys.moves_with(&w.record);
+    w.register().await;
+    w.copying().await;
+    w.unregister().await;
+    let other = MemberId::parse("mem_01JD0000000000000000000009").unwrap();
+    assert!(w.notifications.register(&other, &dev(), apns_registration()).await.is_err());
+    w.called_off().await;
+    w.copying().await;
+    w.notifications.let_go_as_it_thaws().await;
+    assert!(w.notifications.owed().contains(&dev()), "refused again");
+    assert_eq!(w.registered().await, (true, true));
+    w.called_off().await;
+    w.notifications.let_go_as_it_thaws().await;
+    assert!(w.notifications.owed().is_empty());
+    assert_eq!(w.registered().await, (false, false));
+}
+
+/// The record can freeze once `keys.db` has let the registration go, before
+/// the record is told: the record's row goes once it thaws. And a clear read
+/// as `keys.db` is copied leaves its token there only until then.
+#[tokio::test]
+async fn a_registration_half_let_go_as_a_copy_began_goes_whole_once_it_is_called_off() {
+    let w = World::new("half-let-go").await;
+    w.keys.moves_with(&w.record);
+    w.register().await;
+    {
+        let _held = w.notifications.reg_lock.lock().await;
+        w.keys.remove_device_push(&dev()).unwrap();
+        w.record.freeze(true).await;
+        w.notifications.clear_record(&dev()).await;
+    }
+    w.called_off().await;
+    assert_eq!(w.registered().await, (false, true), "the premise: half let go");
+    w.notifications.let_go_as_it_thaws().await;
+    assert_eq!(w.registered().await, (false, false));
+
+    w.register().await;
+    let clear = w.clear().await;
+    w.copying().await;
+    w.notifications.on_event(clear).await;
+    w.called_off().await;
+    assert_eq!(w.registered().await, (true, false), "the premise: its token left in keys.db");
+    w.notifications.let_go_as_it_thaws().await;
+    assert_eq!(w.registered().await, (false, false));
+}
+
+/// The hub gone with its copy, nothing is owed here: this record never
+/// thaws.
+#[tokio::test]
+async fn an_unregistration_after_the_hub_moved_is_not_owed() {
+    let w = World::new("owed-moved").await;
+    w.keys.moves_with(&w.record);
+    w.register().await;
+    w.record.found_demoted();
+    w.unregister().await;
+    assert!(w.notifications.owed().is_empty());
 }
 
 #[tokio::test]
