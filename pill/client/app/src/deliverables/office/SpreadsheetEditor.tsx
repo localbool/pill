@@ -3687,8 +3687,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
     const px = (y: number) => +(y + 0.002).toFixed(4);
     // The next cell of the panes lies over what is drawn past this one, and would cut its fill handle: there the handle ends on
-    // the cell's own line, a mouse's size beside a list button (`--_fh`, `--_fs`: sheet-po2b.css).
-    const held = "--_fh:var(--_ln);--_fs:7px";
+    // the cell's own line, small enough to leave a number at the cell's end its last digit (`--_fh`, `--_fs`: sheet-po2b.css).
+    const held = "--_fh:var(--_ln);--_fs:6px";
     tops.map(px).forEach((y, r) => {
       out += `${at} tr[data-r="${r}"]>td{position:sticky;top:${y}px;z-index:${Z.row};${held}}:where(${at} tr[data-r="${r}"]>td){background-color:var(--dlv-paper)}${at} tr[data-r="${r}"]>th{top:${y}px;z-index:${Z.frozenRowHead}}`;
     });

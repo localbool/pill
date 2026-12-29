@@ -966,7 +966,7 @@ describe("frozen panes under every merge and border", async () => {
     const at = (line, rows = 1, cols = 1) => panes(rows, cols, [], [], LINE, { measured: { tops: [24].slice(0, rows), lefts: [40].slice(0, cols), line, rule: 2, medium: 2 } });
     assert.ok(at(1.3333).includes("{--_ln:-1.3353px;--_md:-2.002px;--_rm:1.3353px;--_rx:1.3353}"), "75% at 1x: a whole device pixel");
     assert.ok(at(0.6667).includes("{--_ln:-0.6687px;--_md:-2.002px;--_rm:1.002px;--_rx:1.002}"), "75% at 2x");
-    const own = /\{position:sticky;(?:top|left):[\d.]+px;z-index:\d+;--_fh:var\(--_ln\);--_fs:7px\}/g;
+    const own = /\{position:sticky;(?:top|left):[\d.]+px;z-index:\d+;--_fh:var\(--_ln\);--_fs:6px\}/g;
     assert.deepEqual([at(1), at(1, 1, 0), at(1, 0, 1)].map((css) => css.match(own)?.length), [2, 1, 1], "frozen rows' cells and frozen columns'");
   });
 
