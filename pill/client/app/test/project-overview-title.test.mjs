@@ -3,7 +3,7 @@
 // crumb drawn the title is the project's name: beside its sidebar, at `#/p/<project>/`, as a pop-out's first screen.
 // Ink and Paper, a long name too (the crumb is cut, "Overview" never), and in Chinese.
 // The bars beside it with a crumb before a word of the app's own hold to the same: Home's Overview in a pop-out, a
-// project's "Other", and its Queue, which names the project under its title only with no crumb of the project's drawn.
+// project's "Other", and a Queue, the project's or Home's, which says whose it is under its title only with no crumb of it drawn.
 //
 //   CHROME=… node --test test/project-overview-title.test.mjs      (needs target/release/pill-hub and stand_in_node)
 //
@@ -47,6 +47,8 @@ const HEAD = `(() => {
       clear: !n || n.right <= r.left + 0.5,
       inside: held.every((b) => b.left >= -0.5 && b.right <= innerWidth + 0.5),
       end: Math.round(innerWidth - r.right),
+      // From the title's words to All projects beside it, which Home's Queue alone has.
+      free: ((e) => e && Math.round(e.getBoundingClientRect().left - Math.max(...wordsOf(h).map((b) => b.right))))(bar.querySelector(".pgh-end > .mhs")),
       level: l ? Math.round(Math.abs(middle(h) - middle(l)) * 10) / 10 : 0,
     },
   };
@@ -170,7 +172,7 @@ test("a phone: a project's Other under its project, a long name cut and never th
     await reads(UNDER(LONG, "Other"), "a long name on the narrowest phone");
   }));
 
-test("a phone: a project's Queue names it once, on its crumb's line; Home's says Home under its title", LIVE, (t) =>
+test("a phone: a Queue names whose it is once, on its crumb's line, a project's and Home's", LIVE, (t) =>
   opened(t, PHONE, async ({ app, short, long, load, reads }) => {
     for (const [mode, says] of MODES) {
       for (const [p, end] of [[short, ""], [long, "-long-name"]]) {
@@ -181,17 +183,26 @@ test("a phone: a project's Queue names it once, on its crumb's line; Home's says
         assert.ok(bar.end >= 16, `the title ends on the page's gutter: ${J(bar)}`);
       }
     }
+    /** Home's: one name, level with its crumb, All projects whole beside it. */
+    const home = async (what, shot) => {
+      const bar = await reads(UNDER("Home", "Queue"), what, shot);
+      assert.ok(bar.level <= 1.5, `${what}: the title is level with its crumb: ${J(bar)}`);
+      assert.ok(bar.free >= 8, `${what}: the title clear of All projects: ${J(bar)}`);
+    };
     await load("#/queue");
-    await reads({ ...UNDER("Home", "Queue"), under: "Home" }, "Home's", "phone-dark-queue-home");
-    await load(`#/p/${long.id}/queue`);
+    await home("Home's", "phone-dark-queue-home");
     await narrowest(app);
+    await home("Home's on the narrowest phone");
+    await load(`#/p/${long.id}/queue`);
     await reads(UNDER(LONG, "Queue"), "a long name on the narrowest phone");
   }));
 
-test("a narrow pop-out: opened on a project's Queue it names the project under the title, gone on to it stands under its crumb", LIVE, (t) =>
+test("a narrow pop-out: opened on a Queue it says whose under the title, gone on to a project's stands under its crumb", LIVE, (t) =>
   opened(t, { width: 480, height: 800 }, async ({ short, load, go, reads }) => {
     await load(`#/p/${short.id}/queue`, { popout: true });
     await reads(ALONE("Queue", short.name), "opened on the queue", "popout-narrow-dark-queue");
+    await load("#/queue", { popout: true });
+    await reads(ALONE("Queue", "Home"), "opened on Home's queue");
     await load(at(short, false), { popout: true });
     await reads(ALONE(short.name), "opened on the project");
     await go(short, "queue");

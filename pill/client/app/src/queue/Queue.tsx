@@ -222,10 +222,10 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
       </Show>
     </h2>
   );
-  /** A phone's bar: whose queue it is stands under the name, unless the project's own crumb before it says so already. */
+  /** A phone's bar: whose queue it is stands under the name, unless its own crumb before it (the project's, or Home's) says so already. */
   const PhoneBar = (): JSX.Element => {
     const trail = useTrail();
-    const crumbed = createMemo(() => !!project() && trail.drawn().some((c) => c.to?.screen.kind === "none" && c.to.project === project()));
+    const crumbed = createMemo(() => trail.drawn().some((c) => c.to?.screen.kind === "none" && c.to.project === (project() || null)));
     return (
       <header class="pgh">
         <ScreenTrail trail={trail.drawn} />
