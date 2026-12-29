@@ -4081,8 +4081,8 @@ struct About {
     /// Each channel's reach, by its name: what a contact's handles and a
     /// reach's lines are held by.
     channels: HashMap<String, Reach>,
-    /// Each place's reach, by its id.
-    places: HashMap<String, Reach>,
+    /// Each place's reach, and the machine it is on, by its id.
+    places: HashMap<String, (Reach, Option<pill_proto::NodeId>)>,
     /// Each pre-approval's line, by its id.
     preapprovals: HashMap<String, String>,
     /// What each ask a project's ledger tracks
@@ -4419,7 +4419,7 @@ impl About {
             about.channels = store.all::<pill_proto::Channel>()?.into_iter().map(|c| (c.name, c.reach)).collect();
         }
         if needs.places {
-            about.places = store.all::<pill_proto::Place>()?.into_iter().map(|p| (p.id.to_string(), p.reach)).collect();
+            about.places = store.all::<pill_proto::Place>()?.into_iter().map(|p| (p.id.to_string(), (p.reach, p.node))).collect();
         }
         if needs.preapprovals {
             about.preapprovals = store.all::<pill_proto::Preapproval>()?.into_iter().map(|a| (a.id.to_string(), a.line)).collect();
@@ -5334,9 +5334,11 @@ impl<'a> Seer<'a> {
         self.member() || self.about.channels.get(name.trim()).is_some_and(|reach| self.sight.reached(reach))
     }
 
-    /// Whether a place reaches the caller: one not there reaches no thread.
+    /// Whether a place reaches the caller: one not there reaches no thread,
+    /// nor does one on a machine the caller is not told of, whose own row it
+    /// is not shown either ([`Seer::see`], `C::Places`).
     fn place(&self, place: &str) -> bool {
-        self.member() || self.about.places.get(place).is_some_and(|reach| self.sight.reached(reach))
+        self.member() || self.about.places.get(place).is_some_and(|(reach, node)| node.as_ref().is_none_or(|node| self.sight.machines.contains(node)) && self.sight.reached(reach))
     }
 
     /// Whether the caller sees a playbook named by its id, as the record's
@@ -12318,18 +12320,60 @@ mod thread_refs {
         assert_eq!(told["queued"][0]["coalesced_from"], json!([{ "kind": "thread", "thread": ME }, { "kind": "thread" }]));
     }
 
+    /// A thread in an Isolated VM is told of no machine (`Sight::machines` is
+    /// empty), so of no place on one, whichever row names it and however far
+    /// that place reaches: a thread's, a job's or a channel's. A place on no
+    /// machine is still named.
+    #[test]
+    fn a_thread_in_a_vm_is_named_no_place_on_a_machine() {
+        const NO_MACHINES: &str = "plc_01JD0000000000000000000004";
+        let node = pill_proto::NodeId::parse("nod_01JD0000000000000000000001").unwrap();
+        let mut about = about();
+        about.places = HashMap::from([(PLACE.to_owned(), (Reach::everywhere(), Some(node.clone()))), (NO_MACHINES.to_owned(), (Reach::everywhere(), None))]);
+        let mut sight = sight(&[ME, PEER]);
+        sight.reaching = Some(Reaching::work(ReachCtx::project(None, None)));
+        for in_vm in [false, true] {
+            sight.machines = if in_vm { HashSet::new() } else { HashSet::from([node.clone()]) };
+            let seer = Seer::new(&sight, &about);
+            for (collection, key, row) in [
+                (RowCollection::Threads, "place", json!({ "id": PEER, "title": "Seen" })),
+                (RowCollection::Threads, "pinned_place", json!({ "id": PEER, "title": "Seen" })),
+                (RowCollection::Jobs, "place", json!({ "id": "job_01JD0000000000000000000001", "thread": PEER, "command": "ls" })),
+                (RowCollection::Channels, "place", json!({ "name": "imessage", "reach": Reach::everywhere() })),
+            ] {
+                let named = |place: &str| {
+                    let mut row = row.clone();
+                    row[key] = json!(place);
+                    let told = seer.see(collection, row).unwrap_or_else(|| panic!("{collection:?} {key}, in a VM {in_vm}: not seen"));
+                    told.get(key).cloned()
+                };
+                assert_eq!(named(PLACE), (!in_vm).then(|| json!(PLACE)), "{collection:?} {key}, in a VM {in_vm}");
+                assert_eq!(named(NO_MACHINES), Some(json!(NO_MACHINES)), "{collection:?} {key}, in a VM {in_vm}: on no machine");
+            }
+        }
+    }
+
     /// A thread row seen names the place it runs on only where that place
-    /// reaches the reader: one that does not, one not there and one that
-    /// is no id (fails closed) go; the member reads it whole.
+    /// reaches the reader: one that does not, one on a machine the reader is
+    /// not told of, one not there and one that is no id (fails closed) go; the member reads it whole.
     #[test]
     fn a_seen_threads_place_is_named_only_where_it_reaches_its_reader() {
         const KEPT_PLACE: &str = "plc_01JD0000000000000000000003";
+        const NO_MACHINES: &str = "plc_01JD0000000000000000000004";
+        const UNTOLD_PLACE: &str = "plc_01JD0000000000000000000005";
         let mut about = about();
-        about.places = HashMap::from([(PLACE.to_owned(), Reach::everywhere()), (KEPT_PLACE.to_owned(), Reach::nowhere())]);
+        let (told, untold) = (pill_proto::NodeId::parse("nod_01JD0000000000000000000001").unwrap(), pill_proto::NodeId::parse("nod_01JD0000000000000000000002").unwrap());
+        about.places = HashMap::from([
+            (PLACE.to_owned(), (Reach::everywhere(), Some(told.clone()))),
+            (NO_MACHINES.to_owned(), (Reach::everywhere(), None)),
+            (UNTOLD_PLACE.to_owned(), (Reach::everywhere(), Some(untold))),
+            (KEPT_PLACE.to_owned(), (Reach::nowhere(), None)),
+        ]);
         // Work outside projects, open: a place kept for everywhere reaches
         // it, one kept for nowhere does not.
         let mut sight = sight(&[ME, PEER]);
         sight.reaching = Some(Reaching::work(ReachCtx::project(None, None)));
+        sight.machines = HashSet::from([told]);
         let seer = Seer::new(&sight, &about);
         for key in ["place", "pinned_place"] {
             let told = |place: Value| {
@@ -12337,8 +12381,10 @@ mod thread_refs {
                 row[key] = place;
                 seer.see(RowCollection::Threads, row).expect("the peer is seen")
             };
-            assert_eq!(told(json!(PLACE))[key], PLACE, "{key}: a place that reaches it is named");
-            for place in [json!(KEPT_PLACE), json!(GHOST_PLACE), json!(7), json!({ "id": PLACE }), json!([PLACE])] {
+            for place in [PLACE, NO_MACHINES] {
+                assert_eq!(told(json!(place))[key], place, "{key}: a place that reaches it is named");
+            }
+            for place in [json!(KEPT_PLACE), json!(UNTOLD_PLACE), json!(GHOST_PLACE), json!(7), json!({ "id": PLACE }), json!([PLACE])] {
                 let row = told(place.clone());
                 assert!(row.get(key).is_none(), "{key} {place}: {row}");
                 assert_eq!(row["id"], PEER, "{row}");

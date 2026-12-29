@@ -1933,7 +1933,7 @@ pub(crate) fn kept_from_sender(ctx: &Ctx, row: &Thread) -> R<()> {
 /// reaches, and no conversation the assistant holds but, for a contact's
 /// routine, that contact's own ([`routine_passes_hold`]). An outside caller
 /// sees no thread.
-fn actor_sees_thread(ctx: &Ctx, row: &Thread) -> R<bool> {
+pub(crate) fn actor_sees_thread(ctx: &Ctx, row: &Thread) -> R<bool> {
     match &ctx.actor {
         Actor::Member { .. } | Actor::Hub => Ok(true),
         Actor::Thread { thread } if *thread == row.id => Ok(true),
@@ -2721,6 +2721,8 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         super::remote::check_project_move(ctx, &before, &row)?;
         super::direct::moved(ctx, held, &mut row)?;
     }
+    // The threads under it, as each stands before its row says where it went.
+    let helpers = if from != row.project { Some(super::remote::Helpers::under(ctx, &row.id)?) } else { None };
     ctx.put(&mut row)?;
     // As it was weighed, before anything it was bound to lets go of it.
     let bound = row.clone();
@@ -2792,8 +2794,12 @@ pub(crate) fn thread_move(ctx: &mut Ctx, a: &ThreadMove) -> R<Output> {
         // where the project it came to puts it: held to that too, as it was
         // weighed above still bound to what it left.
         let settled: Thread = ctx.need(row.id.as_str())?;
-        if (&settled.node, &settled.target, &settled.place, &settled.pinned_place) != (&bound.node, &bound.target, &bound.place, &bound.pinned_place) {
+        if super::remote::bound_to(&settled) != super::remote::bound_to(&bound) {
             super::remote::check_project_move(ctx, &before, &settled)?;
+        }
+        // So is each thread under it that may run elsewhere than it could.
+        if let Some(helpers) = &helpers {
+            helpers.check(ctx)?;
         }
         // An open ask raised to a Hive thread that no longer sees it (the
         // thread, or one under it, moved behind a sealed wall) is the
@@ -2821,8 +2827,9 @@ pub(crate) fn thread_pin_place(ctx: &mut Ctx, a: &ThreadPinPlace) -> R<Output> {
     let held = super::direct::held(ctx, &row)?;
     if let Some(place) = &a.place {
         place_there(ctx, place)?;
-        may::place(ctx, row.role.as_ref(), place)?;
+        // Its reach first: the role's refusal names the place.
         super::reach::used_by(ctx, &ReachTarget::Place { place: place.clone() }, &row)?;
+        may::place(ctx, row.role.as_ref(), place)?;
         // Never a pin it would run past: in a cloud sandbox of its own or on
         // another machine, it runs on the place's machine from its next turn.
         super::targets::follow_pin(ctx, &mut row, place)?;
@@ -11591,8 +11598,9 @@ pub(crate) fn thread_handoff(ctx: &mut Ctx, a: &ThreadHandoff) -> R<Output> {
     if let Some(place) = &a.place {
         let holds = super::direct::held(ctx, &row)?;
         place_there(ctx, place)?;
-        may::place(ctx, row.role.as_ref(), place)?;
+        // Its reach first: the role's refusal names the place.
         super::reach::used_by(ctx, &ReachTarget::Place { place: place.clone() }, &row)?;
+        may::place(ctx, row.role.as_ref(), place)?;
         if row.pinned_place.as_ref() != Some(place) {
             row.pinned_place = Some(place.clone());
             held = Some(holds);

@@ -96,13 +96,20 @@ pub(crate) fn kept_for_caller(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
 /// member's as from the machine. Where that next turn runs alone is [`placed`],
 /// so a move out of the VM is weighed by where it leads.
 pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    Ok(placed(ctx, row)?.max(kept_now(ctx, row)?))
+}
+
+/// [`kept`], but for where the next turn runs: by where the turn running now
+/// was placed and where the thread still lives alone, so one only set to run
+/// elsewhere since is where it was.
+pub(crate) fn kept_now(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
     let in_vm = (row.turn_in_vm || left_in_vm(row)).then_some(Kept::Vm);
     let lives_in = match &row.node {
         Some(node) => node_kept(ctx, node)?,
         None => None,
     };
     let in_sandbox = row.turn_in_sandbox || row.sandbox_provider.is_some() || row.turn_sandbox_provider.is_some() || runs_off_machines(row);
-    Ok(placed(ctx, row)?.max(in_vm).max(lives_in).max(in_sandbox.then_some(Kept::Sandbox)))
+    Ok(in_vm.max(lives_in).max(in_sandbox.then_some(Kept::Sandbox)))
 }
 
 /// Whether the hub said `row`'s turn runs on no machine

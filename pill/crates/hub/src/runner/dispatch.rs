@@ -2451,6 +2451,31 @@ impl Runner {
         }
     }
 
+    /// Why [`Runner::node_for`] found no machine, when remote commands
+    /// turned off alone kept it from one: a connected machine that would run
+    /// the turn but takes no work from other places, and the thread runs by
+    /// the word of one elsewhere ([`crate::targets::exec_withheld`]). Without
+    /// it, a turn left waiting for a paused machine that does take such work
+    /// says nothing of the running one that does not. Named as
+    /// [`Runner::unreached_why`] names one: only the machine it is bound to.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn takes_none_why(&self, view: &ThreadView, place: Option<&str>, place_node: Option<&NodeId>, flexible: bool, fallback: &[(PlaceId, NodeId)], withheld: &[NodeId], machines: &MachineReach) -> Option<String> {
+        let off_places = withheld_nodes(&machines.places);
+        // Held back by that alone: neither paused, off, nor at a place off.
+        let by_that = |id: &NodeId| !off_places.contains(id) && machines.nodes.iter().any(|n| &n.id == id && n.state.takes_work() && !n.remote_commands);
+        let others: Vec<NodeId> = withheld.iter().filter(|id| !by_that(id)).cloned().collect();
+        if others.len() == withheld.len() {
+            return None;
+        }
+        let (node, moved) = self.node_among(view, place, place_node, flexible, fallback, &others, &|node| machines.reaches(node))?;
+        let row = machines.nodes.iter().find(|n| n.id == node)?;
+        let bound = moved.is_none() && (place_node == Some(&node) || (place_node.is_none() && place == Some(row.name.as_str())));
+        Some(match bound {
+            true => format!("{} takes no work from other places (its remote commands are off)", row.name),
+            false => "no connected machine it may run on takes work from other places (their remote commands are off)".into(),
+        })
+    }
+
     /// [`Runner::node_for`], with which machines reach the work (`reaches`)
     /// given.
     #[allow(clippy::too_many_arguments)]
@@ -3510,7 +3535,9 @@ impl Runner {
                         for_room = view.node.is_none() && !others_up.is_empty();
                         why = match for_room {
                             true => Some(ROOM_ELSEWHERE.into()),
-                            false => self.unreached_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines),
+                            false => self
+                                .unreached_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines)
+                                .or_else(|| self.takes_none_why(&view, place.as_deref(), place_node.as_ref(), place_flexible, &fallback_places, &withheld, &machines)),
                         };
                         None
                     }

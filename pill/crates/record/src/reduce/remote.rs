@@ -38,11 +38,18 @@
 //! before anything is done, whatever its turn acts on
 //! (`setting::exec_by_thread`).
 //!
+//! A thread moved into another project takes the threads under it with it in
+//! what reaches them, and may free one from the server or the place it was
+//! bound to: each that may then run where it could not is held to the same
+//! walls, and asked about the same ([`Helpers`]).
+//!
 //! A worker the hub starts on a task is work of whoever filed it, handed it
 //! on or dispatched it ([`Item::placed_by`]): started only where that
 //! caller may put work ([`check_start`]), and never asked of the member, so
 //! one of a caller whose approvals ask everything is not started on another
 //! machine at all.
+
+use std::collections::BTreeSet;
 
 use pill_proto::command::{JobStart, NodeRemoteCommandsConfigure};
 use pill_proto::*;
@@ -434,7 +441,7 @@ pub(crate) fn in_sandbox(thread: &Thread) -> bool {
 
 /// A thread `caller` starts (`before` none) or moves onto another machine
 /// than its own, or one brought onto it from elsewhere.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Onto {
     Machine(NodeId),
     /// Any of the machines that reach it, one of them another than its
@@ -444,8 +451,9 @@ pub(crate) enum Onto {
 
 /// What `caller` would put on another machine by making or moving a thread
 /// that was `before` and is `after`, if anything: none for one that lands
-/// where its caller runs and was not elsewhere, in a cloud sandbox, or in
-/// an Isolated VM.
+/// where its caller runs and was not elsewhere ([`was_off`]): on another
+/// machine, in a cloud sandbox, on an Agent-Managed server or in an Isolated
+/// VM.
 pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, after: &Thread) -> R<Option<Onto>> {
     // A contact's conversation's helper is held to its contact's own pin.
     if super::assistant::is_contact_thread(caller) && caller.runs_at == after.runs_at {
@@ -455,13 +463,64 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
     match lands(ctx, after)? {
         Lands::Away => Ok(None),
         Lands::Machine(dest) => {
-            let from_elsewhere = match before {
-                Some(before) => in_sandbox(before) || home_node(ctx, before)?.is_some_and(|was| was != dest),
-                None => false,
-            };
-            Ok((home.as_ref() != Some(&dest) || from_elsewhere).then_some(Onto::Machine(dest)))
+            let crosses = home.as_ref() != Some(&dest) || before.map(|before| was_off(ctx, before, &dest)).transpose()?.unwrap_or(false);
+            Ok(crosses.then_some(Onto::Machine(dest)))
         }
-        Lands::Pool => Ok(machines_reaching(ctx, after)?.iter().any(|m| Some(&m.id) != home.as_ref()).then_some(Onto::Any)),
+        Lands::Pool => {
+            let machines = machines_reaching(ctx, after)?;
+            let crosses = match (&home, before) {
+                // The caller's own machine alone may take it.
+                (Some(home), Some(before)) if machines.iter().all(|m| m.id == *home) => !machines.is_empty() && was_off(ctx, before, home)?,
+                (home, _) => machines.iter().any(|m| Some(&m.id) != home.as_ref()),
+            };
+            Ok(crosses.then_some(Onto::Any))
+        }
+    }
+}
+
+/// Whether a thread that stood as `before` was somewhere else than directly
+/// on `machine`: in a cloud sandbox, on an Agent-Managed server or in an
+/// Isolated VM ([`super::containment::kept`]), or on another machine, by where
+/// it lives or by what says where it runs, a place it is pinned to too
+/// ([`lands`]). Not so for one nothing named a machine for.
+///
+/// One that lives on `machine` ([`home_node`]) is there until a turn of it is
+/// placed elsewhere, though it is set to run on another machine or in a cloud
+/// sandbox next: such a move taken back brings nothing there. Only what says
+/// its turn is off that machine, or was left off it, counts then
+/// ([`super::containment::kept_now`], `containment::left_off_machines`). One
+/// set to run in an Isolated VM next lives on none.
+fn was_off(ctx: &Ctx, before: &Thread, machine: &NodeId) -> R<bool> {
+    use super::containment;
+    let home = home_node(ctx, before)?;
+    if home.as_ref() == Some(machine) {
+        return Ok(containment::kept_now(ctx, before)?.is_some() || containment::left_off_machines(before));
+    }
+    if home.is_some() || in_sandbox(before) || containment::kept(ctx, before)?.is_some() {
+        return Ok(true);
+    }
+    Ok(match lands(ctx, before)? {
+        Lands::Away => true,
+        Lands::Machine(was) => was != *machine,
+        Lands::Pool => false,
+    })
+}
+
+/// Every place and machine of the workspace, read once for many threads.
+struct Fleet {
+    places: Vec<Place>,
+    nodes: Vec<Node>,
+}
+
+impl Fleet {
+    fn read(ctx: &Ctx) -> R<Fleet> {
+        Ok(Fleet { places: ctx.list::<Place>("1", &[])?, nodes: ctx.list::<Node>("1", &[])? })
+    }
+
+    /// [`machines_reaching`], of this fleet.
+    fn reaching(&self, ctx: &Ctx, thread: &Thread) -> R<impl Iterator<Item = &Node>> {
+        let reaching = super::reach::reaching(ctx, thread)?;
+        Ok(self.nodes.iter().filter(move |n| n.is_machine() && pill_proto::targets::machine_reaches(&[], &self.places, &n.id, Some(n), false, &reaching)))
     }
 }
 
@@ -470,13 +529,7 @@ pub(crate) fn crossing(ctx: &Ctx, caller: &Thread, before: Option<&Thread>, afte
 /// may be placed there once he resumes it, and no wall is weighed again then
 /// (`pill_hub::targets::exec_withheld` looks only at its remote commands).
 fn machines_reaching(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
-    let places = ctx.list::<Place>("1", &[])?;
-    let reaching = super::reach::reaching(ctx, thread)?;
-    Ok(ctx
-        .list::<Node>("1", &[])?
-        .into_iter()
-        .filter(|n| n.is_machine() && pill_proto::targets::machine_reaches(&[], &places, &n.id, Some(n), false, &reaching))
-        .collect())
+    Ok(Fleet::read(ctx)?.reaching(ctx, thread)?.cloned().collect())
 }
 
 /// Holds a thread the calling thread starts (`before` none) or moves to the
@@ -487,16 +540,11 @@ fn machines_reaching(ctx: &Ctx, thread: &Thread) -> R<Vec<Node>> {
 /// refused when every machine it could be sent to is another's with its
 /// remote commands off; else the hub sends it only to one that takes it
 /// (`pill_hub::targets::exec_withheld`), and it waits while that one is
-/// paused or off. A caller held to an Isolated VM (`targets::caller_in_vm`)
-/// puts one on no machine at all, the VM's own among them, which is its own
-/// by its row: no crossing says so. One only left there by its last turn
-/// (`containment::left_in_vm`) is told that; any other, that it is in one.
+/// paused or off. A caller held to an Isolated VM puts one on no machine at
+/// all ([`held_in_vm`]).
 pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> R<()> {
     let Some(caller) = caller_row(ctx)? else { return Ok(()) };
-    if super::targets::caller_in_vm(ctx, &caller)? && lands(ctx, after)? != Lands::Away {
-        let only_left = super::containment::left_in_vm(&caller) && !super::targets::in_isolated_vm(ctx, &caller)? && !super::targets::helps_in_vm(ctx, &caller)?;
-        return not_allowed(if only_left { LEFT_MOVES_NOTHING } else { super::targets::VM_CONFINED });
-    }
+    held_in_vm(ctx, &caller, after)?;
     match crossing(ctx, &caller, before, after)? {
         None => Ok(()),
         Some(Onto::Machine(dest)) => check_exec_target(ctx, &caller, before, &dest, Exec::Thread).map(|_| ()),
@@ -507,18 +555,55 @@ pub(crate) fn check_move(ctx: &Ctx, before: Option<&Thread>, after: &Thread) -> 
     }
 }
 
+/// Refused where `caller` is held to an Isolated VM (`targets::caller_in_vm`)
+/// and `after` would land on a machine, or wherever the hub sends it: the VM's
+/// own machine too, which is the caller's own by its row, so no crossing says
+/// so, and with no machine reaching `after` yet. One only left there by its
+/// last turn (`containment::left_in_vm`) is told that; any other, that it is in
+/// one.
+fn held_in_vm(ctx: &Ctx, caller: &Thread, after: &Thread) -> R<()> {
+    if !super::targets::caller_in_vm(ctx, caller)? || lands(ctx, after)? == Lands::Away {
+        return Ok(());
+    }
+    let only_left = super::containment::left_in_vm(caller) && !super::targets::in_isolated_vm(ctx, caller)? && !super::targets::helps_in_vm(ctx, caller)?;
+    not_allowed(if only_left { LEFT_MOVES_NOTHING } else { super::targets::VM_CONFINED })
+}
+
+/// Where a thread may run from now on: where it lands, and the machines that
+/// may take it there (none where it lands off every one of the owner's, or on
+/// one that does not reach its work). One paused or off counts: it may take
+/// the thread later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stands {
+    lands: Lands,
+    on: BTreeSet<NodeId>,
+}
+
+impl Stands {
+    fn of(ctx: &Ctx, fleet: &Fleet, thread: &Thread) -> R<Stands> {
+        let lands = lands(ctx, thread)?;
+        let on = match &lands {
+            Lands::Away => BTreeSet::new(),
+            Lands::Machine(node) => fleet.reaching(ctx, thread)?.filter(|n| n.id == *node).map(|n| n.id.clone()).collect(),
+            Lands::Pool => fleet.reaching(ctx, thread)?.map(|n| n.id.clone()).collect(),
+        };
+        Ok(Stands { lands, on })
+    }
+
+    /// Whether one that stood so and stands as `now` goes on where it was: it
+    /// lands the same, and no machine may take it that might not before.
+    fn holds(&self, now: &Stands) -> bool {
+        self.lands == now.lands && now.on.is_subset(&self.on)
+    }
+}
+
 /// Whether a thread moved between projects goes on where it was: what it
-/// inherits there names the same machine, or none as before and no machine
-/// reaches it there that did not before (one paused or off counts: it may
-/// take the thread later). Such a move puts nothing on another machine.
+/// inherits there names the same machine, or none as before, and no machine
+/// reaches it there that did not before ([`Stands`]). Such a move puts
+/// nothing on another machine.
 pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
-    Ok(match (lands(ctx, before)?, lands(ctx, after)?) {
-        (Lands::Pool, Lands::Pool) => {
-            let had = machines_reaching(ctx, before)?;
-            machines_reaching(ctx, after)?.iter().all(|m| had.iter().any(|h| h.id == m.id))
-        }
-        (was, now) => was == now,
-    })
+    let fleet = Fleet::read(ctx)?;
+    Ok(Stands::of(ctx, &fleet, before)?.holds(&Stands::of(ctx, &fleet, after)?))
 }
 
 /// Holds a thread the calling thread moves into another project, where that
@@ -529,16 +614,117 @@ pub(crate) fn stays(ctx: &Ctx, before: &Thread, after: &Thread) -> R<bool> {
 /// of it is told to a caller whose work it does not reach. Nothing to hold
 /// for the member, the hub, or one that goes on where it was ([`stays`]).
 /// Weighed again once the move is done, where it let go of what the thread
-/// was bound to (`run::thread_move`).
+/// was bound to (`run::thread_move`); the threads under it are weighed then
+/// too ([`Helpers::check`]).
 pub(crate) fn check_project_move(ctx: &Ctx, before: &Thread, after: &Thread) -> R<()> {
     let Some(caller) = caller_row(ctx)? else { return Ok(()) };
     if stays(ctx, before, after)? {
         return Ok(());
     }
-    if elsewhere(ctx, Some(&caller), after)? {
-        caller_walls(ctx, &caller, Some(before), Exec::Thread)?;
+    weigh_moved(ctx, &caller, before, after)
+}
+
+/// The walls [`check_project_move`] holds one that does not stay to: a caller
+/// held to an Isolated VM moves none out of one ([`held_in_vm`]), and one
+/// brought onto the caller's own machine from elsewhere ([`crossing`]) meets
+/// them as one put on another does.
+fn weigh_moved(ctx: &Ctx, caller: &Thread, before: &Thread, after: &Thread) -> R<()> {
+    held_in_vm(ctx, caller, after)?;
+    if elsewhere(ctx, Some(caller), after)? || crossing(ctx, caller, Some(before), after)?.is_some() {
+        caller_walls(ctx, caller, Some(before), Exec::Thread)?;
     }
-    takes_it_there(ctx, Some(&caller), after).map(|_| ())
+    takes_it_there(ctx, Some(caller), after).map(|_| ())
+}
+
+/// The threads under one the calling thread moves into another project (not
+/// archived), each as it stood before the move. They keep their own project,
+/// but every parent's narrows what reaches a thread, so the move may bring one
+/// a machine it could not run on, and it frees one at rest from an
+/// Agent-Managed server or a place that no longer takes its work.
+///
+/// Read before the moved thread's row is written: after, a helper's reach is
+/// read through its parent's new project whichever row of its own is asked
+/// about, and it would always seem to stay.
+pub(crate) struct Helpers {
+    /// The caller, as it was then: it may be the one moved, or under it.
+    by: Option<Thread>,
+    each: Vec<(Thread, Stands)>,
+}
+
+impl Helpers {
+    /// Those under `moved`; none where no thread calls: the member and the
+    /// hub are held to nothing here.
+    pub(crate) fn under(ctx: &Ctx, moved: &ThreadId) -> R<Helpers> {
+        let Some(by) = caller_row(ctx)? else { return Ok(Helpers { by: None, each: Vec::new() }) };
+        let fleet = Fleet::read(ctx)?;
+        let mut each = Vec::new();
+        for id in super::reach::threads_under(ctx, moved)? {
+            if id == *moved {
+                continue;
+            }
+            let Some(row) = ctx.get::<Thread>(id.as_str())?.filter(|row| row.state != ThreadState::Archived) else { continue };
+            let stood = Stands::of(ctx, &fleet, &row)?;
+            each.push((row, stood));
+        }
+        Ok(Helpers { by: Some(by), each })
+    }
+
+    /// The move done, all it let go of let go: holds each that may run now
+    /// where it could not to the walls the moved thread is held to
+    /// ([`check_project_move`]), the whole move refused where one does not
+    /// pass. Each of those, and each freed from what it was bound to, is
+    /// where it is on the caller's word from now ([`Thread::placed_by`]), so
+    /// no machine that takes no work from other places is sent it later
+    /// (`pill_hub::targets::exec_withheld`). One archived, or that goes on
+    /// where it was, is left as it is.
+    pub(crate) fn check(&self, ctx: &mut Ctx) -> R<()> {
+        let Some(by) = &self.by else { return Ok(()) };
+        if self.each.is_empty() {
+            return Ok(());
+        }
+        let fleet = Fleet::read(ctx)?;
+        for (before, stood) in &self.each {
+            let Some(mut now) = ctx.get::<Thread>(before.id.as_str())? else { continue };
+            let stays = stood.holds(&Stands::of(ctx, &fleet, &now)?);
+            if stays && bound_to(before) == bound_to(&now) {
+                continue;
+            }
+            if !stays {
+                weigh_moved(ctx, by, before, &now)?;
+            }
+            super::run::placed_by_caller(ctx, &mut now);
+            ctx.put(&mut now)?;
+        }
+        Ok(())
+    }
+
+    /// Those the move done would put on another machine ([`crossing`]), each
+    /// as it was before, and where: what is asked of the member first where
+    /// the caller's approvals ask everything (`setting::exec_by_thread`).
+    pub(crate) fn crossing(&self, ctx: &Ctx) -> R<Vec<(Thread, Onto)>> {
+        let mut out = Vec::new();
+        let Some(by) = &self.by else { return Ok(out) };
+        if self.each.is_empty() {
+            return Ok(out);
+        }
+        let fleet = Fleet::read(ctx)?;
+        for (before, stood) in &self.each {
+            let Some(now) = ctx.get::<Thread>(before.id.as_str())? else { continue };
+            if stood.holds(&Stands::of(ctx, &fleet, &now)?) {
+                continue;
+            }
+            if let Some(onto) = crossing(ctx, by, Some(before), &now)? {
+                out.push((before.clone(), onto));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// What says where a thread runs that a move may let go of: the machine it
+/// lives on, its own target, its place and the one it is pinned to.
+pub(crate) fn bound_to(row: &Thread) -> (&Option<NodeId>, &Option<pill_proto::targets::ExecTarget>, &Option<PlaceId>, &Option<PlaceId>) {
+    (&row.node, &row.target, &row.place, &row.pinned_place)
 }
 
 /// Whether `after` lands on another machine than `caller`'s (none: a caller

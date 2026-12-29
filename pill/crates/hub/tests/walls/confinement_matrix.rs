@@ -589,6 +589,41 @@ async fn an_isolated_thread_reaches_no_machine() {
     assert_eq!((w.asks().await.len(), w.ordered().len()), (0, 0));
 }
 
+/// A thread in an Isolated VM reads the threads and jobs it sees without the
+/// place on a machine each is at, its own row among them; a place on no
+/// machine is still named. The same reads name both before it is put in the
+/// VM.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_isolated_thread_reads_no_place_on_a_machine() {
+    let mut w = world("matrix-vm-places").await;
+    let (node, place, project) = (w.node.clone(), w.place.clone(), w.project.clone());
+    let report = pill_proto::vm::VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: Default::default(), active: Vec::new() };
+    w.hub.record.hub("vm-reported", Command::HubNodeVmReported(NodeVmReported { node: node.clone(), report })).await.unwrap();
+    let nowhere = w.member.created("place.add", json!({ "name": "Anywhere", "where": "here", "at_once": 4, "when_full": { "then": "queue" } }));
+    let there = w.member.created("thread.create", json!({ "project": project, "title": "At the studio" }));
+    let loose = w.member.created("thread.create", json!({ "project": project, "title": "At no machine" }));
+    for (thread, at) in [(&there, &place), (&loose, &nowhere)] {
+        w.member.done("thread.pin_place", json!({ "thread": thread, "place": at }));
+    }
+    w.member.done("thread.pin_place", json!({ "thread": w.worker, "place": place }));
+    let job = w.member.created("job.start", json!({ "thread": there, "command": "ls", "place": place }));
+    let worker = w.worker.to_string();
+    for in_vm in [false, true] {
+        if in_vm {
+            w.member.done("thread.set_target", json!({ "thread": worker, "target": format!("vm:{node}") }));
+        }
+        for (collection, id, key, at, on_machine) in [("threads", &there, "pinned_place", &place, true), ("threads", &worker, "pinned_place", &place, true), ("threads", &loose, "pinned_place", &nowhere, false), ("jobs", &job, "place", &place, true)] {
+            for args in [json!({ "collection": collection, "id": id, "view": "full" }), json!({ "collection": collection, "view": "full" })] {
+                let told = w.call("record_rows", args.clone()).await.unwrap_or_else(|why| panic!("{args}: {why}"));
+                let row = told["rows"].as_array().unwrap_or_else(|| panic!("no rows: {told}")).iter().find(|row| row["id"] == json!(id)).unwrap_or_else(|| panic!("{args}: {id} is not seen: {told}")).clone();
+                let named = !(in_vm && on_machine);
+                assert_eq!(row.get(key).and_then(Value::as_str), named.then_some(at.as_str()), "in a VM {in_vm}: {args}: {row}");
+                assert!(!in_vm || !told.to_string().contains(&place), "{args}: {told}");
+            }
+        }
+    }
+}
+
 /// Whose word put a task's work where it runs is told to no one, once it is
 /// closed too: read by its id, or in the list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

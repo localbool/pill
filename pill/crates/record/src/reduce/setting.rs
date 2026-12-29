@@ -4972,12 +4972,19 @@ fn apply_directed(ctx: &mut Ctx, row: &Thread, thread: &ThreadId, command: &Comm
 /// ([`super::remote::crossing`]) it stands. Else it is undone, and the
 /// member asked, before anything of it is there: his yes does it as the
 /// thread, every wall weighed again ([`apply_moved`]). The member's direct
-/// word and a standing approval never carry it.
+/// word and a standing approval never carry it. A thread moved into another
+/// project is asked about for the threads under it too, though it stays where
+/// it was itself ([`super::remote::Helpers`]), and the ask says which.
 fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Output> {
     let row: Thread = ctx.need(thread.as_str())?;
     let before = match super::remote::moved_thread(command) {
         Some(moved) => ctx.get::<Thread>(moved.as_str())?,
         None => None,
+    };
+    // Those under it, as each stands before the step.
+    let helpers = match command {
+        Command::ThreadMove(a) => Some(super::remote::Helpers::under(ctx, &a.thread)?),
+        _ => None,
     };
     let mark = crate::hub::Mark::take(ctx)?;
     let out = match super::run(ctx, command) {
@@ -4999,18 +5006,20 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         (before, Some(after)) => super::remote::crossing(ctx, &row, before.as_ref(), after)?,
         (_, None) => None,
     };
-    let Some(onto) = onto else {
+    let under = helpers.map(|helpers| helpers.crossing(ctx)).transpose()?.unwrap_or_default();
+    if onto.is_none() && under.is_empty() {
         mark.keep(ctx)?;
         return Ok(out);
-    };
+    }
     mark.undo(ctx)?;
-    let machine = match &onto {
-        // Named only where the asking thread's work reaches it: a
-        // discussion's may be one it is not told of.
-        super::remote::Onto::Machine(node) => super::plain::machine_name(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?,
-        super::remote::Onto::Any => None,
+    // The one machine all of it goes to, else none named.
+    let mut all = onto.iter().chain(under.iter().map(|(_, onto)| onto));
+    let first = all.next();
+    let machine = match first.filter(|first| all.all(|other| other == *first)) {
+        Some(onto) => onto_text(ctx, onto)?,
+        None => ONE_OF_YOURS.to_owned(),
     };
-    let machine = machine.as_deref().map_or("one of your machines", str::trim);
+    let machine = machine.as_str();
     let (title, was, will) = match (command, &before) {
         (Command::ThreadCreate(a), _) => {
             let opens = a.first_message.as_deref().map(str::trim).filter(|text| !text.is_empty());
@@ -5018,9 +5027,34 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         }
         (Command::DiscussionCreate(a), _) => (format!("Open a discussion on {machine}"), String::new(), [a.title.trim(), a.first_message.trim()].join("\n")),
         (_, Some(moved)) => {
-            let named = Some(moved.title.trim()).filter(|t| !t.is_empty()).unwrap_or("this thread");
-            let now = super::targets::effective_target(ctx, moved)?;
-            (format!("Move {named} to {machine}"), target_text(ctx, now.as_ref())?, format!("On {machine}, directly"))
+            let named = on_one_line(&moved.title);
+            let named = if named.is_empty() { "this thread" } else { named.as_str() };
+            match (&onto, under.as_slice()) {
+                (Some(onto), []) => (format!("Move {named} to {machine}"), runs_text(ctx, moved)?, format!("On {}, directly", onto_text(ctx, onto)?)),
+                (None, [(helper, onto)]) => {
+                    let title = format!("Move {named}, which puts {} on {machine}", helper_text(ctx, helper)?);
+                    // Where one it does not see runs is not told it either.
+                    let was = if super::run::actor_sees_thread(ctx, helper)? { runs_text(ctx, helper)? } else { RUNS_NOW.to_owned() };
+                    (title, was, format!("On {}, directly", onto_text(ctx, onto)?))
+                }
+                (moves, _) => {
+                    let title = match moves {
+                        Some(_) => format!("Move {named} and {} under it to {machine}", counted(under.len())),
+                        None => format!("Move {named}, which puts {} under it on {machine}", counted(under.len())),
+                    };
+                    let mut lines = Vec::new();
+                    if let Some(onto) = moves {
+                        lines.push(format!("{named}: on {}, directly", onto_text(ctx, onto)?));
+                    }
+                    for (helper, onto) in under.iter().take(HELPERS_NAMED) {
+                        lines.push(format!("{}: on {}, directly", helper_text(ctx, helper)?, onto_text(ctx, onto)?));
+                    }
+                    if let Some(more) = under.len().checked_sub(HELPERS_NAMED).filter(|more| *more > 0) {
+                        lines.push(format!("and {more} more"));
+                    }
+                    (title, String::new(), lines.join("\n"))
+                }
+            }
         }
         _ => return invalid("there is no such thread to move"),
     };
@@ -5063,6 +5097,60 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
         );
     }
     Ok(out)
+}
+
+/// The most threads under a moved one its ask names, one line each.
+const HELPERS_NAMED: usize = 8;
+
+/// Where a thread runs now, to one not told where.
+const RUNS_NOW: &str = "Where it runs now";
+
+/// A machine an ask names to no thread that is not told of it.
+const ONE_OF_YOURS: &str = "one of your machines";
+
+fn counted(threads: usize) -> String {
+    if threads == 1 { "1 thread".to_owned() } else { format!("{threads} threads") }
+}
+
+/// Where a thread would be put, in the words of the ask: the machine named
+/// only to a thread told of it (`plain::machine_name`: a discussion's may be
+/// one it is not).
+fn onto_text(ctx: &Ctx, onto: &super::remote::Onto) -> R<String> {
+    let name = match onto {
+        super::remote::Onto::Machine(node) => super::plain::machine_name(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?,
+        super::remote::Onto::Any => None,
+    };
+    Ok(name.unwrap_or_else(|| ONE_OF_YOURS.to_owned()))
+}
+
+/// Where `moved` runs now, in the words of the ask: nothing of a machine or
+/// server the asking thread is not told of (`plain::machine_name`, an Isolated
+/// VM's by the VM's own reach), not even that it runs on one.
+fn runs_text(ctx: &Ctx, moved: &Thread) -> R<String> {
+    let now = super::targets::effective_target(ctx, moved)?;
+    if let Some((node, isolated)) = now.as_ref().and_then(|target| Some((target.node()?, target.isolated()))) {
+        if super::plain::machine_name(ctx, node.as_str(), isolated, super::plain::sight_of(ctx)?.as_ref())?.is_none() {
+            return Ok(RUNS_NOW.to_owned());
+        }
+    }
+    target_text(ctx, now.as_ref())
+}
+
+/// A thread under a moved one, in the words of the ask: by its title only
+/// where the asking thread sees it.
+fn helper_text(ctx: &Ctx, helper: &Thread) -> R<String> {
+    let title = on_one_line(&helper.title);
+    Ok(if title.is_empty() || !super::run::actor_sees_thread(ctx, helper)? { "a thread under it".to_owned() } else { title })
+}
+
+/// A thread's title in the words of an ask that names each on a line of its
+/// own: on one line, with nothing that would hide or reorder what the member
+/// reads ([`super::remote::odd_char`]), so no title adds a line he would take
+/// for the hub's.
+fn on_one_line(title: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let shown: String = title.chars().map(|c| if breaks(c) { ' ' } else { c }).filter(|c| !super::remote::odd_char(*c)).collect();
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The member's yes to a thread started on another machine or moved onto
@@ -8091,6 +8179,22 @@ fn reshown_as(ctx: &mut Ctx, row: &Thread, command: &Command, placed: bool) -> R
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    /// A title in an ask is one line, with nothing in it that hides or
+    /// reorders words; plain ones, other scripts' too, are as they were.
+    #[test]
+    fn a_title_in_an_ask_is_one_line() {
+        for (title, shown) in [
+            ("  Fix the   printer ", "Fix the printer"),
+            ("Notes: stays\nIts own helper: on the Studio", "Notes: stays Its own helper: on the Studio"),
+            ("a\r\nb\u{85}c\u{2028}d\u{2029}e\tf\u{0}g\u{1b}h", "a b c d e f g h"),
+            ("Pay\u{202E}lla\u{2066} \u{200B}now\u{FEFF}", "Paylla now"),
+            ("\n\u{200B}\u{3164}", ""),
+            ("Zürich 印刷 طباعة \u{2764}", "Zürich 印刷 طباعة \u{2764}"),
+        ] {
+            assert_eq!(on_one_line(title), shown, "{title:?}");
+        }
+    }
 
     /// `rule.mark` is asked of the member on every turn that carries no
     /// direct word of his (TP-3 Review 2, ahead of Hive's lazy tools in

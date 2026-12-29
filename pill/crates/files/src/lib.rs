@@ -2897,11 +2897,12 @@ impl Walls {
     /// Whether the file opened as `file` is one of the machine's keys and
     /// logins under another name (a hard link): on Unix looked for only where
     /// a file has more than one. Where a vault held more than was looked at,
-    /// a file with more than one name may be one of its ([`VaultLink::Unsure`]).
+    /// a file with more than one name may be one of its ([`VaultLink::Unsure`]);
+    /// so may one that cannot be looked at.
     #[cfg(unix)]
     fn vault_link(&self, file: &std::fs::File) -> VaultLink {
         use std::os::unix::fs::MetadataExt;
-        file.metadata().map_or(VaultLink::No, |meta| self.vault_link_of(identity(&meta), meta.nlink()))
+        file.metadata().map_or(VaultLink::Unsure, |meta| self.vault_link_of(identity(&meta), meta.nlink()))
     }
 
     /// [`Walls::vault_link`], of a file by what it is (`id`) and how many

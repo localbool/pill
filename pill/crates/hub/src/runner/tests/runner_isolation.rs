@@ -1922,6 +1922,32 @@ async fn a_turn_a_thread_started_goes_past_a_machine_closed_to_other_places_sinc
     stopped(hub, dir).await;
 }
 
+/// A turn another thread started, its only running machine closed to work
+/// from other places and the other one paused: it waits for the paused one,
+/// and says why the running one is not sent it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_kept_off_the_only_running_machine_says_it_takes_no_work_from_elsewhere() {
+    for paused_first in [false, true] {
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let (hub, owner, dir) = hub_that_runs_with(&format!("closed-and-paused-{paused_first}"), "a-harness", clock, |config| config.no_node_ms = 300).await;
+        let (first, other) = two_machines(&hub, &owner).await;
+        let (closed, paused) = if paused_first { (other, first) } else { (first, other) };
+        let starter = resting_thread(&hub, &owner, "Starter").await;
+        let thread = resting_thread(&hub, &Actor::Thread { thread: starter }, "Started").await;
+        owner_does(&hub, &owner, "node.remote_commands_configure", serde_json::json!({ "node": closed.node, "enabled": false })).await;
+        owner_does(&hub, &owner, "node.pause", serde_json::json!({ "node": paused.node })).await;
+        say(&hub, &owner, &thread, "go").await;
+        let said = within("its wait is over, saying why", || async { hub.transcripts.view(&thread).and_then(|view| view.error) }).await;
+        assert!(said.contains("work from other places"), "paused first {paused_first}: {said}");
+        for machine in [&closed, &paused] {
+            machine.caught_up(&hub).await;
+            assert!(machine.told(&thread).is_empty(), "{:?}", machine.told(&thread));
+        }
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["go"], "its message still queued");
+        stopped(hub, dir).await;
+    }
+}
+
 /// A machine switched off and on again each time a turn is placed on it: the
 /// turn is prepared again so many times, a little later each time, never on
 /// what was read while the machine was off, then waits as one with nowhere
