@@ -1115,7 +1115,11 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
-        Record::open(&dir.join("record.db"), transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
+        let said = transcripts.said().unwrap();
+        // Closed before anything copies the folder: a drop alone leaves its
+        // `-wal` and `-shm` to go at some moment after.
+        transcripts.close();
+        Record::open(&dir.join("record.db"), said, clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap()
     }
 
     fn made(applied: Applied) -> String {
@@ -1183,6 +1187,9 @@ mod tests {
         /// The update failed: the databases put back as rollback `id`, said
         /// as the watchdog says it, and the record opened again on them. It
         /// is not put right yet. Answers the folder the failed run's are in.
+        /// The failed run's record is open as its files move, so its `-wal`
+        /// goes with it, as a killed hub's does: SQLite deletes none beside
+        /// a database that is not where it was opened.
         fn rolled_back(&mut self, id: &str, (copy, copy_at): &(PathBuf, Millis)) -> PathBuf {
             let at = self.clock.advance(60_000);
             let aside = pill_watchdog::failed_folder(&self.dir, "0.2.0", at);
@@ -1209,7 +1216,14 @@ mod tests {
             self.dir.join("upgrade/last.json")
         }
 
+        /// The hub stopped: every connection to its record is closed as this
+        /// returns, as the watchdog finds it once the hub's process ended.
+        fn stop(&mut self) {
+            std::mem::replace(&mut self.record, Record::stopped()).close();
+        }
+
         fn restart(&mut self) {
+            self.stop();
             self.clock.advance(1_000);
             self.record = open(&self.dir, self.clock.clone());
         }
@@ -2646,7 +2660,7 @@ mod tests {
         assert_eq!(w.post(&a, "lost again").await, lost - 1);
         w.rolled_back("r1", &copy);
         // The hub's start opens the record itself.
-        w.record = Record::stopped();
+        w.stop();
         let mut config = crate::Config::at(&w.dir);
         config.move_token = Some("of no move".into());
         let Err(why) = crate::Hub::start(config, w.clock.clone()).await else { panic!("it started") };
@@ -2674,15 +2688,30 @@ mod tests {
         }
     }
 
+    /// A stopped hub's databases are closed, not closing: one still open as
+    /// they are copied deletes its `-wal` and `-shm` under the copy.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_world_stopped_holds_none_of_its_databases_open() {
+        let mut w = World::new("closed").await;
+        let open = |dir: &Path| -> Vec<PathBuf> {
+            let held = std::fs::read_dir("/proc/self/fd").unwrap().flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok());
+            held.filter(|file| file.starts_with(dir)).collect()
+        };
+        assert!(!open(&w.dir).is_empty(), "the premise: the record is open");
+        w.stop();
+        assert_eq!(open(&w.dir), Vec::<PathBuf>::new());
+        w.restart();
+        assert!(!open(&w.dir).is_empty());
+    }
+
     /// A rollback whose copy back of the record failed: the hub that starts
     /// after it finds no workspace, and says why and where its copy is.
     #[tokio::test]
     async fn a_hub_whose_record_was_not_put_back_says_so_as_it_refuses_to_start() {
         let mut w = World::new("left").await;
-        // Copied first: a record let go of closes its databases in its own
-        // time, and their `-wal` could go from under the copy.
+        w.stop();
         let (copy, copy_at) = w.copied();
-        w.record = Record::stopped();
         let aside = pill_watchdog::failed_folder(&w.dir, "0.2.0", copy_at + 1);
         let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at })).unwrap();
         let marked = pill_watchdog::rollback_marker(&pending, "/healthz said nothing", &aside, || "r0".into());

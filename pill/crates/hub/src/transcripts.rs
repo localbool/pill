@@ -1591,6 +1591,9 @@ struct Inner {
     /// The watchdog's restores of the hub's databases, the oldest first: the
     /// last is said in every node's welcome ([`Transcripts::restored`]).
     restores: Mutex<Vec<pill_proto::wire::HubRestored>>,
+    /// The thread that writes, for [`Transcripts::close`].
+    #[cfg(test)]
+    writing: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 #[derive(Clone)]
@@ -3298,17 +3301,47 @@ impl Transcripts {
             forgotten_path: forgotten_path(path),
             forgotten_kept: held_again.iter().cloned().collect(),
         };
-        std::thread::Builder::new()
+        let writing = std::thread::Builder::new()
             .name("pill-transcripts".into())
             .spawn(move || writer.run())
             .map_err(|err| format!("the transcript writer: {err}"))?;
+        // It runs until the store's last handle is gone; only tests wait for
+        // it to end ([`Transcripts::close`]).
+        #[cfg(not(test))]
+        drop(writing);
         if !held_again.is_empty() {
             eprintln!("pill-hub: dropping again the transcripts of {} threads dropped before", held_again.len());
             for thread in held_again {
                 let _ = tx.send(Write::Forget(thread));
             }
         }
-        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restores: Mutex::default() }) })
+        Ok(Transcripts {
+            inner: Arc::new(Inner {
+                path: path.to_path_buf(),
+                shared,
+                tx,
+                room,
+                readers: Readers::default(),
+                reclaim_until: AtomicI64::new(0),
+                restores: Mutex::default(),
+                #[cfg(test)]
+                writing: Mutex::new(Some(writing)),
+            }),
+        })
+    }
+
+    /// Lets the store go and waits until its writer has written what it was
+    /// handed and closed its connection, as [`crate::record::Record::close`]
+    /// does for the record. A reader handed out ([`Transcripts::said`]) is
+    /// its holder's to close. It must be the last handle: with another one
+    /// held, the writer never stops and this never returns.
+    #[cfg(test)]
+    pub(crate) fn close(self) {
+        let writing = self.inner.writing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        drop(self);
+        if let Some(writing) = writing {
+            let _ = writing.join();
+        }
     }
 
     /// How many handles hold this store open now ([`Record::holders`](crate::record::Record::holders)).

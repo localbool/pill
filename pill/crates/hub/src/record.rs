@@ -973,6 +973,9 @@ pub struct Record {
     queued_watchers: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
     /// Whether anyone does: all a command sent outside tests looks at.
     has_queued_watchers: Arc<AtomicBool>,
+    /// The threads that hold its connections, for [`Record::close`].
+    #[cfg(test)]
+    threads: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
 }
 
 /// How far each project's board has moved, in memory alone: a generation
@@ -1124,7 +1127,7 @@ impl Record {
         let board_gens: Arc<Mutex<BoardGens>> = Arc::default();
         let (board_tx, board_notify) = watch::channel(0u64);
         let board_moves = BoardMoves { gens: board_gens.clone(), notify: board_tx };
-        std::thread::Builder::new()
+        let writer = std::thread::Builder::new()
             .name("pill-record".into())
             .spawn(move || {
                 let opened = SqliteStore::open(&at).and_then(|store| {
@@ -1161,11 +1164,14 @@ impl Record {
         // shared queue's, and the point look-ups' own.
         let file_limit = soft_file_limit();
         let readers = readers_for(std::env::var("PILL_HUB_READERS").ok().as_deref(), file_limit);
-        let reads = spawn_readers(path, readers, "pill-record-read", registry_nudge_ms)?;
+        // Each runs until the record's last handle is gone; only tests wait
+        // for them to end ([`Record::close`]).
+        let mut threads = vec![writer];
+        let reads = spawn_readers(path, readers, "pill-record-read", registry_nudge_ms, &mut threads)?;
         let fast_readers = fast_readers_for(file_limit);
-        let fast_reads = spawn_readers(path, fast_readers, "pill-record-fast", registry_nudge_ms)?;
+        let fast_reads = spawn_readers(path, fast_readers, "pill-record-fast", registry_nudge_ms, &mut threads)?;
         opened.push(("readers", began.elapsed().saturating_sub(written)));
-        prepare_check_ins(path, to_prepare, Arc::downgrade(&tx), kept_clock.clone(), snapshots.clone(), registry_nudge_ms)?;
+        threads.push(prepare_check_ins(path, to_prepare, Arc::downgrade(&tx), kept_clock.clone(), snapshots.clone(), registry_nudge_ms)?);
         Ok(Record {
             tx,
             reads,
@@ -1191,7 +1197,25 @@ impl Record {
             slow_fast_reads: Arc::default(),
             queued_watchers: Arc::default(),
             has_queued_watchers: Arc::default(),
+            #[cfg(test)]
+            threads: Arc::new(Mutex::new(threads)),
         })
+    }
+
+    /// Lets the record go and waits until its writer and readers have closed
+    /// their connections: a drop alone does not wait, and the last of them to
+    /// close deletes the `-wal` and `-shm` beside the file at some moment
+    /// after it. For tests that then copy or move the files, as a watchdog
+    /// does once the hub's process has ended. It must be the last handle:
+    /// with another one held, the writer never stops and this never returns.
+    #[cfg(test)]
+    pub(crate) fn close(self) {
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop(self);
+        for thread in threads {
+            // One that panicked let its connection go as it unwound.
+            let _ = thread.join();
+        }
     }
 
     /// A record whose writer and readers have stopped: every read and
@@ -1230,6 +1254,7 @@ impl Record {
             slow_fast_reads: Arc::default(),
             queued_watchers: Arc::default(),
             has_queued_watchers: Arc::default(),
+            threads: Arc::default(),
         }
     }
 
@@ -1860,8 +1885,14 @@ fn queue_read<T: Send + 'static>(
 
 /// Opens `count` connections that read the record at `path`, each on a
 /// thread of its own named `name` and its number, all taking from one
-/// queue: the sender of that queue.
-fn spawn_readers(path: &Path, count: usize, name: &str, registry_nudge_ms: pill_proto::Millis) -> Result<std_mpsc::Sender<Reading>, RecordError> {
+/// queue: the sender of that queue. The threads are added to `threads`.
+fn spawn_readers(
+    path: &Path,
+    count: usize,
+    name: &str,
+    registry_nudge_ms: pill_proto::Millis,
+    threads: &mut Vec<std::thread::JoinHandle<()>>,
+) -> Result<std_mpsc::Sender<Reading>, RecordError> {
     let (reads, waiting) = std_mpsc::channel::<Reading>();
     let waiting = Arc::new(Mutex::new(waiting));
     for n in 0..count {
@@ -1869,7 +1900,7 @@ fn spawn_readers(path: &Path, count: usize, name: &str, registry_nudge_ms: pill_
             .map_err(|err| RecordError::Open(format!("{}: {err}", path.display())))?
             .with_registry_nudge_ms(registry_nudge_ms);
         let waiting = waiting.clone();
-        std::thread::Builder::new()
+        let reader = std::thread::Builder::new()
             .name(format!("{name}-{n}"))
             .spawn(move || loop {
                 // One reader waits at a time; the lock is let go before
@@ -1885,6 +1916,7 @@ fn spawn_readers(path: &Path, count: usize, name: &str, registry_nudge_ms: pill_
                 let _ = store.snapshot(read);
             })
             .map_err(|err| RecordError::Open(format!("the record's reader: {err}")))?;
+        threads.push(reader);
     }
     Ok(reads)
 }
@@ -1954,7 +1986,7 @@ impl Beside {
 /// up neither a commit nor any other read. Each goes back to the writer
 /// ([`Job::Prepared`]), whose next tick weighs it again and opens it. Every
 /// one asked for is answered, one whose count panicked too: nobody else
-/// counts them.
+/// counts them. Answers the thread it runs on.
 fn prepare_check_ins(
     path: &Path,
     wanted: std_mpsc::Receiver<pill_proto::ProjectId>,
@@ -1962,7 +1994,7 @@ fn prepare_check_ins(
     clock: Arc<dyn Clock>,
     snapshots: Snapshots,
     registry_nudge_ms: pill_proto::Millis,
-) -> Result<(), RecordError> {
+) -> Result<std::thread::JoinHandle<()>, RecordError> {
     let path = path.to_path_buf();
     let open = move || {
         SqliteStore::open_reader(&path)
@@ -2003,8 +2035,7 @@ fn prepare_check_ins(
                 }
             }
         })
-        .map_err(|err| RecordError::Open(format!("the check-ins' reader: {err}")))?;
-    Ok(())
+        .map_err(|err| RecordError::Open(format!("the check-ins' reader: {err}")))
 }
 
 /// How long a writer's job, or a wait for one, may take before the hub
