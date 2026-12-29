@@ -832,15 +832,15 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         tool(
             SUBSCRIBE_TOOL,
-            "Wait for a reply or an event without polling: the answer in one WhatsApp chat about a delivery, an email about a booking, a pull request, a ride's status. Each wakes this thread within seconds. Subscribe before you send what it answers. It ends by itself, unsaid if nothing came; `integration_unsubscribe` once done. `integration_catalog` with a `query` lists each trigger's params and filter fields.",
+            "Wait for a reply or an event without polling: the answer in one WhatsApp chat about a delivery, an email about a booking, a pull request, a ride's status. Each wakes this thread within seconds. Subscribe before you send what it answers, your own messages filtered out: a chat's trigger passes those on too. It ends by itself, unsaid if nothing came; `integration_unsubscribe` once done. `integration_catalog` with a `query` lists each trigger's params and filter fields.",
             json!({
                 "integration": text("Its id, e.g. `wacli`."),
                 "profile": text("A profile's slug or name; optional with one."),
                 "trigger": text("The trigger's id, e.g. `messages.new`."),
                 "params": { "type": "object", "description": "The trigger's own params, by name." },
-                "filter": { "type": "object", "description": "Only events where every clause holds: `{\"clauses\": [{\"field\": \"chat_jid\", \"op\": \"eq\", \"value\": \"...\"}]}`. `op`: eq, not_eq, in, contains, prefix; `case_insensitive` optional." },
+                "filter": { "type": "object", "description": "Only events where every clause holds: `{\"clauses\": [{\"field\": \"chat_jid\", \"op\": \"eq\", \"value\": \"...\"}, {\"field\": \"is_from_me\", \"op\": \"eq\", \"value\": false}]}`. `op`: eq, not_eq, in, contains, prefix; `case_insensitive` optional." },
                 "ttl_secs": int(format!("{SUBSCRIPTION_TTL_LEAST_SECS} to {SUBSCRIPTION_TTL_MOST_SECS}; default {SUBSCRIPTION_TTL_DEFAULT_SECS}.")),
-                "max_events": int(format!("Ends after this many; 1 waits for one. Up to {SUBSCRIPTION_EVENTS_MOST}.")),
+                "max_events": int(format!("Ends after this many; 1 waits for one. Your own messages count unless filtered out. Up to {SUBSCRIPTION_EVENTS_MOST}.")),
                 "debounce_ms": int(format!("Events this close go as one message: 0 to {SUBSCRIPTION_DEBOUNCE_MOST_MS}; default {SUBSCRIPTION_DEBOUNCE_DEFAULT_MS}.")),
                 "note": text("Said back with each event: what to do with it."),
             }),
@@ -853,13 +853,19 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
+/// The triggers of an integration this hub runs: `tools` as
+/// [`catalog_triggers`] says it.
+pub(super) fn offered_triggers(entry: &Entry, tools: bool) -> impl Iterator<Item = &pill_plugin::integration::TriggerSpec> {
+    entry.manifest.triggers.iter().filter(move |t| tools || t.kind != pill_plugin::integration::TriggerKind::McpPoll)
+}
+
 /// An integration's triggers as `integration_catalog` says them, or none
 /// where it has none: in a listing narrowed to a few (`whole`), all it takes
 /// to subscribe to each; in a broad one, enough to ask for more by name.
 /// `tools`: whether this hub runs those that poll an MCP server's tool; where
 /// it does not, none of them is named.
 pub fn catalog_triggers(entry: &Entry, whole: bool, tools: bool) -> Option<Value> {
-    let offered: Vec<&pill_plugin::integration::TriggerSpec> = entry.manifest.triggers.iter().filter(|t| tools || t.kind != pill_plugin::integration::TriggerKind::McpPoll).collect();
+    let offered: Vec<&pill_plugin::integration::TriggerSpec> = offered_triggers(entry, tools).collect();
     if offered.is_empty() {
         return None;
     }

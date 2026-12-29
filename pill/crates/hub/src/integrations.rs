@@ -4585,13 +4585,18 @@ pub fn has_usable_cli(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, n
 /// Whether a thread may use, where its turn runs, any integration with an
 /// event it could subscribe to (`integration_subscribe`): one of either kind,
 /// a hosted or local MCP server too, whose manifest declares a trigger this
-/// hub runs, and that lets its events be kept. Asked as [`usable_clis`] is, so
-/// what a thread is told of them moves only when that would. A hosted server's
-/// sign-in is read by its last check alone: the call itself is held to the
-/// key store's.
+/// hub runs, at the level it is given ([`trigger_level_allows`]: WhatsApp's
+/// needs Standard), and that lets its events be kept. What it is given is read
+/// as [`usable_clis`] reads it. A hosted server's sign-in is read by its last
+/// check alone: the call itself is held to the key store's.
 pub fn has_usable_events(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, now: pill_proto::Millis) -> Result<bool, pill_record::StoreError> {
-    let tells = |entry: &Entry| subscriptions::keeps_no_events(entry).is_none() && subscriptions::catalog_triggers(entry, false, catalog.polls_tools()).is_some();
-    Ok(!usable_up_to(store, row, catalog, now, 1, tells, |_, _| ())?.is_empty())
+    let polls = catalog.polls_tools();
+    let tells = |entry: &Entry| subscriptions::keeps_no_events(entry).is_none() && subscriptions::offered_triggers(entry, polls).next().is_some();
+    let runs = |entry: &Entry, given: Vec<(Option<IntegrationProfileRow>, CapabilityTier)>| {
+        let one = |spec| given.iter().any(|(profile, tier)| subscribable_at(entry, spec, profile.as_ref(), *tier));
+        subscriptions::offered_triggers(entry, polls).any(one).then_some(())
+    };
+    Ok(!usable_up_to(store, row, catalog, now, 1, tells, runs)?.is_empty())
 }
 
 /// The first `most` of [`usable_clis`] found, in no order it promises.
@@ -4600,21 +4605,21 @@ fn usable_clis_up_to(store: &SqliteStore, row: &Thread, catalog: &dyn ToldOf, no
     usable_up_to(store, row, catalog, now, most, is_cli, |entry, mut given| {
         given.sort_by(|(a, _), (b, _)| a.as_ref().map(|p| (&p.slug, &p.id)).cmp(&b.as_ref().map(|p| (&p.slug, &p.id))));
         let program = [entry.manifest.binary_name.as_deref(), entry.manifest.runtime.command.as_deref()].into_iter().flatten().map(str::trim).find(|p| !p.is_empty()).unwrap_or(&entry.id);
-        UsableCli {
+        Some(UsableCli {
             id: entry.id.clone(),
             name: entry.name().to_owned(),
             program: program.to_owned(),
             summary: entry.summary().to_owned(),
             profiles: given.into_iter().map(|(p, tier)| (p.map_or_else(|| DEFAULT_PROFILE.to_owned(), |p| p.slug), tier)).collect(),
-        }
+        })
     })
 }
 
 /// The first `most` integrations `wanted` picks that a thread may use where
-/// its turn runs, each as `said` puts it with the profiles it is given. A
-/// workspace with none on reads its connections alone, and one with none
-/// signed in its profiles besides: never where the thread runs, nor what
-/// it is given.
+/// its turn runs, each as `said` puts it with the profiles it is given and the
+/// level of each, or left out where that says none. A workspace with none on
+/// reads its connections alone, and one with none signed in its profiles
+/// besides: never where the thread runs, nor what it is given.
 fn usable_up_to<T>(
     store: &SqliteStore,
     row: &Thread,
@@ -4622,7 +4627,7 @@ fn usable_up_to<T>(
     now: pill_proto::Millis,
     most: usize,
     wanted: impl Fn(&Entry) -> bool,
-    said: impl Fn(&Entry, Vec<(Option<IntegrationProfileRow>, CapabilityTier)>) -> T,
+    said: impl Fn(&Entry, Vec<(Option<IntegrationProfileRow>, CapabilityTier)>) -> Option<T>,
 ) -> Result<Vec<T>, pill_record::StoreError> {
     if row.contact_conversation() {
         return Ok(Vec::new());
@@ -4642,7 +4647,7 @@ fn usable_up_to<T>(
     let uses = ThreadUse::read(store, row, &connections)?;
     let found = on.into_iter().filter_map(|(connection, entry)| {
         let given = described_tiers(entry, reach_allowed(entry, Some(connection)), uses.usable(&entry.id, &profiles, Some(&runtime), now), Some(&runtime));
-        (!given.is_empty()).then(|| said(entry, given))
+        if given.is_empty() { None } else { said(entry, given) }
     });
     Ok(found.take(most).collect())
 }
@@ -10202,6 +10207,29 @@ pub fn plan_subscription_trigger<'a>(entry: &Entry, trigger: &pill_proto::Integr
     Ok((host, run))
 }
 
+/// Whether a trigger's command (`args`) runs at the level its place is
+/// `granted`, on a profile of its own level, or why not.
+///
+/// The manifest's own words, but for a parameter's value (which its manifest
+/// holds to a flag's value or a pattern, so it names no subcommand), never a
+/// caller's (as its probe and sign-in check are): held to the levels it offers
+/// and the read-only rule, but not to a level's list (`tier_subcommands`),
+/// which names what a caller may run. GitLab's read-only list leaves out
+/// `api`, which its pinned read-only polls run (`#20329` Review 1 P2-1). One
+/// such a list does name runs at that level, as a call of the same words would.
+fn trigger_level_allows(entry: &Entry, profile: Option<&IntegrationProfileRow>, granted: CapabilityTier, args: &[String]) -> Result<(), String> {
+    let own = profile.map_or(CapabilityTier::Admin, |p| p.capability_tier);
+    let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), granted, own, args);
+    allows(&IntegrationTierRules::default()).or_else(|_| allows(&entry.tier_rules()))
+}
+
+/// Whether a thread given `granted` on a profile may subscribe to a trigger,
+/// as far as its level goes: a command's as [`plan_trigger_run`] holds it, its
+/// parameters not yet set; an MCP server's tool, which only reads, at any.
+fn subscribable_at(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, profile: Option<&IntegrationProfileRow>, granted: CapabilityTier) -> bool {
+    spec.kind == pill_plugin::integration::TriggerKind::McpPoll || trigger_level_allows(entry, profile, granted, &spec.command_args).is_ok()
+}
+
 /// The run a trigger the manifest let through (`spec`, its words `args`)
 /// makes, held to every check a call's words are.
 fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec, args: Vec<String>, trigger: &pill_proto::IntegrationTriggerWatch, used: &RoutineUse, cursor_epoch: &str) -> Result<(NodeId, pill_proto::wire::IntegrationTriggerRun), String> {
@@ -10212,17 +10240,7 @@ fn plan_trigger_run(entry: &Entry, spec: &pill_plugin::integration::TriggerSpec,
     // At the level its place is given: a level's own blocked flags hold.
     let tier = effective_tier(entry, used.access.capability_tier).unwrap_or(used.access.capability_tier);
     let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &args)?)?;
-    let own_tier = used.profile.as_ref().map_or(CapabilityTier::Admin, |p| p.capability_tier);
-    // The manifest's own words, but for a parameter's value (which its
-    // manifest holds to a flag's value or a pattern, so it names no
-    // subcommand), never a caller's (as its probe and sign-in
-    // check are): held to the levels it offers and the read-only rule, but
-    // not to a level's list (`tier_subcommands`), which names what a
-    // caller may run. GitLab's read-only list leaves out `api`, which its
-    // pinned read-only polls run (`#20329` Review 1 P2-1). One such a list
-    // does name runs at that level, as a call of the same words would.
-    let allows = |rules: &IntegrationTierRules| tier_allows_offered(rules, &entry.offered_tiers(), used.access.capability_tier, own_tier, &args);
-    allows(&IntegrationTierRules::default()).or_else(|_| allows(&entry.tier_rules()))?;
+    trigger_level_allows(entry, used.profile.as_ref(), used.access.capability_tier, &args)?;
     bound_args(&run, &args)?;
     run.proxied = trigger_confined(entry);
     // One that sets a parameter goes as its manifest wrote it, for the node
@@ -13197,6 +13215,34 @@ pub(crate) mod tests {
         let run = polled(telegram, CapabilityTier::Standard);
         assert_eq!(run, plan_mcp_run(telegram, None).unwrap());
         assert!(run.proxied && run.needs_egress_cidrs_feature() && !run.allowed_cidrs.is_empty());
+    }
+
+    /// What a thread is told it may subscribe to is what it then may, at every
+    /// level, over every bundled command-line integration's triggers that need
+    /// no parameter: WhatsApp's at Standard and never at Read-only, GitHub's at
+    /// both.
+    #[test]
+    fn a_trigger_is_told_of_at_the_levels_it_runs_at() {
+        let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        let catalog = bundled();
+        let (mut asked, mut refused) = (0, BTreeSet::new());
+        for entry in catalog.iter().filter(|entry| entry.manifest.runtime.mode == RuntimeMode::Cli) {
+            for spec in entry.manifest.triggers.iter().filter(|spec| spec.params.values().all(|param| !param.required)) {
+                let watch = pill_proto::IntegrationTriggerWatch { integration_id: entry.id.clone(), profile_id: "default".into(), trigger_id: spec.id.clone(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params: BTreeMap::new(), match_filter: None };
+                for tier in entry.offered_tiers() {
+                    let used = RoutineUse { profile: None, access: EffectiveIntegrationAccess { node_id: Some(studio.clone()), capability_tier: tier, ..access() }, owner_proxy: None };
+                    let ran = plan_subscription_trigger(entry, &watch, &used, "", |_| None);
+                    assert_eq!(subscribable_at(entry, spec, None, tier), ran.is_ok(), "{} {} at {tier:?}: {:?}", entry.id, spec.id, ran.err());
+                    asked += 1;
+                    if ran.is_err() {
+                        refused.insert((entry.id.clone(), tier.as_str()));
+                    }
+                }
+            }
+        }
+        println!("{asked} asked, refused: {refused:?}");
+        assert!(refused.contains(&("wacli".to_owned(), "read_only")) && !refused.contains(&("wacli".to_owned(), "standard")), "{refused:?}");
+        assert!(refused.iter().all(|(id, tier)| id != "github" && *tier == "read_only"), "{refused:?}");
     }
 
     /// `3A-CLI-2-R1`: a command its manifest names at Read-only runs as a

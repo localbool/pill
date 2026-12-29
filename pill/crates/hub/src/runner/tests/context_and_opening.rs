@@ -3057,9 +3057,12 @@ fn waiting_on_a_reply_in_an_integration_is_told_to_who_may_subscribe_to_it() {
     assert!(clis_told(&w, &kinds[1].1).is_some() && told(&w).is_empty(), "Docker has no event to wait on");
 
     // WhatsApp, signed in: given to nobody, then to the project, then to all.
+    // At Read-only it is listed, but the hub would refuse its subscription.
     connect_cli(&mut w, "wacli", Some(&studio));
     let personal = cli_profile(&mut w, "wacli", "Personal", &studio, "standard");
     assert!(told(&w).is_empty(), "given to nobody");
+    give_cli(&mut w, Some(&project), "wacli", Some("read_only"), &[], None);
+    assert!(clis_told(&w, &kinds[1].1).unwrap().contains("wacli") && told(&w).is_empty(), "Read-only runs none of its triggers");
     give_cli(&mut w, Some(&project), "wacli", Some("standard"), &[], None);
     assert_eq!(told(&w), ["hive", "workhorse", "reader"], "its project's alone");
     give_cli(&mut w, None, "wacli", Some("standard"), &[], None);

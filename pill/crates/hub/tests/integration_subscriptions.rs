@@ -450,6 +450,43 @@ async fn a_thread_waits_on_one_whatsapp_chat() {
     assert_eq!((&read["subscriptions"][0]["event_count"], &read["subscriptions"][0]["last_event_at"]), (&json!(1), &json!(T0)));
 }
 
+/// A chat's trigger passes on what its owner sends too. A thread that waits for
+/// one reply with the filter `integration_subscribe` shows is told the reply,
+/// never its own message, sent first; without it, its own message ends the
+/// wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_for_one_reply_is_not_ended_by_the_message_it_answers() {
+    let mut w = World::open("isb-reply").await;
+    w.connect("wacli", "me").await;
+    let chat = "15550100@s.whatsapp.net";
+    // The very example the tool shows, on this chat.
+    let shown = pill_hub::integrations::subscriptions::specs().remove(0).input["properties"]["filter"]["description"].as_str().unwrap().to_owned();
+    let mut theirs: Value = serde_json::from_str(shown.split('`').nth(1).unwrap()).unwrap();
+    theirs["clauses"][0]["value"] = json!(chat);
+    assert_eq!(theirs, json!({ "clauses": [{ "field": "chat_jid", "op": "eq", "value": chat }, { "field": "is_from_me", "op": "eq", "value": false }] }));
+    let waits = |filter: Value| json!({ "integration": "wacli", "trigger": "messages.new", "filter": filter, "max_events": 1, "debounce_ms": 0 });
+    let (thread, unfiltered) = (w.thread("Waits for the courier", json!({})), w.thread("Waits for anything", json!({})));
+    w.subscribe(&thread, waits(theirs)).await;
+    w.subscribe(&unfiltered, waits(by("chat_jid", chat))).await;
+    let spec = w.one_watch("the chat's watcher", |_| true).await;
+    let message = |mine: bool, text: &str| json!({ "chat_jid": chat, "is_from_me": mine, "text": text });
+
+    w.say(&spec, &[("m1", message(true, "When will it arrive?"))]).await;
+    let told = w.told_of(&unfiltered, 1).await;
+    let (about, ids) = read(&told[0]);
+    assert_eq!((ids, &about["status"]), (vec!["m1".to_owned()], &json!("completed")), "its own message ends it");
+    w.never_told_more(&thread, 0).await;
+    assert_eq!((w.live(&thread).await.len(), w.taken(&thread).await), (1, 0), "it still waits");
+
+    w.say(&spec, &[("m2", message(false, "In ten minutes"))]).await;
+    let told = w.told_of(&thread, 1).await;
+    let (about, ids) = read(&told[0]);
+    assert_eq!((ids, &about["status"]), (vec!["m2".to_owned()], &json!("completed")));
+    assert!(told[0].contains("In ten minutes") && !told[0].contains("When will it arrive?"), "{}", told[0]);
+    assert!(w.live(&thread).await.is_empty());
+    w.never_told_more(&unfiltered, 1).await;
+}
+
 /// Uber's ride is only for something that ends by itself: a thread may wait
 /// on it, and a routine still may not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

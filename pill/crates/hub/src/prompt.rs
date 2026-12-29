@@ -865,13 +865,15 @@ pub(crate) const INTEGRATIONS_NONE_RULE: &str = concat!("Integrations: r", run_a
 /// not offer live subscriptions gives no thread, and may use an integration
 /// with an event to subscribe to (`integrations::has_usable_events`); never to
 /// a contact's conversation or a wiki review. Before it sends: what is there
-/// as a subscription begins is never passed on. And a wake beside it: one that
-/// ends with nothing come tells its thread nothing
-/// (`subscriptions::tell`), at most a day on
-/// (`SUBSCRIPTION_TTL_MOST_SECS`), and an external wait is never left with
+/// as a subscription begins is never passed on. Its own messages filtered out:
+/// a chat's trigger passes those on too, so the one it sends next would end a
+/// wait for one event before the reply. And a wake beside it: one that ends
+/// with nothing come tells its thread nothing (`subscriptions::tell`), two
+/// hours on unless it asked for longer (`SUBSCRIPTION_TTL_DEFAULT_SECS`,
+/// `SUBSCRIPTION_TTL_MOST_SECS`), and an external wait is never left with
 /// nothing to bring it back ([`OUTSIDE_WAITS_RULE`]). In general terms: no
 /// vendor is named.
-pub(crate) const INTEGRATION_EVENTS_RULE: &str = "Waiting on a reply or event in an integration (a delivery's or booking's chat, an email, a pull request, a calendar change): `integration_subscribe` to its trigger (`integration_catalog` lists them) before you send what it answers; each event wakes you, so never poll. It ends within 24 h, unsaid if nothing came. Keep a `wake_set` for that. Done sooner: `integration_unsubscribe`.";
+pub(crate) const INTEGRATION_EVENTS_RULE: &str = "Waiting on a reply or event in an integration (a delivery's or booking's chat, an email, a pull request, a calendar change): `integration_subscribe` to its trigger (`integration_catalog` lists them) before you send what it answers, its filter leaving out your own messages; each event wakes you, so never poll. It ends after 2 h, or `ttl_secs` (24 h at most), unsaid if nothing came. Keep a `wake_set` for that. Done sooner: `integration_unsubscribe`.";
 
 /// What heads the list of integrations a thread is offered, after
 /// [`INTEGRATIONS_RULE`]: where each is read whole ([`HEAD_READS`], only to
@@ -2943,17 +2945,20 @@ pub(crate) mod tests {
     }
 
     /// A thread that may subscribe to an integration's event is told to, to
-    /// subscribe before it sends, to keep a wake for when nothing comes, and
-    /// to end it when done; a tool it may not call is never named. On a hub
-    /// that does not offer live subscriptions no kind of thread reaches one.
+    /// subscribe before it sends, its own messages filtered out, to keep a wake
+    /// for when nothing comes, and to end it when done; a tool it may not call
+    /// is never named. On a hub that does not offer live subscriptions no kind
+    /// of thread reaches one.
     #[test]
     fn waiting_on_an_integrations_event_is_told_only_with_the_tools_it_reaches() {
         use crate::integrations::subscriptions::{SUBSCRIBE_TOOL, TOOLS, UNSUBSCRIBE_TOOL};
         assert_eq!(tools_named(INTEGRATION_EVENTS_RULE).collect::<Vec<_>>(), [SUBSCRIBE_TOOL, "integration_catalog", "wake_set", UNSUBSCRIBE_TOOL]);
-        for said in ["delivery", "booking", "email", "before you send what it answers", "never poll", "unsaid if nothing came"] {
+        for said in ["delivery", "booking", "email", "before you send what it answers", "leaving out your own messages", "never poll", "unsaid if nothing came"] {
             assert!(INTEGRATION_EVENTS_RULE.contains(said), "{said:?}: {INTEGRATION_EVENTS_RULE}");
         }
-        assert!(INTEGRATION_EVENTS_RULE.contains(&format!("within {} h", pill_proto::integration_subscriptions::SUBSCRIPTION_TTL_MOST_SECS / 3_600)));
+        use pill_proto::integration_subscriptions::{SUBSCRIPTION_TTL_DEFAULT_SECS, SUBSCRIPTION_TTL_MOST_SECS};
+        let ends = format!("ends after {} h, or `ttl_secs` ({} h at most)", SUBSCRIPTION_TTL_DEFAULT_SECS / 3_600, SUBSCRIPTION_TTL_MOST_SECS / 3_600);
+        assert!(INTEGRATION_EVENTS_RULE.contains(&ends), "{ends}");
         let without: HashSet<String> = catalog().iter().filter(|name| !TOOLS.contains(&name.as_str())).cloned().collect();
         for surface in [ToolSurface::Full, ToolSurface::Tiered] {
             let hub = |names: &HashSet<String>| Offered { names: names.clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
