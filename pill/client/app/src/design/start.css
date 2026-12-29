@@ -85,6 +85,7 @@ button.gr:hover{background:var(--u-hover,var(--control-g))}
 .si-a{display:grid;grid-template-columns:minmax(0,1fr);align-content:end;min-height:calc(var(--si-tap) * 2 + var(--si-gap));margin-top:24px}
 /* one shape for all that is pressed here; `.pri` is what is offered first, and the rest a flat step off the ground */
 .gate.si .si-b{width:100%;min-width:0;height:var(--si-tap);min-height:0;gap:8px;font:var(--u-t-bar)}
+.gate.si a.si-b{text-decoration:none}
 .gate.si .si-b:not(.pri){background:var(--u-control-g);color:var(--u-text)}
 .si-b+.si-b{margin-top:var(--si-gap)}
 .si-b>.ic{width:20px;height:20px}
@@ -157,6 +158,8 @@ html[data-u-kb] .si .gc{padding-bottom:12px}
   .si-a{grid-area:acts;min-height:auto;margin-top:16px}
   .si-a,.gra{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--si-gap)}
   :is(.si-a,.gra)>:not(.si-b),.si-b:only-of-type{grid-column:1/-1}
+  /* a link beside a button: each is the only one of its kind, and neither is alone */
+  .si-a>a.si-b,.si-a>a.si-b+.si-b{grid-column:auto}
   .si-b+.si-b{margin-top:0}
   .gate.si .si-b{padding-inline:8px}
   .gft{padding-block:12px 0}

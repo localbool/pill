@@ -9,6 +9,11 @@ export const panels: Translated<typeof en> = {
   "pairing.showsAs": "那台设备上显示为",
   "pairing.checkBoth": "请确认另一台设备已打开 Pill，且此设备已联网",
   "pairing.retry": "重试",
+  // Sign-in: the phone's own app, offered first.
+  "getApp.title": "获取{device}版 Pill",
+  "getApp.again": "安装后，请重新扫描二维码或打开此链接",
+  "getApp.store": "前往{store}",
+  "getApp.browser": "在浏览器中继续",
   // Sign-in: a relay.
   "relay.check": "确认此链接",
   "relay.lead": "此链接经由 pill.link 以外的服务器。确定认识这台服务器再继续。",

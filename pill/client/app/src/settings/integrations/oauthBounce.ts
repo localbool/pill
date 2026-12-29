@@ -8,6 +8,7 @@ import { hubConnectsRedirects } from "../../sync";
 import { directOrigin } from "../../files/stream";
 import { detectPlatform } from "../../platform/index";
 import type { PlatformGlobals } from "../../platform/index";
+import { APP_ORIGIN } from "../../home/relayLink";
 
 /** The static page's path (`remote_mcp_oauth::BOUNCE_CALLBACK_PATH`). */
 export const OAUTH_BOUNCE_PATH = "/oauth/callback";
@@ -31,8 +32,8 @@ export function bounceCallbackOrigin(g: BounceGlobals = globalThis as unknown as
   return g.location?.protocol === "https:" ? g.location.origin : undefined;
 }
 
-/** Where the app's own static page is: the one origin a client the member made is sent back to (`remote_mcp_oauth::APP_ORIGIN`). */
-export const APP_ORIGIN = "https://app.pill.link";
+// Where the app's own static page is: the one origin a client the member made is sent back to (`remote_mcp_oauth::APP_ORIGIN`).
+export { APP_ORIGIN };
 
 /**
  * The origin whose static page a client the member made, or a program's own sign-in, may come back to: `APP_ORIGIN`,

@@ -1,6 +1,6 @@
 // Pictures of the sign-in page and its pairing screens (home/SignIn.tsx) in the real app, Dark and Light: the phone app
-// (the iOS shell stood in: Capacitor's global and a `PillNative`), and a browser on a page with no hub behind it or one
-// the hub serves unpaired, its camera over it to scan a code (`home/WebQrScanner.tsx`, a drawn camera: scan-camera.mjs).
+// (the iOS shell stood in: Capacitor's global and a `PillNative`), a browser at https://app.pill.link (`app-origin.mjs`),
+// where an iPhone is offered the app first, and a browser on a page with no hub behind it or one the hub serves unpaired, its camera over it to scan a code (`home/WebQrScanner.tsx`, a drawn camera: scan-camera.mjs).
 // On a phone upright and sideways, a tablet and a desktop. Each picture is measured too
 // (notes.json): layout-lint's audit, anything past the window's sides, a target too small for a finger or
 // too near the legal links, a frame drawn at rest, and where the words, the capsule and the buttons stand, which stay put from one pairing state
@@ -13,6 +13,7 @@
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { APP_ORIGIN, AT_APP_ORIGIN, LINES, atAppOrigin } from "./app-origin.mjs";
 import { openApp } from "./browser.mjs";
 import { AUDIT_EXPR } from "./layout-lint.mjs";
 import { camera } from "./scan-camera.mjs";
@@ -90,7 +91,12 @@ const scans = (then) => async (a) => (await a.run(press("Scan QR code"))) && (aw
 const LIVE = `!!document.querySelector('.scn-v[data-live] .scn-f')`;
 const CODES = camera({ pair: `https://pill.link/pair/abcdefghijklmnopqrstuvwxyz234567#k=${KEY}${KEY}&t=pd_demo`, other: "https://example.com/menu", near: `http://192.168.1.20:7420/#k=${KEY}&t=pd_demo` });
 
-/** Each picture: the shell it is in, its address, what makes it, and where it is taken; `fits`: it never scrolls. A `make` that says false has no such state in this build. */
+const OFFER = `!!document.querySelector('.gate a[href^="https://apps.apple.com/"]')`;
+const PILL_LINK = (() => { const { q, hash } = relayLink("https://pill.link"); return { q: `${q}&still=1`, hash }; })();
+/** On without the app, and what comes then. */
+const goOn = (then) => async (a) => (await a.run(press("Continue in browser")), a.until(then, 15_000));
+
+/** Each picture: the shell it is in (`app`, the phone app; `site`, a browser at app.pill.link; else a browser on the demo's own address), its address, what makes it, and where it is taken; `fits`: it never scrolls. A `make` that says false has no such state in this build. */
 const ALL = ["phone", "landscape", "tablet", "desktop"];
 const STATES = [
   { name: "app-start", app: true, ready: start, on: ["phone", "small", "landscape", "tablet"] },
@@ -129,6 +135,13 @@ const STATES = [
   { name: "pairing-waiting-windows", ua: WINDOWS, q: "waitpair=1", hash: `#k=${KEY}&t=pd_demo`, ready: pairing("waiting"), on: ["phone", "desktop"] },
   { name: "pairing-unreachable", app: true, q: "served=1", hash: `#k=${KEY}&t=pd_demo`, ready: `document.querySelector('#si-e')?.textContent === 'No answer'`, on: ALL },
   { name: "pairing-relay", app: true, ...relayLink("https://relay.harbour-studio.example"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: [...ALL, "small"] },
+  { name: "web-offer-link", site: true, fits: true, ...PILL_LINK, ready: OFFER, on: ["phone", "small", "landscape"] },
+  { name: "web-offer-start", site: true, fits: true, ready: OFFER, on: ["phone", "small", "landscape"] },
+  { name: "web-offer-link-continued", site: true, ...PILL_LINK, ready: OFFER, on: ["phone", "landscape"], make: goOn(pairing("asking")) },
+  { name: "web-offer-start-continued", site: true, ready: OFFER, on: ["phone", "small"], make: goOn(start) },
+  // No phone with Pill in its store: the sign-in page at once.
+  { name: "web-offer-none", site: true, ready: `${start} && !(${OFFER})`, on: ["tablet", "desktop"] },
+  { name: "web-offer-none", site: true, ua: ANDROID, ready: `${start} && !(${OFFER})`, on: ["phone"] },
   { name: "pairing-relay-long", app: true, ...relayLink("https://pairing-relay.eu-central-1.internal.harbour-studio-infrastructure.example:8443"), ready: `!!document.querySelector('[data-relay-confirm]')`, on: ["phone"] },
 ];
 
@@ -190,12 +203,17 @@ async function picture(app, name, { last, flat, fits } = {}) {
 for (const [at, d] of Object.entries(DEVICES)) {
   if (where.length && !where.includes(at)) continue;
   const states = STATES.filter((s) => s.on.includes(at)).flatMap((s) => ["ink", "paper"].map((mode) => ({ ...s, mode, file: `${s.name}-${at}-${mode === "ink" ? "dark" : "light"}` }))).filter((s) => !only.length || only.some((w) => s.file.includes(w)));
-  for (const shell of [true, false]) {
-    const mine = states.filter((s) => !!s.app === shell);
+  for (const shell of ["app", "site", "web"]) {
+    const mine = states.filter((s) => (s.app ? "app" : s.site ? "site" : "web") === shell);
     if (!mine.length) continue;
-    const app = await openApp({ width: d.width, height: d.height, gate: true, webgl: true, dist });
+    const app = await openApp({ width: d.width, height: d.height, gate: true, webgl: true, dist, ...(shell === "site" ? AT_APP_ORIGIN : {}) });
     try {
-      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${shell ? IOS : ""}${PAGE}${STANDINS}${CODES}` });
+      if (shell === "site") {
+        await atAppOrigin(app);
+        // Where the App Store has Pill, wherever this runs.
+        await app.send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Dubai" });
+      }
+      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `${shell === "app" ? IOS : ""}${PAGE}${STANDINS}${CODES}${shell === "site" ? LINES : ""}` });
       await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: at === "phone" });
       await app.send("Emulation.setTouchEmulationEnabled", d.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
       if (d.touch) await app.send("Emulation.setEmulatedMedia", { features: [{ name: "pointer", value: "coarse" }, { name: "any-pointer", value: "coarse" }, { name: "hover", value: "none" }, { name: "any-hover", value: "none" }] });
@@ -206,7 +224,9 @@ for (const [at, d] of Object.entries(DEVICES)) {
           await app.send("Emulation.setUserAgentOverride", { userAgent: s.ua ?? d.ua });
           // Its own document each time, with nothing left of the state before it.
           await app.send("Page.navigate", { url: "about:blank" });
-          await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${s.mode}${s.q ? `&${s.q}` : ""}${s.hash ?? ""}` });
+          // Nor that the state before went on without the app.
+          if (s.site) await app.send("Storage.clearDataForOrigin", { origin: APP_ORIGIN, storageTypes: "local_storage" });
+          await app.send("Page.navigate", { url: `${s.site ? APP_ORIGIN : `http://127.0.0.1:${app.port}`}/?mode=${s.mode}${s.q ? `&${s.q}` : ""}${s.hash ?? ""}` });
           await app.until(`!!document.querySelector('.gate[data-mode=${s.mode}]') && ${s.ready}`, 30_000);
           if (s.make && (await s.make(app)) === false) {
             console.log("none ", s.file);

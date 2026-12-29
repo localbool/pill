@@ -10,6 +10,11 @@ export const panels = english("panels", {
   "pairing.showsAs": "It shows there as",
   "pairing.checkBoth": "Check that Pill is open on your other device and this one is online",
   "pairing.retry": "Retry",
+  // Sign-in: the phone's own app, offered first.
+  "getApp.title": "Get Pill for {device}",
+  "getApp.again": "Install it, then scan the code or open the link again",
+  "getApp.store": "Open {store}",
+  "getApp.browser": "Continue in browser",
   // Sign-in: a relay.
   "relay.check": "Check this link",
   "relay.lead": "This link goes through a server other than pill.link. Continue only if you know it.",

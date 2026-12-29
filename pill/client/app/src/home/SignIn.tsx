@@ -5,7 +5,9 @@
 // (`WebQrScanner`). Opened from a pairing link, it pairs instead
 // (`Pairing`): the hub holds the request while a signed-in member approves or
 // denies it (Settings, Devices), and this screen waits. A link through a relay
-// other than pill.link pairs only once confirmed here. All of it stands in one
+// other than pill.link pairs only once confirmed here. A phone's browser at
+// app.pill.link is offered the app first (`AppOffer`), and neither page is there
+// until it goes on without it. All of it stands in one
 // frame (`Frame`): the words, the capsule, and what is done here at the foot, so
 // from one state to the next only the words and the capsule's cap move.
 
@@ -22,14 +24,17 @@ import type { QrScanFault } from "../platform";
 import type { WebQrScanner } from "./WebQrScanner";
 import { ask, deviceName, linkSpent, nearOnly, refusedPairing, saidApart, saidOf } from "./pair";
 import type { Config, Fault, Link } from "./pair";
-import { pairingLinkIn, shortHub } from "./relayLink";
+import { DEFAULT_RELAY, pairingLinkIn, shortHub } from "./relayLink";
 import type { RelayAsk } from "./relayLink";
 import { UNREAD_MS, oneTry, usePairing } from "./usePairing";
+import { isOfferDeclined, storeAppFor } from "./storeApps";
+import type { StoreApp } from "./storeApps";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/panels";
 import { nameGap } from "../i18n/join";
 
 export * from "./pair";
+export { declineOffer } from "./storeApps";
 
 // When a press last took what it was on away (a Cancel). Of the page and not of a frame: the pairing screen's goes with it.
 let givenUp = -Infinity;
@@ -70,6 +75,52 @@ function Frame(props: { phone: boolean; mode: "ink" | "paper"; children: JSX.Ele
         </nav>
       </div>
     </div>
+  );
+}
+
+/**
+ * The app this page offers before it pairs or signs in, or null: read once, as the page opens. Never over something
+ * wrong with the address, nor for a link through a relay other than pill.link, which is asked about first
+ * (`RelayConfirm`), nor once this browser went on without it.
+ */
+export function offeredApp(opened: { fault: Fault | null; link: Link | null }): StoreApp | null {
+  if (opened.fault || (opened.link && !opened.link.raw?.startsWith(`${DEFAULT_RELAY}/pair/`)) || isOfferDeclined()) return null;
+  return storeAppFor({
+    kind: getPlatform().kind,
+    origin: location.origin,
+    ua: navigator.userAgent,
+    standalone: (navigator as Navigator & { standalone?: boolean }).standalone === true || matchMedia("(display-mode: standalone)").matches,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+}
+
+/**
+ * Pill's app for this phone, or the browser it is open in. A pairing link is good once, and the hub spends it as a
+ * screen asks, so nothing is sent while this is up: the link is still good in the app, once installed. The store opens
+ * from this tab, as a new one may be left empty behind it.
+ */
+export function AppOffer(props: { app: StoreApp; /** Opened from a pairing link. */ link: boolean; phone: boolean; mode: "ink" | "paper"; onBrowser: () => void }): JSX.Element {
+  return (
+    <Frame phone={props.phone} mode={props.mode}>
+      <div class="gc gpr">
+        <div class={{ "si-w": true, "si-t": !props.link }}>
+          <h1>{t("panels.getApp.title", { device: props.app.device })}</h1>
+          <Show when={props.link}>
+            <p class="gph">{t("panels.getApp.again")}</p>
+          </Show>
+        </div>
+        <PairCapsule at="open" name={deviceName()} />
+        <div class="si-a">
+          <a class="btn pri si-b" href={props.app.href}>
+            {t("panels.getApp.store", { store: props.app.store })}
+          </a>
+          {/* What comes in its place (Cancel, Scan QR code) takes no second tap of a double one. */}
+          <button type="button" class="btn si-b" onClick={(e) => (gaveUp(e), props.onBrowser())}>
+            {t("panels.getApp.browser")}
+          </button>
+        </div>
+      </div>
+    </Frame>
   );
 }
 

@@ -114,6 +114,9 @@ export function takeOpenedLink(at: Where, replace: (url: string) => void): { k: 
 /** pill.link: the relay a pairing link goes through with no question asked (`@pill/sync`'s `DEFAULT_RELAY`). */
 export const DEFAULT_RELAY = "https://pill.link";
 
+/** The app's own static page, with no hub behind it: where pill.link sends a pairing link opened in a browser. */
+export const APP_ORIGIN = "https://app.pill.link";
+
 /** What a relay pairing link is checked as before it pairs: its canonical relay and the hub id its key gives. */
 export interface RelayAsk {
   relay: string;

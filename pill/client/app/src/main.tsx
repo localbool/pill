@@ -387,7 +387,10 @@ async function main() {
     const offLinks = platform.links.onOpen(pairFrom);
     // On a device in Chinese the answer is waited for a moment, as it may say which language the page opens in.
     if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
-    const [{ Pairing, SignIn }] = await Promise.all([signInPage(), localeSettled()]);
+    const [{ AppOffer, Pairing, SignIn, declineOffer, offeredApp }] = await Promise.all([signInPage(), localeSettled()]);
+    // A phone's browser at app.pill.link is offered the app first, decided once: neither page below is there until it goes
+    // on without it, so a pairing link is not spent meanwhile. A newer link opened then takes the first one's place.
+    const [offer, setOffer] = createSignal(offeredApp({ fault: fault(), link: pairing()?.link ?? null }));
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;
@@ -415,54 +418,73 @@ async function main() {
     const stop = render(
       () => (
         <Show
-          when={!fault() && pairing()}
-          keyed
+          when={offer()}
           fallback={
-            <SignIn
-              address={address()}
-              fault={fault()}
-              phone={phone()}
-              mode={themeMode()}
-              onSignedIn={(got) => {
-                // Not once a pairing link took over: that pairing alone signs in then.
-                if (!pairing()) signedIn(got);
-              }}
-              onLink={(link, at) => pairAnew(link, at)}
-            />
+            <Show
+              when={!fault() && pairing()}
+              keyed
+              fallback={
+                <SignIn
+                  address={address()}
+                  fault={fault()}
+                  phone={phone()}
+                  mode={themeMode()}
+                  onSignedIn={(got) => {
+                    // Not once a pairing link took over: that pairing alone signs in then.
+                    if (!pairing()) signedIn(got);
+                  }}
+                  onLink={(link, at) => pairAnew(link, at)}
+                />
+              }
+            >
+              {(p) => (
+                <Pairing
+                  link={p.link}
+                  address={p.at}
+                  phone={phone()}
+                  mode={themeMode()}
+                  onSignedIn={(got) => {
+                    // Only the pairing on screen signs in: never one cancelled, or replaced by a newer link.
+                    if (pairing() === p) signedIn(got);
+                  }}
+                  onRefused={(why) => {
+                    void settled.then(() => {
+                      // Cancelled, or replaced by a newer link, while this page's own address was asked: nothing to say.
+                      if (finished || pairing() !== p) return;
+                      offerUnpaired(ownOffers);
+                      // Refused before anything was asked (a plain tailnet link on this https page): the fault is said under
+                      // the address the link named, not this page's own.
+                      if (why === "mixedContent") setAddress(hostOf(p.at) ?? address());
+                      setPairing(null);
+                      setFault(why);
+                    });
+                  }}
+                  onCancel={() => {
+                    // At once, with no wait for this page's own address: the screen goes the moment Cancel is pressed. Only
+                    // this pairing is dropped: a newer link opened in this tab meanwhile is left to pair.
+                    setPairing((cur) => (cur === p ? null : cur));
+                    // Flushed, as `pairAnew` is: a refusal said in this same moment finds the pairing gone, and says nothing.
+                    flush();
+                    // Back on this page's own hub, whatever the other one offers.
+                    if (!pairing()) offerUnpaired(ownOffers);
+                  }}
+                  onTrying={(now) => (p.trying = now)}
+                />
+              )}
+            </Show>
           }
         >
-          {(p) => (
-            <Pairing
-              link={p.link}
-              address={p.at}
+          {(app) => (
+            <AppOffer
+              app={app()}
+              link={!!pairing()}
               phone={phone()}
               mode={themeMode()}
-              onSignedIn={(got) => {
-                // Only the pairing on screen signs in: never one cancelled, or replaced by a newer link.
-                if (pairing() === p) signedIn(got);
-              }}
-              onRefused={(why) => {
-                void settled.then(() => {
-                  // Cancelled, or replaced by a newer link, while this page's own address was asked: nothing to say.
-                  if (finished || pairing() !== p) return;
-                  offerUnpaired(ownOffers);
-                  // Refused before anything was asked (a plain tailnet link on this https page): the fault is said under
-                  // the address the link named, not this page's own.
-                  if (why === "mixedContent") setAddress(hostOf(p.at) ?? address());
-                  setPairing(null);
-                  setFault(why);
-                });
-              }}
-              onCancel={() => {
-                // At once, with no wait for this page's own address: the screen goes the moment Cancel is pressed. Only
-                // this pairing is dropped: a newer link opened in this tab meanwhile is left to pair.
-                setPairing((cur) => (cur === p ? null : cur));
-                // Flushed, as `pairAnew` is: a refusal said in this same moment finds the pairing gone, and says nothing.
+              onBrowser={() => {
+                declineOffer();
+                setOffer(null);
                 flush();
-                // Back on this page's own hub, whatever the other one offers.
-                if (!pairing()) offerUnpaired(ownOffers);
               }}
-              onTrying={(now) => (p.trying = now)}
             />
           )}
         </Show>
