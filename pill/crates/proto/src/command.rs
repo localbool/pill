@@ -5556,6 +5556,8 @@ pub struct JobObserved {
 /// had queued as a message for it (its asking turn was over). That message
 /// leaves its queue if no turn has taken it yet, so the thread is told it
 /// once: `Done` when one was let go, `Skipped` when none waits.
+///
+/// Also what `hub.peer_reading` is given, before such a call answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PeerObserved {
     pub asker: ThreadId,
@@ -8673,6 +8675,7 @@ commands! {
     "hub.job_state" => HubJobState(JobStateSet), Hub, None, "A job's node started it, or it ended: with its exit code, or why it failed or stopped.";
     "hub.sandbox_destroying" => HubSandboxDestroying(SandboxDestroying), Hub, None, "The hub is destroying a sandbox a job kept, or its destroy failed: no job starts in it meanwhile, and none queued or running in it lets it be marked.";
     "hub.job_observed" => HubJobObserved(JobObserved), Hub, None, "A thread read the output of a job that ended: its wake on that end is let go.";
+    "hub.peer_reading" => HubPeerReading(PeerObserved), Hub, None, "A thread's wait is about to answer it with a peer's answer still queued for it: the turn that reads it is marked as whose doing the answer is, and the message stays queued until the wait's answer is had.";
     "hub.peer_observed" => HubPeerObserved(PeerObserved), Hub, None, "A thread's wait answered it what came back for a question it asked a peer: the message that would have told it, still queued, is let go.";
     "hub.cancel_peer" => HubCancelPeer(CancelPeer), Hub, None, "A thread withdrew a question it asked a peer: it leaves the peer's open questions and comes back unanswered, never told to the asker.";
 
@@ -9152,6 +9155,19 @@ mod tests {
 
     fn command(name: &str, args: Value) -> Result<Command, serde_json::Error> {
         serde_json::from_value(serde_json::json!({ "name": name, "args": args }))
+    }
+
+    /// Reading a peer's answer and having it are two commands of the same
+    /// arguments: the one that lets the message go is written as it always
+    /// was, so one an older hub wrote reads the same, and neither is ever
+    /// taken for the other.
+    #[test]
+    fn a_peers_answer_read_and_had_are_two_commands_and_the_older_reads_as_it_was() {
+        let args = serde_json::json!({ "asker": "thr_01JD0000000000000000000001", "question": "q1" });
+        let read = |name: &str| serde_json::from_value::<Command>(serde_json::json!({ "name": name, "args": args })).unwrap();
+        let (Command::HubPeerObserved(had), Command::HubPeerReading(reading)) = (read("hub.peer_observed"), read("hub.peer_reading")) else { panic!("each its own") };
+        assert_eq!((&had, &had.turn), (&reading, &None), "no turn named: an older hub's");
+        assert_eq!(serde_json::to_value(Command::HubPeerObserved(had)).unwrap(), serde_json::json!({ "name": "hub.peer_observed", "args": args }));
     }
 
     /// `project.set_check_in_ledger` and its three inputs refuse a key they

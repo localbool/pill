@@ -4935,8 +4935,8 @@ pub enum PeerAnswerWaits {
     /// turn, or that turn carries its routine's mark already.
     Free,
     /// It waits, and marks the turn that reads it (invariant 9): the record
-    /// lets it go, marking the turn, before it is read (`hub.peer_observed`).
-    /// One sent with the local key alone always does.
+    /// marks that turn before it is read (`hub.peer_reading`). One sent with
+    /// the local key alone always does.
     Marks,
 }
 
@@ -4969,6 +4969,84 @@ fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> 
     }
 }
 
+/// The answers to `a`'s question waiting in `row`'s queue that the call `a`
+/// names may read now, or why it reads none (`Skipped`): none waits, or the
+/// call can no longer be the asker's. Refused (`Conflict`) where a marked
+/// one waits and nothing of the call's runs to be marked
+/// ([`peer_answer_observed`]).
+fn peer_answers_read(row: &Thread, a: &command::PeerObserved) -> R<Result<Vec<usize>, &'static str>> {
+    let holding = peer_answers_waiting(row, &a.question);
+    // The call can no longer be the asker's: why, if so.
+    let runs = row.state == ThreadState::Running;
+    let over = match &a.turn {
+        Some(turn) if !runs || row.turn.as_ref() != Some(turn) => Some("calling turn is no longer running"),
+        None if !runs && !row.holds_work => Some("asker is not running"),
+        _ => None,
+    };
+    let marked = holding.iter().any(|&at| marks_its_reader(&row.queued[at]));
+    if marked && (over.is_some() || row.state == ThreadState::Queued) {
+        return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
+    }
+    Ok(match over {
+        Some(why) => Err(why),
+        None if holding.is_empty() => Err("no message of it waits"),
+        None => Ok(holding),
+    })
+}
+
+/// `row` as what it does now, having read `message` (a peer's answer),
+/// leaves it: marked as a turn of its own would have been. (A turn that
+/// only waits hears nothing marked: [`peer_answers_read`].)
+fn read_into(row: &mut Thread, message: &QueuedMessage) {
+    if let Some(routine) = &message.from_routine {
+        row.turn_routine = Some(routine.clone());
+    }
+    if row.state != ThreadState::Queued {
+        crate::reduce::direct::heard(row, &message.by, message.local_key);
+    }
+}
+
+/// `hub.peer_reading`: a call of a thread is about to answer it with what
+/// came back for question `question`, whose message (still queued) marks
+/// what reads it (invariant 9). The asker is marked now, before the answer
+/// can reach it, and the event says whose doing it is for the history to
+/// judge by (`routine::turn_tainted_since`). The message stays queued: it is
+/// let go only once the call's node has the answer (`hub.peer_observed`),
+/// so an answer nobody had is still told, by a turn of its own. The mark
+/// stays either way: a turn marked for words it never read is held back
+/// more than it had to be, never less.
+///
+/// `Skipped` and refused as [`peer_answer_observed`] is, by the same look.
+/// `Done` where the call may answer, one that marks nothing changing nothing.
+pub(crate) fn peer_answer_reading(ctx: &mut Ctx, a: &command::PeerObserved) -> R<Output> {
+    let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
+        return Ok(Output::Skipped { reason: "no such thread".into() });
+    };
+    let holding = match peer_answers_read(&row, a)? {
+        Ok(holding) => holding,
+        Err(why) => return Ok(Output::Skipped { reason: why.into() }),
+    };
+    let marking: Vec<QueuedMessage> = holding.into_iter().map(|at| row.queued[at].clone()).filter(marks_its_reader).collect();
+    if marking.is_empty() {
+        return Ok(Output::Done);
+    }
+    for message in &marking {
+        read_into(&mut row, message);
+    }
+    ctx.put(&mut row)?;
+    for message in marking {
+        let mut detail = json!({ "message": message.id, "question": a.question, "read_by_wait": true });
+        if let Some(routine) = &message.from_routine {
+            detail["routine"] = json!(routine);
+        }
+        if message.local_key {
+            detail["local_key"] = json!(true);
+        }
+        ctx.emit(EventKind::ThreadPeerRead, ctx::row_ref(&row), detail);
+    }
+    Ok(Output::Done)
+}
+
 /// `hub.peer_observed`: a thread's `op_wait` (or `op_cancel`) answered it
 /// what came back for question `question` it asked a peer. The message the
 /// record queued to tell it the same (`peer-answer:<question>:`, its asking
@@ -4987,7 +5065,8 @@ fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> 
 /// The wait puts the answer into what the asker does now (its turn, or the
 /// work its harness holds between turns), so on a routine's run's doing
 /// that is the run's from here, as an answer steered into the turn makes it
-/// (invariant 9): the row is marked, and the message's
+/// (invariant 9): the row is marked (as it was before the call answered,
+/// [`peer_answer_reading`]), and the message's
 /// `thread.queued_cancelled` says the routine, read by a wait
 /// (`read_by_wait`), for the history to judge by
 /// (`routine::turn_tainted_since`). Refused (`Conflict`) where a marked
@@ -5000,24 +5079,10 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
     let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
         return Ok(Output::Skipped { reason: "no such thread".into() });
     };
-    let holding = peer_answers_waiting(&row, &a.question);
-    // The call can no longer be the asker's: why, if so.
-    let runs = row.state == ThreadState::Running;
-    let over = match &a.turn {
-        Some(turn) if !runs || row.turn.as_ref() != Some(turn) => Some("calling turn is no longer running"),
-        None if !runs && !row.holds_work => Some("asker is not running"),
-        _ => None,
+    let holding = match peer_answers_read(&row, a)? {
+        Ok(holding) => holding,
+        Err(why) => return Ok(Output::Skipped { reason: why.into() }),
     };
-    let marked = holding.iter().any(|&at| marks_its_reader(&row.queued[at]));
-    if marked && (over.is_some() || row.state == ThreadState::Queued) {
-        return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
-    }
-    if let Some(why) = over {
-        return Ok(Output::Skipped { reason: why.into() });
-    }
-    if holding.is_empty() {
-        return Ok(Output::Skipped { reason: "no message of it waits".into() });
-    }
     let mut cancelled = Vec::new();
     for at in holding.into_iter().rev() {
         let message = row.queued.remove(at);
@@ -5026,14 +5091,10 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
         if row.cut_for.as_ref().is_some_and(|cut| cut.message.as_deref() == Some(message.id.as_str())) {
             row.cut_for = None;
         }
-        // Heard now, not by a turn of its own: marked as that turn would
-        // have been. (A turn that only waits hears nothing marked, above.)
-        if let Some(routine) = &message.from_routine {
-            row.turn_routine = Some(routine.clone());
-        }
-        if row.state != ThreadState::Queued {
-            crate::reduce::direct::heard(&mut row, &message.by, message.local_key);
-        }
+        // Heard now, not by a turn of its own. Marked before the call
+        // answered too (`hub.peer_reading`); again here, as a member's steer
+        // meanwhile takes the local key's mark off.
+        read_into(&mut row, &message);
         cancelled.push(message);
     }
     // A turn that waits is for what heads the queue now.

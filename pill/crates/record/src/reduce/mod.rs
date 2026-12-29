@@ -431,6 +431,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         C::HubSandboxDestroying(a) => job::sandbox_destroying(ctx, a),
         C::HubCancelPeer(a) => run::cancel_peer(ctx, a),
         C::HubPeerObserved(a) => crate::hub::peer_answer_observed(ctx, a),
+        C::HubPeerReading(a) => crate::hub::peer_answer_reading(ctx, a),
         C::ThreadRegister(a) => registry::register(ctx, a),
         C::HubRegistryNudged(a) => registry::nudged(ctx, a),
         C::ThreadAskPeer(a) => run::thread_ask_peer(ctx, a),

@@ -1095,6 +1095,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubSandboxDestroying(_)
         | Command::HubCancelPeer(_)
         | Command::HubPeerObserved(_)
+        | Command::HubPeerReading(_)
         | Command::PageAddVersion(_)
         | Command::PageSignOff(_)
         | Command::NoteAddress(_)

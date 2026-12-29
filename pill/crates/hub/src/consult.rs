@@ -41,7 +41,9 @@
 //! keeping it honest. Either way its outcome comes into the asking thread
 //! later, steered into the turn that runs, else as a message that wakes it,
 //! unless a waiter took it first (`op_wait`, [`crate::ops`]): exactly once
-//! ([`Waiter`]). Once in the background, neither its turn's end nor a
+//! ([`Waiter`]). An `op_wait` or `op_cancel` has it for good only once its
+//! thread's node has the answer ([`TakenConsult`]): refused there, it comes
+//! into the thread after all. Once in the background, neither its turn's end nor a
 //! give-up stops it; `op_cancel` or its thread's end does. At most
 //! [`PER_THREAD_MOST`] run for a thread at once, and [`HUB_MOST`] on the
 //! hub; a consult's slot is given back however its task ends ([`Slot`]).
@@ -888,6 +890,10 @@ fn status_of(state: ConsultState) -> &'static str {
 enum Delivery {
     #[default]
     Open,
+    /// `by` answers (at least one) carry it to the thread, none known to be
+    /// had yet ([`TakenConsult`]): the first had makes it `Waited`; all of
+    /// them dropped, it is `Open` again.
+    Held { by: usize },
     Waited,
     Auto,
 }
@@ -907,6 +913,18 @@ struct OpState {
     /// cancel): set with the look at `detached` that let it, so it never
     /// goes on in the background once stopped ([`Op::detach`]).
     stopping: bool,
+}
+
+impl OpState {
+    /// Its outcome is had, by whoever takes it now. Whether they are the
+    /// first to: nobody had it, nor holds it on its way.
+    fn had(&mut self) -> bool {
+        let first = self.delivery == Delivery::Open;
+        if matches!(self.delivery, Delivery::Open | Delivery::Held { .. }) {
+            self.delivery = Delivery::Waited;
+        }
+        first
+    }
 }
 
 /// What a blocking call's wait running out comes to ([`Op::detach`]).
@@ -933,10 +951,12 @@ pub struct Op {
     started_at: Millis,
     track: AskTrack,
     state: Mutex<OpState>,
-    /// True once settled, for waiters to wake on.
+    /// True once settled, for waiters to wake on; sent again when an outcome
+    /// held is nobody's again ([`Waiter::reopened`]).
     settled: watch::Sender<bool>,
-    /// Told whenever a waiter lets go: the settled consult waiting to take
-    /// its own outcome looks again.
+    /// Told whenever a waiter lets go, or an answer holding its outcome is
+    /// had or dropped: the settled consult waiting to take its own outcome
+    /// looks again.
     idle: Notify,
     /// Its entry's last say: true once its settled entry was said, after
     /// which it is never said running again.
@@ -982,9 +1002,7 @@ impl Op {
     fn detach(&self) -> Detach {
         let mut state = self.state();
         if let Some(outcome) = state.outcome.clone() {
-            if state.delivery == Delivery::Open {
-                state.delivery = Delivery::Waited;
-            }
+            state.had();
             return Detach::Settled(outcome);
         }
         if state.stopping {
@@ -1028,18 +1046,20 @@ impl Op {
     /// once no waiter is attached and none took it, and only where it went
     /// on in the background (a blocking call that was never answered, its
     /// node gone, is not told again). Waits while a waiter is attached,
-    /// which takes it or lets go.
+    /// which takes it or lets go, and while an answer holds it
+    /// ([`TakenConsult`]), which has it or gives it back.
     async fn delivers_itself(&self) -> bool {
         loop {
             let notified = self.idle.notified();
             {
                 let mut state = self.state();
-                if state.delivery != Delivery::Open {
-                    return false;
-                }
-                if state.waiters == 0 {
-                    state.delivery = Delivery::Auto;
-                    return state.detached;
+                match state.delivery {
+                    Delivery::Waited | Delivery::Auto => return false,
+                    Delivery::Open if state.waiters == 0 => {
+                        state.delivery = Delivery::Auto;
+                        return state.detached;
+                    }
+                    Delivery::Open | Delivery::Held { .. } => {}
                 }
             }
             notified.await;
@@ -1084,11 +1104,111 @@ impl Waiter {
     pub fn take(&self) -> Option<(Value, bool)> {
         let mut state = self.op.state();
         let outcome = state.outcome.clone()?;
-        let first = state.delivery == Delivery::Open;
-        if first {
-            state.delivery = Delivery::Waited;
-        }
+        let first = state.had();
         Some((outcome, !first))
+    }
+
+    /// As [`Waiter::take`], for an answer whose node says whether it has it:
+    /// held until then, never said into the thread meanwhile, and given back
+    /// should the node not. One another answer holds is held by both: had by
+    /// either, it is delivered; given back by both, it is nobody's again.
+    pub fn take_held(&self) -> Option<TakenConsult> {
+        let mut state = self.op.state();
+        let outcome = state.outcome.clone()?;
+        let (already, holds) = match state.delivery {
+            Delivery::Open => (false, Some(1)),
+            Delivery::Held { by } => (true, Some(by + 1)),
+            Delivery::Waited | Delivery::Auto => (true, None),
+        };
+        if let Some(by) = holds {
+            state.delivery = Delivery::Held { by };
+        }
+        Some(TakenConsult { outcome, already, op: holds.map(|_| self.op.clone()) })
+    }
+
+    /// Something to wake on where its outcome, held by another answer on its
+    /// way, comes to be nobody's again (at once where it is): None where it
+    /// is not settled, or was had.
+    pub fn reopened(&self) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        // Watched before it is looked at, so none given back in between is
+        // missed.
+        let mut told = self.watch();
+        {
+            let state = self.op.state();
+            if state.outcome.is_none() || !matches!(state.delivery, Delivery::Open | Delivery::Held { .. }) {
+                return None;
+            }
+        }
+        let op = self.op.clone();
+        Some(async move {
+            loop {
+                if op.state().delivery == Delivery::Open {
+                    return;
+                }
+                if told.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        })
+    }
+}
+
+/// A consult's outcome an `op_wait` (or `op_cancel`) took
+/// ([`Waiter::take_held`]), held until its thread has it: until the node of
+/// the call that answers with it says so ([`crate::ops`]). Dropped first, it
+/// is nobody's again: a waiter still attached takes it, else the consult
+/// says it into its thread itself, as it would have.
+pub struct TakenConsult {
+    pub outcome: Value,
+    /// Its thread had it already, or another answer on its way holds it.
+    pub already: bool,
+    /// The consult, while this holds its outcome.
+    op: Option<Arc<Op>>,
+}
+
+impl std::fmt::Debug for TakenConsult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TakenConsult").field("already", &self.already).field("held", &self.op.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl TakenConsult {
+    /// Whether it is given back should its thread not have it after all.
+    pub fn owed(&self) -> bool {
+        self.op.is_some()
+    }
+
+    /// Its thread has it: it is never said into it too.
+    pub fn delivered(mut self) {
+        if let Some(op) = self.op.take() {
+            op.state().had();
+            op.idle.notify_one();
+        }
+    }
+}
+
+impl Drop for TakenConsult {
+    fn drop(&mut self) {
+        let Some(op) = self.op.take() else { return };
+        let reopened = {
+            let mut state = op.state();
+            match state.delivery {
+                Delivery::Held { by } if by > 1 => {
+                    state.delivery = Delivery::Held { by: by - 1 };
+                    false
+                }
+                Delivery::Held { .. } => {
+                    state.delivery = Delivery::Open;
+                    true
+                }
+                // Had by another answer, or a call, meanwhile.
+                Delivery::Open | Delivery::Waited | Delivery::Auto => false,
+            }
+        };
+        if reopened {
+            op.settled.send_replace(true);
+            op.idle.notify_one();
+        }
     }
 }
 
@@ -1697,8 +1817,9 @@ impl Consults {
     /// Stops consult `id` of `thread` ([`crate::ops`]'s `op_cancel`): one
     /// running is stopped on its node and settled as cancelled, its slot
     /// given back, its outcome answered here and never said into the thread
-    /// too. One settled already is said as it ended, `already_settled`.
-    pub async fn cancel_op(&self, thread: &ThreadId, id: &str, reason: Option<&str>, close_session: bool) -> Result<Value, String> {
+    /// too. One settled already is said as it ended, `already_settled`: with
+    /// that outcome, held for the call that answers it ([`TakenConsult`]).
+    pub async fn cancel_op(&self, thread: &ThreadId, id: &str, reason: Option<&str>, close_session: bool) -> Result<(Value, Option<TakenConsult>), String> {
         // Whether it has a session to close: one kept warm after a turn, or
         // a turn running now that keeps its session (asked to, on a node
         // that can) and has one: a follow-up's, or a first turn its node
@@ -1711,7 +1832,7 @@ impl Consults {
             let keeps = inner.live.get(id).is_some_and(|live| &live.thread == thread && live.op.track.running_warm().is_some() && (live.consult_turn > 1 || begun(&live.op.track)));
             (had_warm, keeps)
         };
-        let mut said = self.cancel_op_running(thread, id, reason).await?;
+        let (mut said, taken) = self.cancel_op_running(thread, id, reason).await?;
         // Its warm session goes too, unless asked to be kept (a consult
         // done or paused, for a follow-up). A turn running that this stopped
         // ends its session whatever was asked: said so either way, where it
@@ -1724,16 +1845,16 @@ impl Consults {
                 said.insert("session_closed".into(), json!(true));
             }
         }
-        Ok(said)
+        Ok((said, taken))
     }
 
-    async fn cancel_op_running(&self, thread: &ThreadId, id: &str, reason: Option<&str>) -> Result<Value, String> {
+    async fn cancel_op_running(&self, thread: &ThreadId, id: &str, reason: Option<&str>) -> Result<(Value, Option<TakenConsult>), String> {
         let waiter = match self.attach(thread, id).await? {
-            Attached::Said(said) => return Ok(settled_already(said)),
+            Attached::Said(said) => return Ok((settled_already(said), None)),
             Attached::Op(waiter) => waiter,
         };
-        if let Some((said, _)) = waiter.take() {
-            return Ok(settled_already(said));
+        if let Some(taken) = waiter.take_held() {
+            return Ok((settled_already(taken.outcome.clone()), Some(taken)));
         }
         {
             let inner = self.inner();
@@ -1743,7 +1864,8 @@ impl Consults {
         }
         eprintln!("pill-hub: consult {id} of thread {thread} cancelled by its thread{}", reason.map(|why| format!(": {}", clip(why, 200))).unwrap_or_default());
         if tokio::time::timeout(CANCEL_SETTLES, waiter.settled()).await.is_ok() {
-            if let Some((mut said, already)) = waiter.take() {
+            if let Some(taken) = waiter.take_held() {
+                let (mut said, already) = (taken.outcome.clone(), taken.already);
                 // Cancelled only where it ended so: one that answered (or
                 // failed) first is said as it ended, settled already.
                 let cancelled = said["status"] == "failed" && said["error"] == CANCELLED;
@@ -1753,11 +1875,17 @@ impl Consults {
                         said.insert("already_settled".into(), json!(true));
                     }
                 }
-                return Ok(said);
+                // The thread's own cancel is never told back to it, had or
+                // not: only an outcome that came first is owed to it.
+                if cancelled {
+                    taken.delivered();
+                    return Ok((said, None));
+                }
+                return Ok((said, Some(taken)));
             }
         }
         // Still settling: it ends cancelled, and says so into the thread.
-        Ok(json!({ "status": "cancelling", "op": id, "consult_id": id, "kind": "consult" }))
+        Ok((json!({ "status": "cancelling", "op": id, "consult_id": id, "kind": "consult" }), None))
     }
 
     /// The most an `op_wait` of `thread` may wait, where its node is older
@@ -3726,6 +3854,98 @@ mod tests {
         assert!(!raced.detached() && !raced.delivers_itself().await, "answered its call: not said again");
     }
 
+    /// An outcome taken for an answer on its way is the thread's only once
+    /// its node has that answer: held meanwhile, never said into the thread,
+    /// and nobody's again where the answer is dropped. Held by two answers,
+    /// it is had with either, and given back only by both.
+    #[tokio::test]
+    async fn an_outcome_held_for_an_answer_is_given_back_unless_it_is_had() {
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        // The answers that held it, had (true) or dropped, in order; whether
+        // the consult then says it into the thread.
+        for (ends, says) in [(vec![true], false), (vec![false], true), (vec![false, true], false), (vec![true, false], false), (vec![false, false], true)] {
+            let op = op("cst_1", &a, false);
+            let waiter = op.attach();
+            assert!(waiter.take_held().is_none() && waiter.reopened().is_none(), "nothing to take before it settles");
+            op.publish(json!({ "status": "done", "answer": "A" }));
+            let delivering = {
+                let op = op.clone();
+                tokio::spawn(async move { op.delivers_itself().await })
+            };
+            let held: Vec<TakenConsult> = ends.iter().map(|_| waiter.take_held().expect("settled")).collect();
+            assert_eq!(held.iter().map(|taken| taken.already).collect::<Vec<_>>(), (0..ends.len()).map(|at| at > 0).collect::<Vec<_>>());
+            assert!(held.iter().all(|taken| taken.owed() && taken.outcome["answer"] == "A"));
+            assert!(!waiter.undelivered(), "no news to a wait after, while an answer holds it");
+            drop(waiter);
+            for (at, (taken, had)) in held.into_iter().zip(&ends).enumerate() {
+                tokio::task::yield_now().await;
+                assert!(ends[..at].contains(&true) || !delivering.is_finished(), "{ends:?}: said by nobody while it is held");
+                if *had { taken.delivered() } else { drop(taken) }
+            }
+            let said = tokio::time::timeout(Duration::from_secs(5), delivering).await.expect("settled either way").unwrap();
+            assert_eq!(said, says, "{ends:?}");
+            let late = op.attach().take_held().expect("settled");
+            assert!(late.already && !late.owed(), "{ends:?}: delivered, whichever way: nothing to give back");
+            drop(late);
+            assert!(!op.delivers_itself().await, "{ends:?}: never twice");
+        }
+
+        // A call that answers with it for certain while it is held has it.
+        let certain = op("cst_2", &a, false);
+        certain.publish(json!({ "status": "done" }));
+        let waiter = certain.attach();
+        let held = waiter.take_held().expect("settled");
+        assert_eq!(waiter.take().map(|(_, already)| already), Some(true));
+        drop((held, waiter));
+        assert!(!certain.delivers_itself().await, "had by the call");
+    }
+
+    /// A wait still attached as an outcome held is given back is woken for
+    /// it, and takes it; the consult says nothing meanwhile.
+    #[tokio::test]
+    async fn an_outcome_given_back_wakes_a_wait_still_attached() {
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let op = op("cst_1", &a, false);
+        let (first, second) = (op.attach(), op.attach());
+        op.publish(json!({ "status": "done" }));
+        let delivering = {
+            let op = op.clone();
+            tokio::spawn(async move { op.delivers_itself().await })
+        };
+        let held = first.take_held().expect("settled");
+        drop(first);
+        let mut reopened = Box::pin(second.reopened().expect("held"));
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut reopened).await.is_err(), "not while it is held");
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), reopened).await.expect("woken as it is given back");
+        assert!(second.undelivered() && !delivering.is_finished(), "left to the wait attached");
+        let taken = second.take_held().expect("settled");
+        assert!(!taken.already);
+        taken.delivered();
+        assert!(second.reopened().is_none(), "had: nothing to wake for");
+        assert!(!delivering.await.unwrap());
+    }
+
+    /// An `op_cancel` of a consult that settled first answers with its
+    /// outcome, held for that answer: dropped, the consult says it. One it
+    /// cancelled itself is never owed to the thread.
+    #[tokio::test]
+    async fn an_op_cancel_that_lost_holds_the_outcome_it_answers_with() {
+        let consults = Consults::default();
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let _live = live(&consults, "cst_a", &a, "c1", None, false);
+        let op = op_of(&consults, "cst_a");
+        op.publish(json!({ "status": "done", "answer": "First." }));
+        let (said, taken) = consults.cancel_op(&a, "cst_a", None, true).await.unwrap();
+        assert_eq!((said["answer"].as_str(), said["already_settled"].as_bool()), (Some("First."), Some(true)), "{said}");
+        let taken = taken.expect("held for the answer");
+        assert!(taken.owed() && !taken.already);
+        drop(taken);
+        assert!(op.delivers_itself().await, "its answer never had: said into the thread");
+        let (_, taken) = consults.cancel_op(&a, "cst_a", None, true).await.unwrap();
+        assert!(!taken.expect("settled").owed(), "delivered now: nothing to give back");
+    }
+
     /// `op_wait` and `op_cancel` reach only the asking thread's own
     /// consults: another thread's reads exactly as none at all.
     #[tokio::test]
@@ -3766,12 +3986,12 @@ mod tests {
                 op.delivers_itself().await
             })
         };
-        let said = consults.cancel_op(&a, "cst_c", Some("no longer needed"), true).await.unwrap();
+        let said = consults.cancel_op(&a, "cst_c", Some("no longer needed"), true).await.unwrap().0;
         assert_eq!((said["status"].as_str(), said["error"].as_str(), said["cancelled"].as_bool()), (Some("failed"), Some(CANCELLED), Some(true)), "{said}");
         assert!(stopped.yes());
         assert!(!settling.await.unwrap(), "answered to the cancel: never said into the thread too");
         consults.inner().settle("cst_c", 0, 1);
-        let again = consults.cancel_op(&a, "cst_c", None, true).await.unwrap();
+        let again = consults.cancel_op(&a, "cst_c", None, true).await.unwrap().0;
         assert_eq!((again["status"].as_str(), again["already_settled"].as_bool()), (Some("failed"), Some(true)), "{again}");
         // One that answered as it was stopped: said as it ended, never
         // cancelled.
@@ -3785,7 +4005,7 @@ mod tests {
                 op.publish(json!({ "status": "done", "answer": "In time." }));
             })
         };
-        let said = consults.cancel_op(&a, "cst_r", None, true).await.unwrap();
+        let said = consults.cancel_op(&a, "cst_r", None, true).await.unwrap().0;
         answering.await.unwrap();
         assert_eq!((said["status"].as_str(), said["cancelled"].as_bool(), said["already_settled"].as_bool()), (Some("done"), Some(false), Some(true)), "{said}");
     }

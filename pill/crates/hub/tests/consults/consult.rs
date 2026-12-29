@@ -51,7 +51,10 @@
 //!     said twice), on one or several (`any`, `all`), and never stops
 //!     anything, given up or run out; `op_cancel` stops one; a thread
 //!     reaches only its own; a node older than detaching consults is
-//!     answered `still_running` before it would give the call up.
+//!     answered `still_running` before it would give the call up. What an
+//!     `op_wait` took is the thread's once its node has the answer: refused
+//!     there, or the turn over with no word of it, the consult says it into
+//!     the thread, once.
 //! 12. Phase 2 (warm sessions): on a node that says
 //!     `consult_warm_session`, a consult's job asks its session kept, in the
 //!     consults' own lane; a follow-up goes on in the session its node
@@ -88,7 +91,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use pill_proto::transcript::{ConsultState, EntryBody};
 use pill_proto::vm::{VmDriverKind, VmReport};
-use pill_proto::wire::{AskHarness, CancelToolCall, Carries, EntryFrame, HarnessAnswer, HarnessState, Heartbeat, HubFrame, JobProgress, NodeFrame, StartTurn, Steer, ThreadEntryOrder, ToolCallFrame, ToolResult, TurnOutcome};
+use pill_proto::wire::{Applied, AskHarness, CancelToolCall, Carries, EntryFrame, HarnessAnswer, HarnessState, Heartbeat, HubFrame, JobProgress, NodeFrame, StartTurn, Steer, ThreadEntryOrder, ToolCallFrame, ToolResult, TurnOutcome};
 use pill_proto::{Actor, Envelope, MemberId, Rejected, ThreadId};
 use serde_json::{json, Value};
 
@@ -182,7 +185,22 @@ impl Node {
         .await
     }
 
+    /// The answer to `call`, which still waited for it: said so to the hub,
+    /// as a node does ([`Node::result_unsaid`] leaves that out).
     async fn result_of(&mut self, call: &str, within: Duration) -> ToolResult {
+        let result = self.result_unsaid(call, within).await;
+        self.stand().applied(&result.id).await;
+        result
+    }
+
+    /// The node's word that nothing waited for the answer `result` any more.
+    async fn refuses(&mut self, result: &ToolResult) {
+        let error = Some(format!("nothing waits for call {}: it was answered before, or not in time", result.call));
+        self.stand().send(&NodeFrame::Applied(Applied { id: result.id.clone(), ok: false, error, stopped: false, rotated: false })).await;
+    }
+
+    /// The answer to `call`, nothing said of it to the hub.
+    async fn result_unsaid(&mut self, call: &str, within: Duration) -> ToolResult {
         self.take("a tool's result", within, |frame| match frame {
             HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),
             _ => None,
@@ -1616,6 +1634,74 @@ async fn an_op_wait_takes_what_settles_while_it_waits_and_never_stops_anything()
     w.node.answer(&job, Some("Inner second."), None).await;
     let told = w.node.told(&thread, "Inner second.").await;
     assert!(told.contains(&second), "{told}");
+}
+
+/// 11. An outcome an `op_wait` answered with reaches the thread once,
+/// whatever became of the answer. Refused by its node, it is steered into
+/// the turn; with no word of it by the turn's end, it wakes the thread; had,
+/// it is never said again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outcome_whose_answer_its_node_refused_is_said_into_the_thread_once() {
+    for word in ["refused", "none", "had"] {
+        let mut w = World::open(&format!("consult-op-wait-{word}"), DETACHING).await;
+        w.run("Plan the locking").await;
+        let thread = w.thread.clone();
+        let (id, job) = w.running("Which lock first?").await;
+        let wait = w.tool("op_wait", json!({ "id": id, "wait_ms": 60000 })).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        w.node.answer(&job, Some("Outer first."), None).await;
+        let result = w.node.result_unsaid(&wait, QUICK).await;
+        let said: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("done"), Some("Outer first."), Some(false)), "{word}: {said}");
+        w.node.none_delivered(&thread, &id, Duration::from_secs(1)).await;
+        match word {
+            "refused" => {
+                w.node.refuses(&result).await;
+                let steer = w.node.steer_of(&thread, "Outer first.").await;
+                assert!(steer.message.text.contains(&id), "{}", steer.message.text);
+                w.node.stand().applied(&steer.id).await;
+                w.node.refuses(&result).await;
+            }
+            "had" => w.node.stand().applied(&result.id).await,
+            _ => {}
+        }
+        if word == "none" {
+            let seq = w.next_seq();
+            w.node.stand().send(&NodeFrame::Entry(mark_piece(&thread, seq, ended(TurnOutcome::Completed)))).await;
+            let woken = w.node.turn_of(&thread).await;
+            assert!(woken.message.text.contains("Outer first.") && woken.message.text.contains(&id), "{}", woken.message.text);
+            w.begin(&woken).await;
+        }
+        let again = w.tool("op_wait", json!({ "id": id })).await;
+        let said = w.answer_of(&again, QUICK).await;
+        assert_eq!((said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("Outer first."), Some(true)), "{word}: {said}");
+        w.node.none_delivered(&thread, &id, Duration::from_secs(1)).await;
+        w.end().await;
+        w.node.none_delivered(&thread, &id, Duration::from_secs(2)).await;
+    }
+}
+
+/// 11. A second wait (`any`, over it and one that runs) is not back at once
+/// for an outcome another wait's answer holds; that answer refused, it is
+/// woken for it and answers with it as nobody's yet, never steered too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outcome_refused_to_one_wait_goes_to_another_still_waiting() {
+    let mut w = World::open("consult-op-wait-second", DETACHING).await;
+    w.run("Plan the locking").await;
+    let thread = w.thread.clone();
+    let (first, first_job) = w.running("First?").await;
+    let (second, _second_job) = w.running("Second?").await;
+    let one = w.tool("op_wait", json!({ "id": first, "wait_ms": 60000 })).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    w.node.answer(&first_job, Some("One."), None).await;
+    let held = w.node.result_unsaid(&one, QUICK).await;
+    let other = w.tool("op_wait", json!({ "ids": [first.clone(), second], "wait_ms": 60000 })).await;
+    let call = other.clone();
+    w.node.none("the second wait, back early", Duration::from_secs(1), move |frame| matches!(frame, HubFrame::ToolResult(result) if result.call == call).then_some(())).await;
+    w.node.refuses(&held).await;
+    let got = w.answer_of(&other, QUICK).await;
+    assert_eq!((got["ops"][0]["answer"].as_str(), got["ops"][0]["already_delivered"].as_bool(), got["ops"][1]["status"].as_str()), (Some("One."), Some(false), Some("still_running")), "{got}");
+    w.node.none_delivered(&thread, &first, Duration::from_secs(2)).await;
 }
 
 /// 11. `op_wait` on several: `any` is back as the first settles, `all`

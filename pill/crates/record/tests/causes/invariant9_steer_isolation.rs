@@ -6,8 +6,9 @@
 //! that run's.
 //!
 //! Two deliver into the turn all the same, and mark it: an answer the turn
-//! is held on, and one a wait of the turn read off the queue
-//! (`hub.peer_observed`). So does a steer sent as one (`thread.steer`), kept
+//! is held on, and one a wait of the turn read off the queue: marked before
+//! the wait answers with it (`hub.peer_reading`), let go once the answer is
+//! had (`hub.peer_observed`). So does a steer sent as one (`thread.steer`), kept
 //! by `routine_scripts` and `invariant9_approved_job_cause`.
 //!
 //! Run with `cargo test -p pill-record --test causes invariant9_steer_isolation::`.
@@ -276,6 +277,100 @@ fn a_queued_answer_of_a_routines_a_wait_reads_makes_the_turn_the_runs() {
     on_his_turn(&mut w, &o.clean);
     sets_off(&mut w, EventKind::ItemFiled, before, "filed before the wait read it");
     never_sets_off(&mut w, EventKind::ItemFiled, after, "filed after the wait read it");
+}
+
+fn reading(asker: &ThreadId, question: &str, turn: Option<TurnId>) -> Command {
+    Command::HubPeerReading(PeerObserved { asker: asker.clone(), question: question.into(), turn })
+}
+
+/// A wait marks the turn it is about to answer before the answer is had, by
+/// its row and by the history, and leaves the message queued. Had, the
+/// message goes; never had, the turn ends marked all the same and the answer
+/// is told by a turn of its own, the run's, once.
+#[test]
+fn a_routines_answer_marks_its_reader_before_it_is_had_and_stays_queued_until_it_is() {
+    for had in [true, false] {
+        let (mut w, o) = world();
+        let question = asked(&w.ok(World::agent(&o.clean), ask(&o.peer, "Which port?", false)));
+        w.ok(World::agent(&o.peer), answers(&question));
+        let turn = thread_row(&w, &o.clean).turn;
+        let queued = thread_row(&w, &o.clean).queued;
+        let message = queued.last().map(|m| m.id.clone()).expect("the premise: it waits");
+        let before = files(&mut w, &o.clean, &o.outcome, "Before");
+
+        let read = w.hub(reading(&o.clean, &question, turn.clone())).unwrap();
+        assert_eq!(read.output, Output::Done);
+        let marked = one(&read, EventKind::ThreadPeerRead);
+        assert_eq!(
+            (&marked.detail["message"], &marked.detail["question"], &marked.detail["routine"], &marked.detail["read_by_wait"]),
+            (&serde_json::json!(message), &serde_json::json!(question), &serde_json::json!(o.maker), &serde_json::json!(true))
+        );
+        assert!(events_of(&read.events, EventKind::ThreadQueuedCancelled).is_empty(), "nothing leaves the queue: {:?}", read.events);
+        let row = thread_row(&w, &o.clean);
+        assert_eq!((row.turn_routine.as_ref(), &row.queued), (Some(&o.maker), &queued), "marked, the message as it was");
+        let reads = w.store.peer_answer_waits(&o.clean, &question, turn.as_ref()).unwrap();
+        assert_eq!(reads, pill_record::PeerAnswerWaits::Free, "asked again by that turn, it carries the mark already");
+        let after = files(&mut w, &o.clean, &o.outcome, "After");
+
+        if had {
+            let gone = w.hub(Command::HubPeerObserved(PeerObserved { asker: o.clean.clone(), question: question.clone(), turn })).unwrap();
+            assert_eq!((&gone.output, one(&gone, EventKind::ThreadQueuedCancelled).detail["message"].as_str()), (&Output::Done, Some(message.as_str())));
+        }
+        turn_over(&mut w, &o.clean);
+        let row = thread_row(&w, &o.clean);
+        assert_eq!(row.queued.iter().filter(|m| m.id == message).count(), usize::from(!had), "had {had}: {:?}", row.queued);
+        if !had {
+            let row = its_turn(&mut w, &o.clean);
+            assert_eq!((row.may_take(), row.turn_routine.as_ref()), (Some(message.as_str()), Some(&o.maker)), "told by a turn of its own, the run's");
+            turn_over(&mut w, &o.clean);
+            assert!(thread_row(&w, &o.clean).queued.is_empty(), "once");
+        }
+        on_his_turn(&mut w, &o.clean);
+        sets_off(&mut w, EventKind::ItemFiled, before, "filed before the wait read it");
+        never_sets_off(&mut w, EventKind::ItemFiled, after, "filed after the turn was marked");
+    }
+}
+
+/// Nothing is marked where nothing of the call's runs to read it, as nothing
+/// is let go there: refused, the row as it was. Where none waits it says so,
+/// and an answer that marks nobody changes nothing.
+#[test]
+fn a_reader_is_marked_only_in_the_turn_that_called() {
+    for then in ["at rest", "work held", "a later turn"] {
+        let (mut w, o) = world();
+        let question = asked(&w.ok(World::agent(&o.clean), ask(&o.peer, "Which port?", false)));
+        let turn = thread_row(&w, &o.clean).turn.expect("the premise: its turn runs");
+        turn_over(&mut w, &o.clean);
+        match then {
+            "work held" => holds_work(&mut w, &o.clean),
+            "a later turn" => on_his_turn(&mut w, &o.clean),
+            _ => {}
+        }
+        w.ok(World::agent(&o.peer), answers(&question));
+        let before = thread_row(&w, &o.clean);
+        let refused = w.hub(reading(&o.clean, &question, Some(turn)));
+        assert!(matches!(&refused, Err(Rejected::Conflict { reason }) if reason.contains("a turn of its own")), "{then}: {refused:?}");
+        assert_eq!(thread_row(&w, &o.clean), before, "{then}: as it was");
+        // A call made between turns is the held work's, or the later turn's.
+        let unnamed = w.hub(reading(&o.clean, &question, None));
+        assert_eq!(unnamed.is_ok(), then != "at rest", "{then}: {unnamed:?}");
+        assert_eq!(thread_row(&w, &o.clean).queued, before.queued, "{then}: queued still");
+    }
+
+    let (mut w, o) = world();
+    let none = w.hub(reading(&o.clean, "01JD0000000000000000000000", None)).unwrap();
+    assert!(matches!(&none.output, Output::Skipped { reason } if reason == "no message of it waits"), "{:?}", none.output);
+    let person = w.thread(Some(&o.ops), "Another by hand");
+    on_his_turn(&mut w, &person);
+    let question = asked(&w.ok(World::agent(&o.clean), ask(&person, "Which host?", false)));
+    turn_over(&mut w, &o.clean);
+    on_his_turn(&mut w, &o.clean);
+    w.ok(World::agent(&person), answers(&question));
+    let before = thread_row(&w, &o.clean);
+    assert!(before.queued.iter().any(|m| m.id.contains(&question) && m.from_routine.is_none()), "the premise: it waits, nobody's");
+    let read = w.hub(reading(&o.clean, &question, before.turn.clone())).unwrap();
+    assert_eq!((&read.output, read.events.len()), (&Output::Done, 0), "{:?}", read.events);
+    assert_eq!(thread_row(&w, &o.clean), before);
 }
 
 /// Two turns of two provenances never wait on each other: neither question

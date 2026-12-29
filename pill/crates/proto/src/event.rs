@@ -465,6 +465,12 @@ event_kinds! {
     /// why: the thread asked ended its turn, was removed or archived, or
     /// is stuck.
     ThreadPeerUnanswered => "thread.peer_unanswered",
+    /// A wait of the thread is about to answer it with a peer's answer that
+    /// still waits in its queue and marks what reads it: the thread is
+    /// marked from here, the message still queued until the answer is had
+    /// (`hub.peer_reading`). `{message, question, read_by_wait}`, with the
+    /// `routine` whose run the answer was given on, or `local_key`.
+    ThreadPeerRead => "thread.peer_read",
     /// The turn that is running is to stop; its end comes as
     /// `thread.turn_ended`.
     ThreadInterruptAsked => "thread.interrupt_asked",
