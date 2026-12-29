@@ -1300,8 +1300,12 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
-    // An outward draft goes out on the owner's own yes alone (`answer_part`).
-    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. }));
+    // An outward draft goes out, a pre-flight's action goes ahead and a
+    // secret is lent on the owner's own yes alone (`answer_part`). A secret
+    // to paste and a vault item to unlock are his too, but a one-use link
+    // takes them on a channel, and computer use is answered by its machine:
+    // none of those is said to wait for him in the app alone.
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -3424,6 +3428,14 @@ fn answer_part(
     // person saw. It may decline one or answer in words for him.
     if matches!((&slot.spec, value), (PartSpec::OutwardDraft { .. }, AnswerValue::Yes)) && assistant.is_some() {
         return not_allowed("an outward draft is approved by the member alone, in Inbox");
+    }
+    // Nor does a payment, a ledger entry, a signature, a deploy or anything
+    // else a pre-flight holds go ahead on it: the hub spends that yes on
+    // the held call (`integrations::preflight`, `integrations::web_deploy`),
+    // so the assistant would approve its own. It may decline one or answer
+    // in words for him.
+    if matches!((&slot.spec, value), (PartSpec::PreflightApproval { .. }, AnswerValue::Yes)) && assistant.is_some() {
+        return not_allowed("a pre-flight approval is approved by the member alone, in Inbox");
     }
     // With a Vault password on, a vault item is unlocked, and a spend paid
     // with a vaulted card approved, only with the password: the hub's own

@@ -193,6 +193,14 @@ async fn a_preview_goes_to_production_only_through_the_hubs_own_ask() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(status, OutwardActionStatus::Cancelled, "nothing connected ran it: its action is settled, never left open");
+    // The same yes given for the owner, by his assistant or a Hive, is none.
+    let with = |set: &dyn Fn(&mut pill_proto::PartAnswer)| {
+        let mut row = answered.clone();
+        set(row.parts.iter_mut().find(|p| p.id == web_deploy::PROMOTE_PART).unwrap().answer.as_mut().unwrap());
+        web_deploy::approved(&row)
+    };
+    assert_eq!(with(&|given| given.through = pill_proto::ask::ASSISTANT_THROUGH.into()), None);
+    assert_eq!(with(&|given| given.hive = Some(h.thread.clone())), None);
 
     // P2-5: a hub that stopped between the yes and the run leaves its action
     // open; the sweep at the next start settles it cancelled, never runs it.

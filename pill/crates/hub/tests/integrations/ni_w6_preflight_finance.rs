@@ -188,6 +188,30 @@ async fn a_bill_waits_on_a_yes_used_once_and_logs_its_outward_action() {
     assert_eq!(row.counterparty, "Acme Corp");
 }
 
+/// A yes the record kept from the owner's assistant, or a Hive's, lets no
+/// held call through, though it names the member: only their own does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_given_for_the_member_lets_no_held_call_through() {
+    let w = world("ni-w6-members-own").await;
+    let opened = bill("49.00");
+    let need = held(preflight::classify_cli("bigcapital", &opened));
+    let ask = w.approved(w.agent(), bill_part()).await;
+    let own = [w.ask(&ask).await];
+    assert_eq!(preflight::candidates(&own, &w.thread).len(), 1, "the member's own");
+    preflight::pick(&own, &w.thread, &need, None, &preflight::Call::Cli(&opened)).expect("the premise: it fits the call");
+    let with = |set: &dyn Fn(&mut pill_proto::PartAnswer)| {
+        let mut row = own[0].clone();
+        set(row.parts[0].answer.as_mut().unwrap());
+        assert_eq!(row.parts[0].answer.as_ref().unwrap().by.as_ref(), Some(&w.owner), "the premise: it names the member");
+        [row]
+    };
+    for given in [with(&|given| given.through = pill_proto::ask::ASSISTANT_THROUGH.into()), with(&|given| given.hive = Some(w.thread.clone()))] {
+        assert!(preflight::candidates(&given, &w.thread).is_empty(), "{:?}", given[0].parts[0].answer);
+        let refused = preflight::pick(&given, &w.thread, &need, None, &preflight::Call::Cli(&opened)).unwrap_err();
+        assert!(refused.contains("no unused approval"), "{refused}");
+    }
+}
+
 /// Stripe's CLI only reads: a change through it goes on no yes, one that says
 /// just what it does among them, and spends none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

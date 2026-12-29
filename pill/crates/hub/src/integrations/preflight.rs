@@ -2816,19 +2816,21 @@ impl Claimed {
     }
 }
 
-/// Whether a part is a member's yes to a pre-flight on an answered ask of
-/// the thread, active and not lapsed; `used` as asked.
+/// Whether a part is a member's own yes to a pre-flight on an answered ask
+/// of the thread, active and not lapsed; `used` as asked. Never a yes a Hive
+/// or the owner's assistant gave for them, which the record refuses now but
+/// may have kept from before.
 fn yes_part(ask: &Ask, part: &pill_proto::Part, thread: &ThreadId, used: bool) -> bool {
     ask.thread.as_ref() == Some(thread)
         && ask.state == AskState::Answered
         && ask.withdrawn.is_none()
         && matches!(part.spec, PartSpec::PreflightApproval { .. })
         && ask.part_is_active(&part.id)
-        && part.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && given.by.is_some() && given.used.is_some() == used && given.lapsed.is_none())
+        && part.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && pill_record::ask_answer_members_own(given).is_some() && given.used.is_some() == used && given.lapsed.is_none())
 }
 
 /// The approvals on a thread's asks a held call could use, newest first:
-/// answered yes by a member, unused, not lapsed, on an active part.
+/// answered yes by a member themselves, unused, not lapsed, on an active part.
 pub fn candidates<'a>(asks: &'a [Ask], thread: &ThreadId) -> Vec<(&'a Ask, &'a pill_proto::Part)> {
     let mut found: Vec<(&Ask, &pill_proto::Part)> = asks.iter().flat_map(|ask| ask.parts.iter().map(move |part| (ask, part))).filter(|(ask, part)| yes_part(ask, part, thread, false)).collect();
     found.sort_by(|a, b| b.0.raised.at.cmp(&a.0.raised.at).then_with(|| b.0.id.as_str().cmp(a.0.id.as_str())));
