@@ -7,6 +7,8 @@ import { inboxPlace, isHomeScope, type InboxScopeId } from "./inboxScope";
 import { lineDown } from "../sync";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
+import { localeNow } from "../i18n/current";
+import { labelled } from "../i18n/join";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 
@@ -246,6 +248,113 @@ export function statusWord(e: Pick<HistoryEntry, "status">): string {
       return t("asks.dis.dismissed");
   }
   return "";
+}
+
+// What the hub says of an entry in English whatever the app speaks (`hub/src/inbox_history.rs`, and what a PR's action did,
+// `hub/src/integrations/git_forge.rs`), in the app's language: known by its words there, which `test/inbox-history.test.mjs`
+// holds to the source. What a person or an agent wrote is as they wrote it.
+
+/** The words of a table, by what the hub says; none for any other (nor for a name every object has: `constructor`). */
+const wordIn = (table: Readonly<Record<string, () => string>>, said: string): string | undefined => (Object.hasOwn(table, said) ? table[said]!() : undefined);
+
+/** How a part was answered (`answer_said`). */
+const ANSWERS: Readonly<Record<string, () => string>> = {
+  Approved: () => t("asks.approved"),
+  Merged: () => t("asks.pr.merged"),
+  Declined: () => t("asks.declined"),
+  "Signed off": () => t("asks.signedOff"),
+  "Secret saved": () => t("asks.hist.secretSaved"),
+  Given: () => t("asks.given"),
+  Yes: () => t("asks.hist.yes"),
+  No: () => t("asks.hist.no"),
+  "Always allowed": () => t("asks.share.always"),
+  "Default model": () => t("asks.fact.defaultModel"),
+  "1 file": () => t("asks.hist.file1"),
+  "Changes requested:": () => t("asks.pr.changes"),
+};
+/** How an access request was answered (`decision_said`). */
+const DECISIONS: Readonly<Record<string, () => string>> = {
+  Granted: () => t("asks.hist.granted"),
+  "Allowed once": () => t("asks.share.onceDone"),
+  Denied: () => t("asks.unl.denied"),
+};
+/** How a PR was merged (`MergeMethod`). */
+const METHODS: Readonly<Record<string, () => string>> = {
+  merge: () => t("asks.hist.merge.merge"),
+  squash: () => t("asks.hist.merge.squash"),
+  rebase: () => t("asks.hist.merge.rebase"),
+};
+const methodWord = (method: string): string => wordIn(METHODS, method) ?? method;
+/** The answers with something of their own in them. A forge's name holds no `;`: that parts one answer from the next. */
+const ANSWERS_WITH: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
+  [/^(\d+) files$/, (m) => t("asks.hist.filesN", { n: Number(m[1]) })],
+  [/^Approved as a review on ([^;]+); not merged$/, (m) => t("asks.hist.prReview", { forge: m[1]! })],
+  [/^Approved as a review on ([^;]+); not merged\. Review comment: ([\s\S]+)$/, (m) => t("asks.hist.prReviewNote", { forge: m[1]!, comment: m[2]! })],
+  [/^Merged on ([^(;]+) \(([0-9a-f]{4,40})\) via (squash|merge|rebase)$/, (m) => t("asks.hist.prMergedSha", { forge: m[1]!, sha: m[2]!, method: methodWord(m[3]!) })],
+  [/^Merged on ([^;]+?) via (squash|merge|rebase)$/, (m) => t("asks.hist.prMerged", { forge: m[1]!, method: methodWord(m[2]!) })],
+  [/^Changes requested: ([\s\S]+)$/, (m) => labelled(t("asks.pr.changes"), m[1]!)],
+];
+
+/** One part's answer in the app's language; none where the hub's words are not its own (a choice's, a text's). */
+function answerWord(said: string): string | undefined {
+  const word = wordIn(ANSWERS, said);
+  if (word !== undefined) return word;
+  for (const [says, words] of ANSWERS_WITH) {
+    const m = says.exec(said);
+    if (m) return words(m);
+  }
+  return undefined;
+}
+
+/** Several parts' answers, which the hub joins with `; `: none where it knows not one of them, so a person's own `; ` stays. */
+function answerWords(said: string): string | undefined {
+  const parts: string[] = [];
+  for (const part of said.split("; ")) {
+    // A review's own `; not merged` is no end of it.
+    const last = parts.length - 1;
+    if (last >= 0 && part.startsWith("not merged") && /^Approved as a review on [^;]+$/.test(parts[last]!)) parts[last] += `; ${part}`;
+    else parts.push(part);
+  }
+  const words = parts.map(answerWord);
+  return words.some((w) => w !== undefined) ? parts.map((p, i) => words[i] ?? p).join("；") : undefined;
+}
+
+/**
+ * What an entry's second line says: how an ask or an access request was answered, in the app's language. Anything else
+ * (what is asked, why it was withdrawn, a notice's words, an answer in a person's own) is as it was written.
+ */
+export function previewWord(e: Pick<HistoryEntry, "kind" | "status" | "preview" | "parts_count">): string {
+  const said = e.preview ?? "";
+  if (!said || localeNow() === "en" || e.kind === "notice" || e.status !== "answered") return said;
+  if (e.kind === "access_request") {
+    // `Granted`, or `Granted: ` and why it was asked for.
+    const [, decision, why] = /^([^:]+)(?:: ([\s\S]+))?$/.exec(said) ?? [];
+    const word = decision === undefined ? undefined : wordIn(DECISIONS, decision);
+    return word === undefined ? said : why === undefined ? word : labelled(word, why);
+  }
+  const several = (e.parts_count === undefined || e.parts_count > 1) && said.includes("; ");
+  return answerWord(said) ?? (several ? answerWords(said) : undefined) ?? said;
+}
+
+/** Who raised an entry, where the hub names no one's role or name (`actor_who`, `thread_who`). */
+const WHO: Readonly<Record<string, () => string>> = {
+  Hive: () => t("asks.who.hive"),
+  Assistant: () => t("asks.hist.who.assistant"),
+  Routine: () => t("asks.hist.who.routine"),
+  Member: () => t("asks.hist.who.member"),
+  Outside: () => t("asks.hist.who.outside"),
+};
+
+/** Who raised an entry, in the app's language; a role's name and a person's as they are, and Pill's. */
+export const whoWord = (who: string): string => (localeNow() === "en" ? who : (wordIn(WHO, who) ?? who));
+
+/** An id as the hub writes it in a title (`capitalized`). */
+const capitalized = (id: string): string => id.trim().replace(/^./u, (c) => c.toUpperCase());
+
+/** An entry's title: an access request names its integration as the catalog does (`integrationName`: GitHub, never github), and a notice with no words is a Notice. */
+export function titleWord(e: Pick<HistoryEntry, "kind" | "title" | "preview" | "integration">, integrationName?: string): string {
+  if (e.kind === "access_request" && e.integration) return t("asks.hist.access", { name: integrationName?.trim() || capitalized(e.integration) });
+  return e.kind === "notice" && e.title === "Notice" && !e.preview ? t("asks.notice") : e.title;
 }
 
 /** The count at the end of the tabs: `1 result`, `148 results`. */

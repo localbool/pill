@@ -73,6 +73,7 @@ import {
   moreWords,
   openEntry,
   placeWords,
+  previewWord,
   sameFilters,
   shownEntries,
   shownStatus,
@@ -82,6 +83,8 @@ import {
   steppedBackTo,
   tabKeyStep,
   takeSnapshot,
+  titleWord,
+  whoWord,
   withKind,
   withoutFilters,
 } from "./inboxHistory";
@@ -477,12 +480,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   const readingProject = () => str(reading()?.project) || listed()?.entries.find((x) => x.id === str(reading()?.id))?.project || "";
 
   const catalog = useCatalog();
-  /** An entry's title: an access request names its integration as the catalog does (GitHub, never github). */
-  const titleOf = (e: HistoryEntry) => {
-    if (e.kind !== "access_request" || !e.integration) return e.title;
-    const name = namedEntry(catalog(), e.integration)?.name;
-    return name ? t("asks.hist.access", { name }) : e.title;
-  };
+  const titleOf = (e: HistoryEntry) => titleWord(e, e.integration ? namedEntry(catalog(), e.integration)?.name : undefined);
   const when = (at: number) => (phone() ? shortAgo : ago)(at || null);
   const left = () => Math.max(0, (listed()?.total ?? 0) - (listed()?.entries.length ?? 0));
 
@@ -519,17 +517,17 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
         </span>
         <span class="ih-main">
           <span class="ih-title" dir="auto">{titleOf(e)}</span>
-          <Show when={e.deliverable_name || e.preview}>
+          <Show when={e.deliverable_name || previewWord(e)}>
             <span class="ih-pre">
               {/* Its words in a box of their own: the hairline before them stays on the row's side, whichever way they read. */}
               <span class="ih-prw" dir="auto">
                 <Show when={e.deliverable_name}>{(d) => <span class="ih-file">{d()}</span>}</Show>
-                <Show when={e.preview}>{(p) => <span class="ih-pv">{p()}</span>}</Show>
+                <Show when={previewWord(e)}>{(p) => <span class="ih-pv">{p()}</span>}</Show>
               </span>
             </span>
           </Show>
         </span>
-        <span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>
+        <span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), whoWord(e.who))}</span>
         <span class="ih-state">
           <span class="ih-status" data-status={statusOf(e)}>
             <bdi>{statusWord({ status: statusOf(e) })}</bdi>
