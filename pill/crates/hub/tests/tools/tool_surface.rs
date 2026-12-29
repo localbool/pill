@@ -468,7 +468,7 @@ async fn a_node_not_reading_input_as_args_is_run_it_only_where_it_does_no_harm()
     call(&mut w, "text-long", &tid, TOOL_RUN, json!({ "name": "board_read", "args": long.to_string() })).await.expect("a long poll with text args runs");
     // `input` for a call it waits no longer for: run with what it was given.
     let read = call(&mut w, "input-read", &tid, TOOL_RUN, json!({ "name": "board_read", "input": { "channel": "chores/todo" } })).await.expect("a short read with `input` runs");
-    assert_eq!(read["channel"]["path"], "chores/todo", "{read}");
+    assert_eq!(read["threads"][0]["root"]["body"], "nested", "{read}");
     call(&mut w, "input-post", &tid, TOOL_RUN, json!({ "name": "board_post", "input": { "channel": "chores/todo", "body": "as input" } })).await.expect("a command with `input` runs");
 
     for (id, name, sent) in [
