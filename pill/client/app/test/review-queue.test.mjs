@@ -809,8 +809,39 @@ async function startFromInbox(app, project, count) {
   await app.until(`!!${view(first)}?.querySelector('.akv-a') && !!${view(first)}.querySelector('.akv-t')`, 20_000);
   return first;
 }
+/**
+ * Waits for what the app does on a frame (the press guard's start, a row's measure, the hints). A busy machine's Chrome
+ * may draw no frame for half a minute while the page still answers, and the app can do none of these before one. So `ms`
+ * is time in which frames are drawn: a gap between two counts as 100ms of it at most. `STALLED_MS` ends a page that
+ * draws none at all.
+ */
+const STALLED_MS = 100_000;
+async function untilDrawn(app, expression, ms = 10_000) {
+  await app.run(`(() => {
+    const c = (window.__drawn = { ms: 0, frames: 0, on: true });
+    let last = performance.now();
+    const frame = () => {
+      const now = performance.now();
+      c.ms += Math.min(now - last, 100);
+      c.frames++;
+      last = now;
+      if (c.on) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    return true;
+  })()`);
+  try {
+    const got = await app.until(`(() => { const v = ${expression}; return v || __drawn.ms > ${ms} ? { v, frames: __drawn.frames } : null; })()`, STALLED_MS);
+    if (!got.v) throw new Error(`not in time, ${got.frames} frames drawn: ${expression}`);
+    return got.v;
+  } finally {
+    await app.run(`(__drawn.on = false, true)`).catch(() => {});
+  }
+}
 /** The ask has been in its place past the 400ms guard. */
-const settled = (app, id) => app.until(`__pillFocus.pressCounts(${J(`ask:${id}`)}, performance.now())`, 10_000);
+const settled = (app, id) => untilDrawn(app, `__pillFocus.pressCounts(${J(`ask:${id}`)}, performance.now())`);
+/** Its row in the list has. */
+const rowSettled = (app, id) => untilDrawn(app, `__pillFocus.pressCounts(${J(`row:${id}`)}, performance.now())`);
 const checked = (app, id) => app.run(`[...(${view(id)}?.querySelectorAll('.akq[data-rq-opt-target] fieldset.aop label.aop-o > input') ?? [])].map((i) => i.checked).slice(0, 3)`);
 
 test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers past the guard, Enter on a control is the control's, S snoozes and moves on, Escape leaves", async (t) => {
@@ -831,7 +862,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     // The hints are read from the ask as drawn, again a frame after each change of it (`ReviewQueueKeys`): its options,
     // its button and its comment field may be drawn after its title.
     const KEYS_SAID = ["Pick", "Enter", "Snooze", "Comment", "Move", "Esc"];
-    await app.until(`${J(KEYS_SAID)}.every((w) => ${view(first)}?.querySelector(':scope > .rq-kh')?.textContent.includes(w))`, 10_000).catch(() => {});
+    await untilDrawn(app, `${J(KEYS_SAID)}.every((w) => ${view(first)}?.querySelector(':scope > .rq-kh')?.textContent.includes(w))`);
     const bar = await app.run(`(() => { const v = ${view(first)}; const kh = v.querySelector(':scope > .rq-kh'); const t = v.querySelector('.rq-track'); return {
       pos: ${POS}, stepper: !!v.querySelector('.akv-sp'), oldKeys: !!v.querySelector('.akv-kh'), track: !!t && t.getBoundingClientRect().height === 2,
       keys: kh && getComputedStyle(kh).display !== 'none' ? kh.textContent.replace(/\\s+/g, ' ').trim() : null,
@@ -905,7 +936,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     assert.equal(await app.run(`(__pillFocus.placed.get(${J(`ask:${c}`)}) ?? 0) >= ${pressed}`), true, "the advance itself had the incoming ask wait");
     // A key of a session, once its hints say so. How long after the advance a slow machine presses is its own affair, so
     // the time is set here: the guard's clock reads the very press as begun 399ms after the ask came.
-    await app.until(`!!${view(c)}?.querySelector(':scope > .rq-kh')?.textContent.includes('Enter')`, 10_000);
+    await untilDrawn(app, `!!${view(c)}?.querySelector(':scope > .rq-kh')?.textContent.includes('Enter')`);
     await app.run(`(() => {
       window.__held = null;
       addEventListener('keydown', (e) => { if (e.key === 'Enter') __pillFocus.placed.set(${J(`ask:${c}`)}, e.timeStamp - 399); }, { capture: true, once: true });
@@ -943,7 +974,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
 
     step("the ask opened from the list afterwards: no bar, the stepper as before");
     await app.until(`!!document.querySelector(${J(`.main .akrl > li[data-ask-id="${a}"] .ar`)})`, 10_000);
-    await app.until(`__pillFocus.pressCounts(${J(`row:${a}`)}, performance.now())`, 10_000);
+    await rowSettled(app, a);
     await app.run(`document.querySelector(${J(`.main .akrl > li[data-ask-id="${a}"] .ar`)}).click()`);
     await app.until(`!!${view(a)}?.querySelector('.akv-a')`, 10_000);
     assert.equal(await app.run(`({ q: !!document.querySelector('.main.akv[data-review-queue]'), bar: !!document.querySelector('.rq-bar'), sp: !!document.querySelector('.main.akv .akv-sp') })`).then(J), J({ q: false, bar: false, sp: true }));
@@ -1647,7 +1678,7 @@ test("R2-M3 and R2-M1: an Escape a pinned file leaves alone exits the session; o
 
     step("outside a session: J in the file stays the file's; off it, J steps");
     await app.until(`!!document.querySelector(${J(`.main .akrl > li[data-ask-id="${id}"] .ar`)})`, 10_000);
-    await app.until(`__pillFocus.pressCounts(${J(`row:${id}`)}, performance.now())`, 10_000);
+    await rowSettled(app, id);
     await app.run(`document.querySelector(${J(`.main .akrl > li[data-ask-id="${id}"] .ar`)}).click()`);
     await app.until(`!!${FILE}`, 40_000);
     assert.equal(await app.run(IN_QUEUE), false);
