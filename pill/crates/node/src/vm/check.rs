@@ -99,6 +99,9 @@ pub struct Report {
     pub limits: Vec<String>,
     /// Each way the VM was not as it should be; empty when it was.
     pub problems: Vec<String>,
+    /// With a problem: the end of each log the VM's folder had, which goes with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<(String, String)>,
 }
 
 /// The VM slept (saved, where its driver can) with the network on, then
@@ -111,6 +114,9 @@ pub struct Switched {
     /// asking for a command to its exit (the wake included).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_ms: Option<u128>,
+    /// Whether the VM's state is saved as it sleeps, as what ran it said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_save: Option<bool>,
     /// Whether that wake restored its saved state (else it booted cold).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restored: Option<bool>,
@@ -124,6 +130,29 @@ pub struct Switched {
     pub kept_tmp: bool,
     pub interfaces: String,
     pub network: Option<VmNetwork>,
+}
+
+impl Switched {
+    /// What of it was not as it should be.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.can_save == Some(true) && self.restored == Some(false) {
+            problems.push(format!("the VM is one whose state is saved as it sleeps, but it booted cold as it woke ({} ms): what was in its memory is lost", self.restore_ms.unwrap_or_default()));
+        }
+        if self.restored == Some(true) && self.restored_kept_tmp == Some(false) {
+            problems.push("the VM said it restored its saved state, but its /tmp was empty".into());
+        }
+        if self.slept != format!("{:?}", VmState::Sleeping) {
+            problems.push(format!("the VM was not put to sleep with nothing running in it ({})", self.slept));
+        }
+        if self.kept_tmp {
+            problems.push(format!("after its network changed the VM was woken ({}), not booted again", self.slept));
+        }
+        if self.interfaces != "lo" {
+            problems.push(format!("after its network was turned off the guest has {:?}, not lo alone", self.interfaces));
+        }
+        problems
+    }
 }
 
 /// What the guest reached, and how.
@@ -464,8 +493,16 @@ pub async fn run(options: Options) -> anyhow::Result<Report> {
     ran
 }
 
-fn tail(dir: &Path, name: &str) -> String {
-    std::fs::read_to_string(dir.join(name)).map(|t| t.lines().rev().take(30).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")).unwrap_or_default()
+/// The end of each log in a VM's folder `dir` that says anything: the VMM's (of
+/// every run of it, a restore that failed among them), the helper's, the guest's.
+fn logs(dir: &Path) -> Vec<(String, String)> {
+    let tail = |name: &str| {
+        let log = std::fs::read(dir.join(name)).unwrap_or_default();
+        let log = String::from_utf8_lossy(&log);
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(100)..].join("\n")
+    };
+    ["vmm.log", "helper.log", "console.log"].map(|name| (name.to_owned(), tail(name))).into_iter().filter(|(_, log)| !log.is_empty()).collect()
 }
 
 async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
@@ -516,18 +553,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
     if let (Ok(report), true) = (&mut found, options.switch) {
         match switch(&manager, key, &id, &folder).await {
             Ok(switched) => {
-                if switched.restored == Some(true) && switched.restored_kept_tmp == Some(false) {
-                    report.problems.push("the VM said it restored its saved state, but its /tmp was empty".into());
-                }
-                if switched.slept != format!("{:?}", VmState::Sleeping) {
-                    report.problems.push(format!("the VM was not put to sleep with nothing running in it ({})", switched.slept));
-                }
-                if switched.kept_tmp {
-                    report.problems.push(format!("after its network changed the VM was woken ({}), not booted again", switched.slept));
-                }
-                if switched.interfaces != "lo" {
-                    report.problems.push(format!("after its network was turned off the guest has {:?}, not lo alone", switched.interfaces));
-                }
+                report.problems.extend(switched.problems());
                 report.switched = Some(switched);
             }
             Err(why) => report.problems.push(format!("switching its network: {why}")),
@@ -545,16 +571,21 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
             Err(err) => report.problems.push(format!("the VM's overlay could not be looked at: {err}")),
         }
     }
+    // Its logs too.
+    let logs = logs(&vm_dir);
     // Stopped whatever was found: a failed check leaves no VM behind.
     let started = Instant::now();
     let stopped = manager.stop(&id).await;
     let stop_ms = started.elapsed().as_millis();
     let mut report = match found {
         Ok(report) => report,
-        Err(why) => anyhow::bail!("{why}\n--- helper.log ---\n{}\n--- console.log ---\n{}", tail(&vm_dir, "helper.log"), tail(&vm_dir, "console.log")),
+        Err(why) => anyhow::bail!("{why}{}", logs.iter().map(|(name, log)| format!("\n--- {name} ---\n{log}")).collect::<String>()),
     };
     if let Err(err) = stopped {
         report.problems.push(format!("the VM did not stop cleanly: {err}"));
+    }
+    if !report.problems.is_empty() {
+        report.logs = logs;
     }
     report.stop_ms = stop_ms;
     report.metrics = Some(manager.metrics());
@@ -636,6 +667,7 @@ async fn examine(manager: &Arc<VmManager>, driver: VmDriverKind, id: &str, folde
         overlay: None,
         limits,
         problems,
+        logs: Vec::new(),
     })
 }
 
@@ -800,6 +832,8 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     // Asleep and woken as it is: restored where its driver saves (its /tmp
     // as it was), booted cold where not.
     idle(manager, id).await?;
+    let vm = manager.by_id(id).ok_or_else(|| anyhow::anyhow!("the VM is gone"))?;
+    let can_save = vm.slot.lock().await.as_ref().is_some_and(|running| running.can_save());
     manager.sleep_all().await;
     let before = manager.metrics();
     let started = Instant::now();
@@ -817,7 +851,7 @@ async fn switch(manager: &Arc<VmManager>, key: &str, id: &str, folder: &Path) ->
     let kept_tmp = out.lines().any(|l| l == "kept");
     let interfaces = out.lines().last().unwrap_or_default().trim().to_owned();
     let network = manager.report().active.iter().find(|a| a.id == id).and_then(|a| a.network);
-    Ok(Switched { restore_ms: Some(restore_ms), restored: Some(restored), restored_kept_tmp: Some(restored_kept_tmp), slept, kept_tmp, interfaces, network })
+    Ok(Switched { restore_ms: Some(restore_ms), can_save: Some(can_save), restored: Some(restored), restored_kept_tmp: Some(restored_kept_tmp), slept, kept_tmp, interfaces, network })
 }
 
 /// The guest's network, from inside: what it reaches and what it must not.
@@ -901,6 +935,35 @@ mod tests {
         problems.clear();
         files_found("make 1\nfiles 990\nlinks not replaced\n", &mut problems);
         assert_eq!(problems.len(), 4, "{problems:?}");
+    }
+
+    #[test]
+    fn a_wake_that_should_have_restored_and_booted_cold_is_a_problem() {
+        let good = Switched { restore_ms: Some(900), can_save: Some(true), restored: Some(true), restored_kept_tmp: Some(true), slept: "Sleeping".into(), kept_tmp: false, interfaces: "lo".into(), network: None };
+        assert_eq!(good.problems(), Vec::<String>::new());
+        let cold = Switched { restore_ms: Some(120_938), restored: Some(false), restored_kept_tmp: Some(false), ..good.clone() };
+        let said = cold.problems();
+        assert!(said.len() == 1 && said[0].contains("booted cold as it woke (120938 ms)"), "{said:?}");
+        // One that is never saved wakes so by design.
+        assert_eq!(Switched { can_save: Some(false), ..cold }.problems(), Vec::<String>::new());
+        let wrong = Switched { restored_kept_tmp: Some(false), slept: "Running".into(), kept_tmp: true, interfaces: "eth0 lo".into(), ..good };
+        assert_eq!(wrong.problems().len(), 4, "{:?}", wrong.problems());
+    }
+
+    #[test]
+    fn the_end_of_each_log_that_says_anything_is_kept() {
+        let dir = scratch();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(logs(&dir).is_empty());
+        std::fs::write(dir.join("console.log"), "").unwrap();
+        // More than is kept, and no UTF-8 in it.
+        let mut said: Vec<u8> = (0..150).flat_map(|n| format!("line {n}\n").into_bytes()).collect();
+        said.extend(b"\xff the last\n");
+        std::fs::write(dir.join("vmm.log"), said).unwrap();
+        let kept = logs(&dir);
+        assert_eq!(kept.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["vmm.log"]);
+        assert!(kept[0].1.starts_with("line 51\n") && kept[0].1.ends_with("the last"), "{}", kept[0].1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
