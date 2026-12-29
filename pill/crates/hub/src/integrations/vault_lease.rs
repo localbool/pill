@@ -2349,6 +2349,15 @@ mod tests {
             self.way.send(self.member.clone(), None, "sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": "None", "fields": {}, "use_for_heavy_jobs": true }), vec![]).await.unwrap();
         }
 
+        /// Has its thread ask before every command, so a job that keeps its
+        /// sandbox is asked of the member however late it comes. His yes to
+        /// the lease wakes the thread, and from then on, under *Accept
+        /// everything*, that yes is his direct word and the job starts
+        /// unasked (`walls::direct_authority` in pill-record holds that).
+        async fn asks_first(&self) {
+            self.way.send(self.member.clone(), None, "workspace.set_asks_first", json!({ "asks_first": "commands" }), vec![]).await.unwrap();
+        }
+
         fn holds(&self) -> bool {
             self.way.files().unwrap().jobs().unwrap().holds_lease(&self.leases[0].lease_id)
         }
@@ -2374,6 +2383,7 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("sent-again", &thread, &["app-key-value-0"]).await;
         w.provider().await;
+        w.asks_first().await;
         // One that keeps its sandbox is asked of the member, its lease held.
         let args = json!({ "sandbox": { "upload": false, "keep": true }, "idempotency_key": "deploy-1" });
         let first = w.start("c0", args.clone()).await.unwrap();
@@ -2402,6 +2412,7 @@ mod tests {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let w = Lent::new("declined", &thread, &["app-key-value-0"]).await;
         w.provider().await;
+        w.asks_first().await;
         let asked = json!({ "sandbox": { "upload": false, "keep": true } });
         for (call, withdraw) in [("c1", false), ("c2", true)] {
             let raised = w.start(call, asked.clone()).await.unwrap();
