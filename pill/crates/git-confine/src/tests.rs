@@ -98,6 +98,11 @@ fn what_would_undo_the_guard_is_refused() {
         &["log", "-p", "--textconv"],
         &["diff", "--ignore-submodules=none"],
         &["status", "--ignore-subm=untracked"],
+        &["status", "--ignore-s=none"],
+        &["status", "--ignore-=none"],
+        &["status", "--no-ignore-submodules"],
+        &["status", "--no-ignore-su"],
+        &["status", "--no-ignore-"],
         &["cat-file", "--filters", "HEAD:a"],
         &["diff", "--submodule"],
         &["diff", "--submodule=log"],
@@ -135,6 +140,9 @@ fn what_would_undo_the_guard_is_refused() {
         &["cherry-pick", "x"],
         &["rm", "-f", "x"],
         &["submodule", "update"],
+        &["difftool", "-y"],
+        &["mergetool", "-y"],
+        &["stage", "-A"],
         &["describe", "--dirty"],
         &["describe", "--always", "--di=x"],
         &["describe", "--broken"],
@@ -155,6 +163,31 @@ fn what_would_undo_the_guard_is_refused() {
         &["switch", "-m", "x"],
         &["switch", "--recurse-submodules", "x"],
         &["switch", "-"],
+        &["switch", "--", "x"],
+        &["switch", "--", "-"],
+        &["switch", "-q", "-c", "new", "--", "x"],
+        &["switch", "--detach", "--", "@{-1}"],
+        &["reset", "--hard", "-"],
+        &["reset", "--hard", "--end-of-options", "-x"],
+        &["read-tree", "-u", "-m", "--", "HEAD", "x"],
+        &["read-tree", "-u", "--reset", "--", "x"],
+        &["read-tree", "-u", "-m", "HEAD", "--end-of-options", "-x"],
+        &["read-tree", "--prefix=sub/", "-u", "x"],
+        &["read-tree", "--prefix", "sub/", "-u", "x"],
+        &["read-tree", "-u", "--pre=sub/", "x"],
+        &["read-tree", "--p=sub/", "x"],
+        &["restore", "-p"],
+        &["restore", "-m", "x"],
+        &["restore", "--conflict=merge", "x"],
+        &["restore", "-SW", "x"],
+        &["restore", "-qs", "HEAD", "x"],
+        &["restore", "--sour=HEAD", "x"],
+        &["restore", "--source=--x"],
+        &["restore", "--source=", "x"],
+        &["restore", "-s"],
+        &["restore", "-s", "--", "--recurse-submodules"],
+        &["restore", "--source", "@{-1}", "x"],
+        &["restore", "-smain...x", "x"],
         &["reset", "--hard", "--recurse-submodules"],
         &["reset", "--hard", "--r", "x"],
         &["read-tree", "-u", "-m", "--recurse-sub", "x"],
@@ -170,13 +203,29 @@ fn what_would_undo_the_guard_is_refused() {
     assert!(guard(&["worktree", "remove", "--force", "/x"]).is_ok() && guard(&["worktree", "remove", "/x", "-f", "-f", "--", "-x"]).is_ok() && guard(&["-c", "advice.aliases=x", "log", "alias.x"]).is_ok());
     for command in ["checkout", "switch"] {
         assert_eq!(guard(&["-c", "core.quotePath=false", command, "--track", "origin/x"]).unwrap(), ["-c", "core.quotePath=false", command, "--quiet", "--track", "origin/x"]);
-        assert!(guard(&[command, "-f", "HEAD~1", "--", "-", "a..b"]).is_ok() && guard(&[command, "-b", "new", "x"]).is_ok());
+        assert!(guard(&[command, "-b", "new", "x"]).is_ok());
     }
+    // (To a `switch` what is after it is a commit all the same.)
+    assert!(guard(&["checkout", "-f", "HEAD~1", "--", "-", "a..b"]).is_ok() && guard(&["reset", "HEAD~1", "--", "-", "a..b"]).is_ok());
+    assert!(guard(&["restore", "-q", "-S", "-W", "--source=refs/heads/x-y", "--", "-p"]).is_ok() && guard(&["status", "--ignored", "--no-ignored"]).is_ok());
     assert!(guard(&["reset", "--hard", "--no-recurse-submodules"]).is_ok() && guard(&["fetch", "--recurse-submodules=no", "u"]).is_ok() && guard(&["rev-parse", "--remotes"]).is_ok() && guard(&["describe", "--always"]).is_ok());
     #[cfg(unix)]
-    for command in ["checkout", "reset"] {
-        let odd = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff");
-        assert!(guarded(&[OsStr::new(command), odd], 0).is_err() && guarded(&[OsStr::new(command), OsStr::new("--"), odd], 0).is_err());
+    {
+        let of = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes;
+        let guard = |args: &[&[u8]]| {
+            let args: Vec<&OsStr> = args.iter().map(|arg| of(arg)).collect();
+            guarded(&args, command_at(&args).unwrap_or(args.len()))
+        };
+        for command in [&b"checkout"[..], b"reset"] {
+            assert!(guard(&[command, b"\xff"]).is_err() && guard(&[command, b"--", b"\xff"]).is_err());
+        }
+        assert!(guard(&[b"restore", b"--source", b"\xff"]).is_err() && guard(&[b"restore", b"\xff"]).is_err() && guard(&[b"restore", b"--", b"\xff"]).is_ok());
+        // No option hides the command after it, nor is one unknown let by.
+        assert_eq!(command_at(&[of(b"--\xff"), OsStr::new("status")]), Some(1));
+        for option in [&b"--git-dir=/\xff"[..], b"--exec-path=/\xff", b"--\xff"] {
+            assert!(guard(&[option, b"commit"]).is_err() && guard(&[option, b"status"]).is_err());
+        }
+        assert!(guard(&[b"\xff"]).is_err() && guard(&[b"--shallow-file", b"/\xff", b"status"]).is_ok() && guard(&[b"--shallow-file", b"/\xff", b"commit"]).is_err());
     }
     // The command alone, not a word given to another.
     assert!(guard(&["log", "multi-pack-index"]).is_ok() && guard(&["-c", "user.name=multi-pack-index", "status"]).is_ok());
@@ -396,19 +445,27 @@ fn a_command_is_found_after_gits_own_options() {
 #[test]
 fn a_command_not_known_to_look_at_no_other_repository_is_taken_to() {
     let all = Looks::Everywhere { ignored: true };
-    let moves = |words: &[&str], branches| Looks::Moves { words: words.iter().map(|word| (*word).to_owned()).collect(), branches };
+    let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let moves = |words: &[&str], branches| Looks::Moves { words: owned(words), branches };
+    let source = |words: &[&str]| Looks::Source(owned(words));
     for (args, looks) in [
         (&["status", "--porcelain"][..], Looks::Tracked),
         (&["diff", "HEAD"], Looks::Tracked),
         (&["diff-files"], Looks::Tracked),
         (&["restore", "a"], Looks::Tracked),
         (&["restore", "--worktree", "--", "--staged"], Looks::Tracked),
-        (&["restore", "--staged", "a"], Looks::Source("HEAD".into())),
-        (&["restore", "--staged", "--worktree", "a"], Looks::Source("HEAD".into())),
-        (&["restore", "--source=1a2b", "--staged", "--worktree", "--", "-a"], Looks::Source("1a2b".into())),
+        (&["restore", "--staged", "a"], source(&["HEAD"])),
+        (&["restore", "--staged", "--worktree", "a"], source(&["HEAD"])),
+        (&["restore", "--source=1a2b", "--staged", "--worktree", "--", "-a"], source(&["1a2b"])),
         (&["restore", "--source=--x"], all.clone()),
         (&["restore", "--source=", "a"], all.clone()),
-        (&["restore", "-s", "HEAD", "a"], all.clone()),
+        (&["restore", "-s", "x", "-S", "a"], source(&["x"])),
+        (&["restore", "-sfeat-x", "a"], source(&["feat-x"])),
+        (&["restore", "--source", "x~0", "-W", "a"], source(&["x~0"])),
+        (&["restore", "--source=refs/heads/x", "--source=y", "a"], source(&["refs/heads/x", "y"])),
+        (&["restore", "-S", "-W", "a"], source(&["HEAD"])),
+        (&["restore", "-q", "--staged", "--worktree", "a"], source(&["HEAD"])),
+        (&["restore", "-q", "--no-overlay", "a"], Looks::Tracked),
         (&["restore", "--sour=HEAD", "a"], all.clone()),
         (&["ls-files", "-s", "-z"], Looks::Nowhere),
         (&["ls-files", "--others", "--", "-m"], Looks::Nowhere),
@@ -604,6 +661,8 @@ mod real_git {
             (&["stash"], &["clean", "nested-clean", "nested-fsmonitor"]),
             (&["cherry-pick", "HEAD"], &["nested-clean", "nested-fsmonitor"]),
             (&["rm", "nested"], &["nested-clean", "nested-fsmonitor"]),
+            (&["difftool", "-y"], &["nested-fsmonitor"]),
+            (&["stage", "-A"], &["nested-fsmonitor"]),
             (&["fetch", "ssh://127.0.0.1:1/x"], &["ssh"]),
             (&["fetch", "git://127.0.0.1:1/x"], &["proxy"]),
             (&["st"], &["alias"]),
@@ -652,6 +711,48 @@ mod real_git {
                 assert_eq!(ran, Default::default(), "git {args:?}, own hooks: {own_hooks}");
             }
         }
+    }
+
+    /// `git status` may be asked to look into a submodule by any beginning of
+    /// an option that is its alone, or by the member's own config.
+    #[test]
+    fn a_status_is_not_had_to_look_into_a_submodule() {
+        let dir = Dir::new();
+        let hostile = Hostile::make(&dir.0, false);
+        for more in ["--no-ignore-submodules", "--no-ignore-", "--ignore-submodules=none", "--ignore-s=none", "--ignore-=none"] {
+            hostile.plain(&["status", "--ignore-submodules=dirty", more]);
+            assert!(hostile.ran().contains("nested-fsmonitor"), "plain git {more}");
+            hostile.forget();
+            assert!(refused(&hostile.root, &["status", more]).contains(more));
+        }
+
+        // Its summary is a `git log` in each that is on another commit.
+        let nested = hostile.root.join("nested");
+        let signed = good(&nested, &["cat-file", "commit", "HEAD"]).replacen("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\n", 1);
+        std::fs::write(dir.0.join("signed"), signed).unwrap();
+        let signed = good(&nested, &["hash-object", "-t", "commit", "-w", dir.0.join("signed").to_str().unwrap()]);
+        good(&nested, &["update-ref", "refs/heads/main", signed.trim()]);
+        testing::write_program(&dir.0.join("nested-gpg"), &format!("exec {} nested-gpg", dir.0.join("run.sh").display()));
+        good(&nested, &["config", "gpg.program", dir.0.join("nested-gpg").to_str().unwrap()]);
+        good(&nested, &["config", "log.showSignature", "true"]);
+        hostile.forget();
+        let global = dir.0.join("global");
+        std::fs::write(&global, "[status]\n\tsubmoduleSummary = true\n[push]\n\trecurseSubmodules = on-demand\n").unwrap();
+        let status = ["status", "--ignore-submodules=dirty"];
+        let mut plain = Command::new("git");
+        plain.current_dir(&hostile.root).args(["-c", "core.fsmonitor=false"]).args(status).env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1");
+        assert!(plain.output().unwrap().status.success() && hostile.ran().contains("nested-gpg"), "plain git: {:?}", hostile.ran());
+        hostile.forget();
+        let said = |args: &[&str]| {
+            let held = held(&hostile.root, args).unwrap();
+            let out = command(&held, &hostile.root).env("GIT_CONFIG_GLOBAL", &global).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "{args:?}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(said(&status).contains("nested (new commits)"), "it is told all the same");
+        assert_eq!(hostile.ran(), Default::default());
+        // Nor is a submodule pushed first, by its own hooks.
+        assert_eq!(said(&["config", "--get", "push.recurseSubmodules"]), "no\n");
     }
 
     #[test]
@@ -2160,7 +2261,7 @@ mod real_git {
         good(&own, &["init", "-q", "-b", "main", "sub"]);
         good(&own, &["init", "-q", "-b", "main", "sub/inner"]);
         good(&sub.join("inner"), &["commit", "-q", "--allow-empty", "-m", "inner"]);
-        let to: [&[&str]; 12] = [
+        let to: [&[&str]; 19] = [
             &["checkout", "inner"],
             &["checkout", "-q", "-f", "inner"],
             &["checkout", "--detach", "inner~0"],
@@ -2173,6 +2274,14 @@ mod real_git {
             &["switch", "inner"],
             &["reset", "--hard", "inner"],
             &["read-tree", "-u", "-m", "HEAD", "inner"],
+            &["restore", "-s", "inner", "--staged", "--worktree", "--", "sub/inner"],
+            &["restore", "-sinner", "-S", "-W", "--", "sub/inner"],
+            &["restore", "--source", "inner", "sub/inner"],
+            &["restore", "--source=refs/heads/inner", "--staged", "--worktree", "--", "sub/inner"],
+            &["restore", "--source=inner~0", "-q", "sub/inner"],
+            // (By a branch before a tag too.)
+            &["restore", "--source=tagged", "sub/inner"],
+            &["restore", "--source=o/theirs", "sub/inner"],
         ];
         for args in to {
             assert!(held(&own, args).is_ok(), "{args:?}: whole in itself");
@@ -2190,10 +2299,10 @@ mod real_git {
 
         // `HEAD` tracks it, and the index does not.
         good(&own, &["symbolic-ref", "HEAD", "refs/heads/inner"]);
-        for args in [&["checkout", "-f"][..], &["reset", "--hard"], &["restore", "--staged", "--worktree", "f"]] {
+        for args in [&["checkout", "-f"][..], &["reset", "--hard"], &["restore", "--staged", "--worktree", "f"], &["restore", "-S", "-W", "--", "sub/inner"], &["restore", "-q", "--staged", "--worktree", "f"]] {
             assert!(refused(&own, args).contains("sub/inner/.git/refs/out"), "{args:?}");
         }
-        assert!(held(&own, &["restore", "f"]).is_ok());
+        assert!(held(&own, &["restore", "f"]).is_ok() && held(&own, &["restore", "-q", "--source=main", "f"]).is_ok());
 
         // Nor is one a link is the way to, though no listing goes there.
         let own = repo(&dir.0, "through");
@@ -2202,6 +2311,77 @@ mod real_git {
         repo(&dir.0, "inner");
         symlink(&dir.0, own.join("sub")).unwrap();
         assert!(run(&own, &["status"]).0 && refused(&own, &["checkout", "inner"]).contains("a link in the working tree leads to"));
+    }
+
+    /// What is made of `said` by a git told it on its stdin.
+    fn made_of(own: &Path, args: &[&str], said: &str) -> String {
+        let mut child = Command::new("git").current_dir(own).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(said.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The beginning of an id that a commit shares with a file, or a tree,
+    /// names neither to most of git, and the commit to a `reset`.
+    #[test]
+    fn a_commit_only_a_reset_takes_a_short_id_for_is_looked_at() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        track_a_submodule(&own);
+        good(&own, &["init", "-q", "-b", "main", "sub"]);
+        good(&own, &["init", "-q", "-b", "main", "sub/inner"]);
+        // (Enough of each that some begin alike: the same ones every time.)
+        let commits: String = (0..700)
+            .map(|n| {
+                let inner = if n == 0 { format!("M 160000 {} sub/inner\n", "12".repeat(20)) } else { String::new() };
+                format!("commit refs/heads/many\ncommitter A <a@b> {n} +0000\ndata 0\n{inner}M 100644 inline n\ndata <<E\n{n}\nE\n\n")
+            })
+            .collect();
+        made_of(&own, &["fast-import", "--quiet"], &commits);
+        let mut starts = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for line in good(&own, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"]).lines() {
+            let (id, kind) = line.split_once(' ').unwrap();
+            starts.entry(id[..4].to_owned()).or_default().push(kind.to_owned());
+        }
+        let shared_with = |other: &str| {
+            let (short, _) = starts.iter().find(|(_, kinds)| kinds.len() == 2 && ["commit", other].iter().all(|kind| kinds.iter().any(|is| is == kind))).unwrap();
+            ["reset", "--hard", short]
+        };
+        let resets = ["blob", "tree"].map(shared_with);
+        for reset in resets {
+            assert!(!git(&own, &["rev-parse", "--verify", "--quiet", reset[2]]).status.success());
+            assert!(held(&own, &reset).is_ok(), "whole in itself");
+        }
+        symlink("/", own.join("sub/inner/.git/refs/out")).unwrap();
+        for reset in resets {
+            assert!(refused(&own, &reset).contains("sub/inner/.git/refs/out"), "{reset:?}");
+        }
+        assert!(held(&own, &["reset", "--hard"]).is_ok());
+    }
+
+    /// A few small objects list as any number of paths.
+    #[test]
+    fn a_commit_of_more_paths_than_are_looked_at_is_refused() {
+        let dir = Dir::new();
+        let own = repo(&dir.0, "own");
+        let file = good(&own, &["rev-parse", "HEAD:f"]);
+        let mut tree = format!("100644 blob {}", file.trim());
+        for _ in 0..6 {
+            let same: String = (0..11).map(|n| format!("{tree}\t{n:x}\n")).collect();
+            tree = format!("040000 tree {}", made_of(&own, &["mktree"], &same));
+        }
+        assert!(11usize.pow(6) > ENTRIES_MOST);
+        let commit = made_of(&own, &["-c", "user.name=A", "-c", "user.email=a@b", "commit-tree", tree.rsplit(' ').next().unwrap()], "many");
+        good(&own, &["update-ref", "refs/heads/many", &commit]);
+        for args in [&["checkout", "many"][..], &["reset", "--hard", "many"], &["restore", "--source=many", "f"]] {
+            assert!(refused(&own, args).contains("files that are not in the index"), "{args:?}");
+        }
+        assert!(run(&own, &["checkout", "-b", "other"]).0, "no matter to one that goes elsewhere");
+        // Nor are all of any number of remotes asked for a branch.
+        let remotes: String = (0..=REMOTES_MOST).map(|n| format!("[remote \"r{n}\"]\n\tfetch = +refs/heads/*:refs/remotes/r{n}/*\n")).collect();
+        std::fs::write(own.join(".git/config"), format!("[core]\n\trepositoryformatversion = 0\n{remotes}")).unwrap();
+        assert!(refused(&own, &["checkout", "nowhere"]).contains("remotes may have") && held(&own, &["checkout", "main"]).is_ok());
     }
 
     /// Before a repository has a commit, there is none to look at.
@@ -2261,6 +2441,18 @@ mod real_git {
             return;
         }
         assert!(looked.is_err_and(|why| why.contains("format")));
+    }
+
+    #[test]
+    fn a_small_file_is_read_whole_and_never_by_a_link() {
+        let dir = Dir::new();
+        let (file, link) = (dir.0.join("file"), dir.0.join("link"));
+        std::fs::write(&file, "four").unwrap();
+        symlink(&file, &link).unwrap();
+        for most in [4, u64::MAX] {
+            assert_eq!(small_file(&file, most).unwrap(), b"four");
+        }
+        assert!(small_file(&file, 3).is_err() && small_file(&link, 4).is_err());
     }
 
     /// git waits on a pipe for ever: it is not waited for so long.
