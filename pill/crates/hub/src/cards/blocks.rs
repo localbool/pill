@@ -680,9 +680,9 @@ pub(super) const DATA_SAYS: &str = "Template fields (qcard spec keys).";
 /// the card kit.
 pub(super) const HTML_SAYS: &str = "Interactive page; files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
 /// The same where it offers both: what a page is for, and what is a block's.
-const HTML_SAYS_BESIDE_BLOCKS: &str = "Calculator, game or tool (poll, list: `blocks`); files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
+const HTML_SAYS_BESIDE_BLOCKS: &str = "Calculator, game, tool (poll, list: `blocks`); files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
 /// What a page is given with `kit: 1` ([`super::app::KIT`]), beside its look.
-const KIT_SAYS: &str = "Pill's look for `html`, and <pill-figure value currency unit>, <pill-tabs options='a,b'>, <pill-chart> (.series [{name,values}], .labels).";
+const KIT_SAYS: &str = "Styles `html`; adds <pill-figure value currency unit>, <pill-tabs options='a,b'>, <pill-chart> (.series [{name,values}], .labels).";
 
 /// Each kind, what it is for and what it takes: what an agent chooses by.
 const KINDS_SAY: [(&str, &str); 10] = [
@@ -712,7 +712,7 @@ pub(super) fn offer(input: &mut Value) {
         "description": "Template fields (qcard spec keys). `stat` also: good, goal, chart line|bars.",
         "properties": { "blocks": {
             "type": "array",
-            "description": "For `blocks`, 1-12, the answer first. Figures: value (number), currency, unit, decimals, good up|down|none.",
+            "description": "For `blocks`, 1-12, answer first. Figures: value, currency, unit, decimals, good up|down|none.",
             "items": { "type": "object", "properties": { "type": { "oneOf": kinds } }, "required": ["type"] },
             "examples": examples(),
         } },
@@ -730,8 +730,8 @@ pub(super) fn offer_kit(input: &mut Value) {
 /// Two cards worth copying: a figure and what explains it, a poll.
 fn examples() -> Value {
     json!([
-        [{ "type": "trend", "value": 81.4, "unit": "kg", "good": "down", "points": [83.1, 82, 81.4] }, { "type": "facts", "items": [{ "label": "Lowest", "value": 81.2 }] }],
-        [{ "type": "choice", "options": [{ "label": "Zuma" }, { "label": "Bait Maryam" }] }]
+        [{ "type": "trend", "value": 81.4, "unit": "kg", "good": "down", "points": [83.1, 82, 81.4] }, { "type": "facts", "items": [{ "label": "Low", "value": 81.2 }] }],
+        [{ "type": "choice", "options": [{ "label": "Zuma" }, { "label": "Ravi" }] }]
     ])
 }
 

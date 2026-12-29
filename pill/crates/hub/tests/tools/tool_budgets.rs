@@ -699,7 +699,9 @@ mod budget {
         // alone (`Catalog::without_card_blocks`), never core. Under what
         // `tool_find` tells whole of a tool looked up by name (`FIND_CAP`).
         // Was under 2 KB, and is without them.
-        ("card_create", 3648), // 3623
+        // V5's card kit (`kit`, and what a page is for beside `blocks`) is said
+        // in the same room: one of the three examples made way for it.
+        ("card_create", 3648), // 3642
     ];
 }
 
