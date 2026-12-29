@@ -838,7 +838,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "profile": text("A profile's slug or name; optional with one."),
                 "trigger": text("The trigger's id, e.g. `messages.new`."),
                 "params": { "type": "object", "description": "The trigger's own params, by name." },
-                "filter": { "type": "object", "description": "Only events where every clause holds: `{\"clauses\": [{\"field\": \"chat_jid\", \"op\": \"eq\", \"value\": \"...\"}, {\"field\": \"is_from_me\", \"op\": \"eq\", \"value\": false}]}`. `op`: eq, not_eq, in, contains, prefix; `case_insensitive` optional." },
+                "filter": { "type": "object", "description": "Only events where every clause holds: `{\"clauses\": [{\"field\": \"chat_jid\", \"op\": \"eq\", \"value\": \"...\"}, {\"field\": \"is_from_me\", \"op\": \"not_eq\", \"value\": true}]}`. `op`: eq, not_eq, in, contains, prefix; `case_insensitive` optional." },
                 "ttl_secs": int(format!("{SUBSCRIPTION_TTL_LEAST_SECS} to {SUBSCRIPTION_TTL_MOST_SECS}; default {SUBSCRIPTION_TTL_DEFAULT_SECS}.")),
                 "max_events": int(format!("Ends after this many; 1 waits for one. Your own messages count unless filtered out. Up to {SUBSCRIPTION_EVENTS_MOST}.")),
                 "debounce_ms": int(format!("Events this close go as one message: 0 to {SUBSCRIPTION_DEBOUNCE_MOST_MS}; default {SUBSCRIPTION_DEBOUNCE_DEFAULT_MS}.")),
