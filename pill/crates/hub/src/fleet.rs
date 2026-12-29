@@ -1805,7 +1805,8 @@ pub struct Fleet {
     pub data: PathBuf,
     pub releases: Arc<Releases>,
     record: OnceLock<Record>,
-    nodes: OnceLock<crate::nodes::Nodes>,
+    /// Held weakly: the nodes hold this rollout ([`crate::nodes::Nodes::set_fleet`]).
+    nodes: OnceLock<crate::nodes::WeakNodes>,
     book: Mutex<Book>,
     /// The bounds a node's update is held to ([`Timeouts::from_env`]).
     timeouts: Timeouts,
@@ -1977,7 +1978,12 @@ impl Fleet {
 
     pub fn attach(&self, record: Record, nodes: crate::nodes::Nodes) {
         let _ = self.record.set(record);
-        let _ = self.nodes.set(nodes);
+        let _ = self.nodes.set(nodes.downgrade());
+    }
+
+    /// The nodes, while the hub runs ([`Fleet::attach`]).
+    fn nodes(&self) -> Option<crate::nodes::Nodes> {
+        self.nodes.get().and_then(crate::nodes::WeakNodes::upgrade)
     }
 
     /// Step the rollout now, not at the next tick (`fleet.update_cancel`).
@@ -2101,7 +2107,7 @@ impl Fleet {
     /// the record could not be read: never taken as a fleet with no nodes,
     /// which would settle every part as removed.
     async fn views(&self) -> Option<Vec<NodeView>> {
-        let (record, nodes) = (self.record.get()?, self.nodes.get()?);
+        let (record, nodes) = (self.record.get()?, self.nodes()?);
         let rows: Vec<Node> = match record.read(|store| store.all::<Node>()).await {
             Ok(rows) => rows,
             Err(err) => {
@@ -2530,7 +2536,7 @@ impl Fleet {
                             fetched = false;
                             continue;
                         }
-                        let sent = self.nodes.get().is_some_and(|nodes| NodeId::parse(node).is_ok_and(|n| nodes.order_update(&n, order)));
+                        let sent = self.nodes().is_some_and(|nodes| NodeId::parse(node).is_ok_and(|n| nodes.order_update(&n, order)));
                         if sent {
                             // Told: at once, though the files of the machines after it are still to come.
                             self.fetched_for(node, id);
@@ -2554,7 +2560,7 @@ impl Fleet {
             }
         }
         for (node, id) in &decided.cancels {
-            let sent = self.nodes.get().is_some_and(|nodes| NodeId::parse(node).is_ok_and(|n| nodes.send_update_cancel(&n, id)));
+            let sent = self.nodes().is_some_and(|nodes| NodeId::parse(node).is_ok_and(|n| nodes.send_update_cancel(&n, id)));
             if sent {
                 eprintln!("pill-hub: node {node}: its update {id} was called off with the rollout");
             } else {

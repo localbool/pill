@@ -850,7 +850,7 @@ impl AgentNodes {
     /// Where on loopback the gateway the hub keeps is, or is to be once it
     /// is up (`Some(None)`: nowhere). `None`: it keeps none.
     fn kept_gateway_at(&self) -> Option<Option<String>> {
-        self.places.upgrade().and_then(|places| places.sandbox_links.get().and_then(|links| links.kept_gateway_at()))
+        self.places.upgrade().and_then(|places| places.sandbox_links().and_then(|links| links.kept_gateway_at()))
     }
 
     /// Waits until the server listens on the tunnel's port, while the
@@ -1312,12 +1312,12 @@ impl AgentNodes {
 
     /// Whether the hub keeps a gateway that is there, or is to be.
     fn gateway_expected(places: &Places) -> bool {
-        places.sandbox_links.get().is_some_and(|links| links.gateway_expected())
+        places.sandbox_links().is_some_and(|links| links.gateway_expected())
     }
 
     /// The hub's gateway on its loopback, as a server's tunnel reaches it.
     fn gateway_of(places: &Places) -> Option<String> {
-        places.sandbox_links.get().and_then(|links| links.gateway_base().ok()).and_then(|base| gateway_target(&base))
+        places.sandbox_links().and_then(|links| links.gateway_base().ok()).and_then(|base| gateway_target(&base))
     }
 
     /// Waits for the hub's gateway to say it listens, where it is starting,

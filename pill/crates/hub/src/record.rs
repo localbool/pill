@@ -1233,6 +1233,14 @@ impl Record {
         }
     }
 
+    /// How many handles hold this record open now: with none its threads and
+    /// connections go. For tests, asked after the last was dropped.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Box<dyn Fn() -> usize> {
+        let tx = Arc::downgrade(&self.tx);
+        Box::new(move || tx.strong_count())
+    }
+
     /// Tells `health` of every batch of events handed to the runner from now
     /// on, as it is handed: how far behind the runner is
     /// ([`crate::runner::health::RunnerHealth::note_events_enqueued`]).

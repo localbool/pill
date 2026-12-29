@@ -1202,7 +1202,7 @@ impl Hub {
         jobs.use_sandbox_links(&sandbox_links);
         // And a job's sandbox is never taken for a thread's left being made.
         sandbox_links.set_jobs(&jobs);
-        let _ = places.sandbox_links.set(sandbox_links.clone());
+        places.set_sandbox_links(&sandbox_links);
         // A file a thread in a cloud sandbox names is read there, never on
         // a machine of the owner's in its stead.
         files.set_sandbox_links(sandbox_links.clone());
@@ -1359,8 +1359,9 @@ impl Hub {
         {
             // A sandbox's link is its provider's sandbox, as its binding
             // says (kept across a restart).
-            let links = sandbox_links.clone();
-            mcp_hub.set_link_provider(Box::new(move |link| links.provider_of_link(link)));
+            // Weak: the links hold the nodes, which hold this.
+            let links = Arc::downgrade(&sandbox_links);
+            mcp_hub.set_link_provider(Box::new(move |link| links.upgrade()?.provider_of_link(link)));
         }
         // Integrations' MCP servers are bridged from the built-ins and the
         // owner's approved plugins (Bridge 1).
@@ -2045,7 +2046,7 @@ impl Hub {
                 places.relay_identity(),
                 Arc::new(notifications::HttpsRelay::default()),
             );
-            way.lines.set_notifications(notifying.clone());
+            way.lines.set_notifications(&notifying);
             book.set_notifications(notifying.clone());
             let watching = notifying.start();
             stop_on_demotion.push(watching.abort_handle());
@@ -4018,7 +4019,6 @@ mod proxy_default_startup_tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        std::mem::forget(transcripts);
         (record, owner)
     }
 
@@ -4261,7 +4261,6 @@ mod catalog_sync_startup_tests {
         let grouping = crate::transcripts::Grouping { every: Duration::from_millis(5), most: 1_000, backlog: 10_000 };
         let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
         let record = Record::open(&path, transcripts.said().unwrap(), clock.clone(), tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
-        std::mem::forget(transcripts);
         let keys = Arc::new(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         (paired(record, owner).await, keys, clock)
     }
@@ -4591,6 +4590,116 @@ mod own_sign_ins_startup_tests {
         let access = |key: &str| RemoteMcpTokenStore::new(hub.keys.clone()).load(key).map(|(kept, _)| kept.access_token);
         assert_eq!((access(&again).as_deref(), access(&left)), (Some("at-new"), None));
         hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A hub that is gone holds nothing: no part of it is kept by another it
+/// keeps in turn. One such loop leaves the record's threads and connections
+/// (some fifteen of each) and every other file it opened behind, for as long
+/// as the process runs.
+#[cfg(test)]
+mod let_go_tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    /// Long enough for the record's and the transcripts' threads to end.
+    const WITHIN: Duration = Duration::from_secs(20);
+
+    /// How many hold a part now.
+    type Holders = Box<dyn Fn() -> usize>;
+
+    fn config(name: &str) -> (PathBuf, Config, Arc<clock::ManualClock>) {
+        let dir = std::env::temp_dir().join(format!("pill-let-go-{name}-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // As `/proc` names what is open in it.
+        let dir = dir.canonicalize().unwrap();
+        let clock = Arc::new(clock::ManualClock::at(1_900_000_000_000));
+        // With what a hub made in code leaves off: a feed to clients, and
+        // Memory's assist.
+        let config = Config { clients: Some("127.0.0.1:0".into()), memory_assist: true, ..Config::at(&dir) };
+        record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        (dir, config, clock)
+    }
+
+    /// Each part of `hub`, and how many hold it now.
+    fn parts(hub: &Hub) -> Vec<(&'static str, Holders)> {
+        fn of<T: ?Sized + 'static>(part: &Arc<T>) -> Holders {
+            let part = Arc::downgrade(part);
+            Box::new(move || part.strong_count())
+        }
+        let nodes = hub.nodes.downgrade();
+        vec![
+            ("record", hub.record.holders()),
+            ("transcripts", hub.transcripts.holders()),
+            ("nodes", Box::new(move || usize::from(nodes.upgrade().is_some()))),
+            ("keys", of(&hub.keys)),
+            ("tokens", of(&hub.tokens)),
+            ("usage", of(&hub.usage)),
+            ("asker", of(&hub.asker)),
+            ("way", of(&hub.way)),
+            ("tools", of(&hub.tools)),
+            ("places", of(&hub.places)),
+            ("fleet", of(&hub.fleet)),
+            ("sandbox_links", of(&hub.sandbox_links)),
+            ("channels", of(&hub.channels)),
+            ("routines", of(&hub.routines)),
+            ("clients", of(hub.clients.as_ref().unwrap())),
+            ("jobs", of(hub.places.jobs.get().unwrap())),
+            ("files", of(hub.way.files.get().unwrap())),
+            ("mcp", of(hub.way.mcp.get().unwrap())),
+            ("notifications", of(&hub.way.lines.notifications().unwrap())),
+        ]
+    }
+
+    /// What this process has open in `dir`. Empty where there is no `/proc`.
+    fn open_in(dir: &Path) -> Vec<PathBuf> {
+        let Ok(open) = std::fs::read_dir("/proc/self/fd") else { return Vec::new() };
+        open.flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok()).filter(|at| at.starts_with(dir)).collect()
+    }
+
+    /// Waits until nothing holds any of `parts` and nothing in `dir` is open.
+    fn assert_let_go(parts: &[(&'static str, Holders)], dir: &Path) {
+        let until = Instant::now() + WITHIN;
+        loop {
+            let held: Vec<(&str, usize)> = parts.iter().map(|(name, holders)| (*name, holders())).filter(|(_, holders)| *holders > 0).collect();
+            let open = open_in(dir);
+            if held.is_empty() && open.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < until, "still held: {held:?}; still open: {open:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Stopped, over and over on one folder: each time every part is let go
+    /// of, the record and the transcripts closed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stopped_hub_lets_go_of_all_it_opened() {
+        let (dir, config, clock) = config("stopped");
+        for _ in 0..3 {
+            let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+            hub.settle().await;
+            let parts = parts(&hub);
+            #[cfg(target_os = "linux")]
+            assert!(open_in(&dir).len() > 15, "the premise: its databases are open");
+            hub.stop().await;
+            tokio::task::block_in_place(|| assert_let_go(&parts, &dir));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dropped and never stopped, as a test's hub often is: gone with the
+    /// runtime its tasks ran on.
+    #[test]
+    fn a_dropped_hub_goes_with_its_runtime() {
+        let (dir, config, clock) = config("dropped");
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let hub = runtime.block_on(Hub::start(config, clock)).unwrap();
+        let parts = parts(&hub);
+        drop(hub);
+        runtime.shutdown_timeout(WITHIN);
+        assert_let_go(&parts, &dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

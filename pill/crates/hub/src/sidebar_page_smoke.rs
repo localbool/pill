@@ -1756,12 +1756,16 @@ pub fn default_smoke(record: Record, keys: Arc<Keys>, data: &Path) -> Arc<dyn Sm
 pub fn default_smoke_with_sandboxes(record: Record, sandboxes: Arc<Sandboxes>, data: &Path) -> Arc<dyn SmokeCheck> {
     let exec = SandboxExec::with_sandboxes(record, sandboxes, data);
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let sweeping = exec.clone();
+        // Held weakly between sweeps: they end with the check, and never
+        // hold the hub's record open past it.
+        let sweeping = Arc::downgrade(&exec);
         runtime.spawn(async move {
-            sweeping.sweep(false).await;
-            loop {
+            let mut only_doomed = false;
+            while let Some(exec) = sweeping.upgrade() {
+                exec.sweep(only_doomed).await;
+                drop(exec);
+                only_doomed = true;
                 tokio::time::sleep(SWEEP_EVERY).await;
-                sweeping.sweep(true).await;
             }
         });
     }

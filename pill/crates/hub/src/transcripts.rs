@@ -3311,6 +3311,13 @@ impl Transcripts {
         Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restores: Mutex::default() }) })
     }
 
+    /// How many handles hold this store open now ([`Record::holders`](crate::record::Record::holders)).
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> Box<dyn Fn() -> usize> {
+        let inner = Arc::downgrade(&self.inner);
+        Box::new(move || inner.strong_count())
+    }
+
     /// The hub's watchdog put its databases back to the copy made before an
     /// update that failed ([`pill_proto::wire::HubRestored`]), as it says
     /// beside them: until [`RESTORE_RECLAIM_MS`] after it, named in every

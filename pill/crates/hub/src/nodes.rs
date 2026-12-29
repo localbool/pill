@@ -224,7 +224,10 @@ struct Inner {
     clock: Arc<dyn Clock>,
     hello: Duration,
     settings: NodeSettings,
-    tools: Arc<crate::tools::Tools>,
+    /// The hub's tools, for the calls nodes' threads make. Held weakly: the
+    /// tools hold the way in, the consults and the asker, which hold these
+    /// nodes; the hub ([`crate::Hub::tools`]) holds the tools while it runs.
+    tools: std::sync::Weak<crate::tools::Tools>,
     past: Arc<crate::past::Past>,
     setup: Arc<crate::setup::Setup>,
     files: Arc<crate::files::Files>,
@@ -1863,7 +1866,7 @@ impl Nodes {
                 clock,
                 hello,
                 settings,
-                tools,
+                tools: Arc::downgrade(&tools),
                 past,
                 setup,
                 files,
@@ -5167,10 +5170,12 @@ impl Inner {
                 self.outbox.ack(node, piece.thread, piece.seq);
             }
             NodeFrame::ToolCall(call) => {
+                // None: the hub is gone, and this connection goes with it.
+                let Some(tools) = self.tools.upgrade() else { return };
                 // Under an id of its own: the call may be one answered
                 // before and sent again, and a node that takes this says
                 // nothing of having that answer.
-                let id = self.tools.transient_id(&call);
+                let id = tools.transient_id(&call);
                 let error = Some("that thread does not live on this node".to_owned());
                 self.outbox.send(node, &HubFrame::ToolResult(ToolResult { id, call: call.call, thread: call.thread, content: String::new(), error, images: Vec::new() }));
             }
@@ -5754,7 +5759,9 @@ impl Inner {
                 forget_missing_catalog(sent, &applied);
                 // Whether a call's answer reached it: before any later frame
                 // of its thread's is read.
-                self.tools.applied(node, &applied);
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.applied(node, &applied);
+                }
                 let _ = self.runner.send(Msg::Applied { node: node.clone(), applied });
             }
             NodeFrame::Heartbeat(beat) => {
@@ -5915,12 +5922,21 @@ impl Inner {
             // lines that watch it: kept nowhere ([`crate::terminals`]).
             NodeFrame::Terminal(frame) => self.files.terminals().from_node(node, frame),
             // A thread's harness calls one of the hub's tools.
-            NodeFrame::ToolCall(frame) => self.tools.call(node.clone(), frame),
+            // None once the hub is gone: this connection goes with it.
+            NodeFrame::ToolCall(frame) => {
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.call(node.clone(), frame);
+                }
+            }
             // A call the node no longer waits for: a read, or a call not
             // started, is stopped, and what it waits on with it (a Memory
             // answer, stopped on its node); a command that started is let
             // finish ([`Tools::cancel`]).
-            NodeFrame::CancelToolCall(cancel) => self.tools.cancel(node, &cancel),
+            NodeFrame::CancelToolCall(cancel) => {
+                if let Some(tools) = self.tools.upgrade() {
+                    tools.cancel(node, &cancel);
+                }
+            }
             // Past sessions: how a folder stands goes into the record; the
             // rows go into the hub's own store; a page goes to whoever
             // opened the session.

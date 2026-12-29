@@ -1278,10 +1278,10 @@ impl Socket {
                 "relay": self.relay_now(),
                 // Whether cloud sandboxes' threads reach the gateway, and
                 // why not when they cannot.
-                "sandbox_model_access": self.way.places.sandbox_links.get().map(|links| links.model_access()),
+                "sandbox_model_access": self.way.places.sandbox_links().map(|links| links.model_access()),
                 // What each connected sandbox's server runs, and whether it
                 // is the hub's release.
-                "sandbox_node": self.way.places.sandbox_links.get().map(|links| links.node_versions()),
+                "sandbox_node": self.way.places.sandbox_links().map(|links| links.node_versions()),
                 "up_ms": self.started.elapsed().as_millis() as u64,
             })),
             // Looks again at how screens reach the hub (a `tailscale serve`
