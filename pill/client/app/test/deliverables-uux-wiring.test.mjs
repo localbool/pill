@@ -498,8 +498,10 @@ describe("an ask's pin and Notice Focus", () => {
     assert.doesNotMatch(view, /dismissOpener|refocus\(/);
     // Dismiss runs the file's close steps first (unsaved Office edits saved, or kept back by the person), then asks.
     assert.match(view, /const dismiss = async \(\) => \{[\s\S]*?if \(!\(await closeAll\(\)\)\) return;[\s\S]*?if \(!sendsBack\(\)\) return dismissNow\(\);\s*setDismissing\(true\);/);
-    // It steps back too while a reply is written in the foot's own line: Send is the one filled then.
-    assert.match(view, /class=\{sendsBack\(\) \|\| \(line && !!comment\.draft\(\)\.trim\(\)\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
+    // Dismiss is the main button, except beside the file's send, the one link a notice of Pill's is for, or a reply
+    // written in the foot's own line: Send is the one filled then.
+    assert.match(view, /class=\{sendsBack\(\) \|\| primary\(\) \|\| \(line && !!comment\.draft\(\)\.trim\(\)\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
+    assert.match(view, /const primary = createMemo\(\(\) => noticePrimaryLink\(notice\(\)\)\);/);
     // Start thread opens a new thread's composer about the file (never the thread that made it), carrying what waits
     // (including unreturned member edits via `edits_from` in carry.ts, `#19158`): nothing is made or sent until Start.
     // `#25563` r3: held back while the file's save is not done (unsaved, in conflict, still saving).
