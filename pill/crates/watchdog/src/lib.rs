@@ -1033,6 +1033,38 @@ pub fn why_of(said: &str) -> Option<&str> {
 /// error.
 const DATABASES_PROBLEM: &str = "the databases: ";
 
+/// The binaries' own, of [`unswap`]'s error: they did not all go back.
+fn binaries_problem(err: &std::io::Error) -> String {
+    format!("the binaries: {err}")
+}
+
+/// A swap the hub asked for that was not made, as `last.json` says it.
+struct NotMade {
+    /// `refused` where nothing had moved, `rolled_back` where it may have.
+    result: &'static str,
+    reason: String,
+    /// Why what had moved did not all go back; none where it did.
+    problems: Vec<String>,
+}
+
+impl NotMade {
+    fn refused(reason: String) -> Self {
+        Self { result: "refused", reason, problems: Vec::new() }
+    }
+
+    /// One undone, `not_back` why not all of it was.
+    fn undone(reason: String, not_back: Option<&std::io::Error>) -> Self {
+        Self { result: "rolled_back", reason, problems: not_back.map(binaries_problem).into_iter().collect() }
+    }
+}
+
+/// The log's line of a swap to `to` cut short and undone at the next start,
+/// with the `problems` that had.
+fn swap_cut_short(to: &str, problems: &[String]) -> String {
+    let left = if problems.is_empty() { "the old binaries are back".to_owned() } else { format!("the old binaries did not all go back: {}", problems.join("; ")) };
+    format!("it stopped in the middle of the swap to {to}; {left}")
+}
+
 /// Where a restore of the databases is said to the hub
 /// (`<data>/upgrade/restored.json`, [`restored_marker`]): the hub reads it
 /// as it starts and names it in node welcomes while it is recent (within
@@ -3113,13 +3145,42 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Why [`swap_planned`] did not make a swap.
+#[derive(Debug)]
+pub struct SwapError {
+    /// What could not be done.
+    pub why: std::io::Error,
+    /// Why what had moved by then did not all go back ([`unswap`]). None
+    /// where it did, or nothing had moved.
+    pub not_back: Option<std::io::Error>,
+}
+
+impl From<std::io::Error> for SwapError {
+    fn from(why: std::io::Error) -> Self {
+        Self { why, not_back: None }
+    }
+}
+
+impl std::fmt::Display for SwapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.why)?;
+        match &self.not_back {
+            Some(err) => write!(f, " (and what had moved did not all go back: {err})"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for SwapError {}
+
 /// Puts the programs and folders of `staged` where `planned` says
 /// ([`plan`], with the data folder, or [`plan_with_overrides`]), keeping
 /// what was there as `<name>.prev`. One rename each, on the same disk
 /// (else a copy beside it first; see `move_in`). `before` is told what
 /// will move, before the first rename, so it can be written down and
-/// undone after a stop half way.
-pub fn swap_planned(install: &Path, staged: &Path, planned: Vec<(String, String)>, before: impl FnOnce(&[String], &[String]) -> std::io::Result<()>) -> std::io::Result<(Vec<String>, Vec<String>)> {
+/// undone after a stop half way. One that fails half way is undone here,
+/// and its error says whether all of it was.
+pub fn swap_planned(install: &Path, staged: &Path, planned: Vec<(String, String)>, before: impl FnOnce(&[String], &[String]) -> std::io::Result<()>) -> Result<(Vec<String>, Vec<String>), SwapError> {
     // Old `.prev` from the swap before go first, so after a stop any
     // `.prev` there is one this swap made.
     // So is a `.incoming` a copy across disks left when it was stopped.
@@ -3152,10 +3213,9 @@ pub fn swap_planned(install: &Path, staged: &Path, planned: Vec<(String, String)
             }
             move_in(&from, &at, |a, b| fs::rename(a, b)).map_err(|e| while_doing(e, format_args!("moving {} to {}", from.display(), at.display())))
         })();
-        if let Err(err) = moved {
+        if let Err(why) = moved {
             // Half-done: what was moved goes back before the error is said.
-            let _ = unswap(install, &swapped, &added);
-            return Err(err);
+            return Err(SwapError { why, not_back: unswap(install, &swapped, &added).err() });
         }
     }
     Ok((swapped, added))
@@ -4089,10 +4149,10 @@ impl Watchdog {
         let names = |key: &str| -> Vec<String> { intent[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
         let mut problems = Vec::new();
         if let Err(err) = unswap(&self.options.install, &names("swapped"), &names("added")) {
-            problems.push(format!("the binaries: {err}"));
+            problems.push(binaries_problem(&err));
         }
         let _ = fs::remove_file(self.intent_path());
-        eprintln!("pill-watchdog: it stopped in the middle of the swap to {to}; the old binaries are back");
+        eprintln!("pill-watchdog: {}", swap_cut_short(&to, &problems));
         self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": SWAP_INTERRUPTED, "problems": problems, "at": now_ms() }), None);
     }
 
@@ -4129,27 +4189,36 @@ impl Watchdog {
 
     /// The swap the hub asked for: snapshot, binaries in place, on
     /// probation. When it is not made, `last.json` says so, with the
-    /// versions from the request.
+    /// versions from the request, and what did not go back of one undone.
     fn begin_swap(&self, running: &str) -> Option<Pending> {
+        self.begin_swap_with(running, unswap)
+    }
+
+    /// [`Watchdog::begin_swap`], a swap that is whole but cannot be written
+    /// down undone by `undo` ([`unswap`]).
+    fn begin_swap_with(&self, running: &str, undo: impl FnOnce(&Path, &[String], &[String]) -> std::io::Result<()>) -> Option<Pending> {
         let path = upgrade_dir(&self.options.data).join("request.json");
         let read = fs::read(&path).map_err(|e| format!("{}: {e}", path.display())).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| format!("{}: {e}", path.display())));
         let _ = fs::remove_file(&path);
         let request = read.as_ref().cloned().unwrap_or(Value::Null);
         let to = request["version"].as_str().unwrap_or_default().to_owned();
         let from = request["from"].as_str().filter(|v| !v.is_empty()).unwrap_or(running).to_owned();
-        let made = read.map_err(|err| ("refused", err)).and_then(|request| self.swap_to(&request, &from, &to));
+        let made = read.map_err(NotMade::refused).and_then(|request| self.swap_to(&request, &from, &to, undo));
         match made {
             Ok(pending) => Some(pending),
-            Err((result, reason)) => {
+            Err(NotMade { result, reason, problems }) => {
                 eprintln!("pill-watchdog: the swap was not made: {reason}");
-                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("{SWAP_NOT_MADE}{reason}"), "problems": [], "at": now_ms() }), None);
+                if !problems.is_empty() {
+                    eprintln!("pill-watchdog: the old binaries did not all go back: {}", problems.join("; "));
+                }
+                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("{SWAP_NOT_MADE}{reason}"), "problems": problems, "at": now_ms() }), None);
                 None
             }
         }
     }
 
-    fn swap_to(&self, request: &Value, from: &str, to: &str) -> Result<Pending, (&'static str, String)> {
-        let refused = |reason: String| ("refused", reason);
+    fn swap_to(&self, request: &Value, from: &str, to: &str, undo: impl FnOnce(&Path, &[String], &[String]) -> std::io::Result<()>) -> Result<Pending, NotMade> {
+        let refused = NotMade::refused;
         if to.is_empty() {
             return Err(refused("no version".into()));
         }
@@ -4178,13 +4247,13 @@ impl Watchdog {
         })
         .map_err(|e| {
             let _ = fs::remove_file(&intent);
-            ("rolled_back", format!("the swap: {e}"))
+            NotMade::undone(format!("the swap: {}", e.why), e.not_back.as_ref())
         })?;
         let pending = Pending { from: from.to_owned(), to: to.to_owned(), swapped, added, snapshot: snap, at: now_ms(), bundled: false, reloaded: false, stage: Stage::Hub, gateway_entered: false, rolling_back: None, rollback_id: None, kept: Vec::new() };
         if let Err(err) = write_json(&self.pending_path(), &serde_json::to_value(&pending).unwrap()) {
-            let _ = unswap(&install, &pending.swapped, &pending.added);
+            let not_back = undo(&install, &pending.swapped, &pending.added).err();
             let _ = fs::remove_file(&intent);
-            return Err(("rolled_back", format!("pending.json: {err}")));
+            return Err(NotMade::undone(format!("pending.json: {err}"), not_back.as_ref()));
         }
         let _ = fs::remove_file(&intent);
         // `pending.json` protects the new snapshot: the old ones go while
@@ -4293,7 +4362,7 @@ impl Watchdog {
             problems.push(format!("the rollback's marker (pending.json): {err}"));
         }
         if let Err(err) = unswap(&self.options.install, &pending.swapped, &pending.added) {
-            problems.push(format!("the binaries: {err}"));
+            problems.push(binaries_problem(&err));
         }
         match restore_with(&self.options.data, &pending.snapshot, &folder, allow_reflink) {
             // Said to the hub before it starts again, so its first welcome
@@ -4785,6 +4854,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A swap that fails half way and cannot be undone says both.
+    #[test]
+    fn a_failed_swap_says_what_did_not_go_back() {
+        let dir = scratch("swap-not-back");
+        let staged = dir.join(".staging-2");
+        fs::create_dir_all(staged.join("app")).unwrap();
+        fs::create_dir_all(dir.join("app")).unwrap();
+        // `app/` is to be kept aside in itself, which no rename does, and
+        // what is there by then goes with it, so it cannot be put back:
+        // both fail for any user, root too.
+        let err = swap_planned(&dir, &staged, vec![("app".to_owned(), "app/".to_owned())], |_, _| fs::create_dir(dir.join("app/.prev"))).unwrap_err();
+        assert!(err.why.to_string().starts_with("moving "), "why it was not made comes first: {err}");
+        let not_back = err.not_back.as_ref().expect("it did not go back");
+        assert_eq!(err.to_string(), format!("{} (and what had moved did not all go back: {not_back})", err.why));
+        let made = NotMade::undone(format!("the swap: {}", err.why), Some(not_back));
+        assert_eq!((made.result, made.problems), ("rolled_back", vec![format!("the binaries: {not_back}")]));
+        // One stopped before anything moved has nothing to put back.
+        let err = swap_planned(&dir, &staged, Vec::new(), |_, _| Err(invalid("swap.json".to_owned()))).unwrap_err();
+        assert!(err.not_back.is_none() && err.to_string() == "swap.json", "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn only_programs_go_beside_the_programs_and_the_app_goes_where_the_hub_reads_it() {
         let dir = scratch("plan");
@@ -5233,7 +5324,7 @@ mod tests {
             let planned = vec![("app".to_owned(), in_locked.to_str().unwrap().to_owned())];
             let err = swap_planned(&install, &staged, planned, |_, _| Ok(())).unwrap_err();
             assert!(err.to_string().contains(in_locked.to_str().unwrap()), "{err}");
-            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+            assert_eq!(err.why.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
             assert!(locked.join("app").is_dir() && staged.join("app/index.html").is_file(), "nothing moved");
         }
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -5289,7 +5380,8 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert_eq!(err.why.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(err.not_back.is_none(), "all of it went back: {err}");
         assert!(err.to_string().contains("not-staged"), "the failure is the one planned to fail, not the link: {err}");
         let (swapped, added) = told.unwrap();
         let named = link.to_str().unwrap().to_owned();
@@ -6703,6 +6795,53 @@ mod tests {
         assert_eq!(left(), Some(RollbackLeft { problems: Vec::new(), snapshots: Vec::new() }));
         drop(watchdog);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A swap that was made but could not be written down is undone, and
+    /// what did not go back of it is said, until an update goes through.
+    #[test]
+    fn a_swap_undone_says_what_did_not_go_back() {
+        let dir = backups_of("undone-unclean", &[1], &[]);
+        let watchdog = watchdog_on(&dir);
+        let install = watchdog.options.install.clone();
+        fs::write(install.join("pill-hub"), "old hub").unwrap();
+        // `pending.json` cannot be written where a folder is.
+        fs::create_dir_all(upgrade_dir(&dir).join("pending.json/in-the-way")).unwrap();
+        let ask = || {
+            let staged = install.join(".staging-3");
+            fs::create_dir_all(&staged).unwrap();
+            fs::write(staged.join("pill-hub"), "new hub").unwrap();
+            write_json(&upgrade_dir(&dir).join("request.json"), &json!({ "from": "0.1.0", "version": "0.3.0", "staged": staged })).unwrap();
+        };
+        let last = || last_said(&dir).unwrap();
+
+        ask();
+        assert!(watchdog.begin_swap("0.1.0").is_none());
+        let said = last();
+        assert!(said["result"] == "rolled_back" && said["reason"].as_str().unwrap().starts_with("the swap was not made: pending.json: "), "the premise: {said}");
+        assert_eq!(said["problems"], json!([]), "all of it went back");
+        assert_eq!(fs::read_to_string(install.join("pill-hub")).unwrap(), "old hub");
+        assert_eq!(rollback_left(&said), None);
+
+        ask();
+        assert!(watchdog.begin_swap_with("0.1.0", |_, _, _| Err(std::io::Error::other("denied"))).is_none());
+        let said = last();
+        assert_eq!((&said["result"], &said["problems"], &said["unclean"]), (&json!("rolled_back"), &json!(["the binaries: denied"]), &json!(true)));
+        assert_eq!(why_and_left(rollback_detail(&said), &said, &dir).unwrap(), "the swap could not be made; the rollback did not finish cleanly");
+        assert!(!watchdog.intent_path().exists());
+
+        write_json(&upgrade_dir(&dir).join("request.json"), &json!({ "from": "0.1.0", "version": "0.4.0" })).unwrap();
+        assert!(watchdog.begin_swap("0.1.0").is_none());
+        assert_eq!(rollback_left(&last()).expect("still said").detail(&dir), "an earlier rollback did not finish cleanly");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swap_cut_short_says_the_old_binaries_are_back_only_when_they_are() {
+        assert_eq!(swap_cut_short("0.2.0", &[]), "it stopped in the middle of the swap to 0.2.0; the old binaries are back");
+        let problems = [binaries_problem(&std::io::Error::other("denied"))];
+        assert_eq!(swap_cut_short("0.2.0", &problems), "it stopped in the middle of the swap to 0.2.0; the old binaries did not all go back: the binaries: denied");
     }
 
     #[test]
