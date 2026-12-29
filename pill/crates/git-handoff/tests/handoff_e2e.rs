@@ -2187,8 +2187,8 @@ fn settle(script: &Path) {
     panic!("{} stayed busy", script.display());
 }
 
-/// A `git` that, just before a leased push or deletion, moves origin's
-/// `branch` to `to`: another push landing between the read and the push.
+/// A `git` that, just before a push or deletion, moves origin's `branch`
+/// to `to`: another push landing between the read and the push.
 fn racing_git(tmp: &Dir, bare: &Path, branch: &str, to: &str) -> Git {
     let dir = tmp.at(&unique_name("racing-"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -2196,7 +2196,7 @@ fn racing_git(tmp: &Dir, bare: &Path, branch: &str, to: &str) -> Git {
     let body = format!(
         r#"#!/bin/sh
 for a in "$@"; do
-  case "$a" in --force-with-lease=*) git --git-dir='{bare}' update-ref 'refs/heads/{branch}' '{to}'; break;; esac
+  case "$a" in push) git --git-dir='{bare}' update-ref 'refs/heads/{branch}' '{to}'; break;; esac
 done
 exec git "$@"
 "#,
@@ -2235,6 +2235,46 @@ fn a_leased_replace_or_deletion_says_whether_origin_moved_or_refused_it() {
     let why = git.delete_branch(&cache, &local(&bare), "wip/feat-x", Some(&c1), false).unwrap_err();
     assert!(why.starts_with("origin refused the deletion of `wip/feat-x`") && !why.contains("lease mismatch"), "{why}");
     assert_eq!(at(), c1);
+}
+
+#[test]
+fn a_fast_forward_says_whether_origin_moved_or_refused_it() {
+    let tmp = Dir::new("push-refused");
+    // `main` is at B0, and C1' (`rewrite`) is built on it.
+    let (bare, dev, cache, b0, c1, rewrite) = rewritten(&tmp);
+    let at = |branch: &str| sh(&bare, &["for-each-ref", "--format=%(objectname)", &format!("refs/heads/{branch}")]);
+    let push = |git: &Git, branch: &str| git.push_fast_forward(&cache, &local(&bare), &rewrite, branch).unwrap_err();
+    // Read at B0, moved to C1 before the push: no fast-forward any more.
+    let why = push(&racing_git(&tmp, &bare, "main", &c1), "main");
+    assert!(why.starts_with("origin refused the push as not a fast-forward (its `main` moved)") && why.contains("non-fast-forward"), "{why}");
+    assert_eq!(at("main"), c1);
+    // Moved to a commit the cache lacks: git says to fetch it first.
+    sh(&dev, &["checkout", "-q", "-b", "feat/other", &b0]);
+    let other = commit_file(&dev, "other.txt", "other\n", "other");
+    sh(&dev, &["push", "-q", "origin", "feat/other:feat/other"]);
+    sh(&bare, &["update-ref", "refs/heads/main", &b0]);
+    let why = push(&racing_git(&tmp, &bare, "main", &other), "main");
+    assert!(why.starts_with("origin refused the push as not a fast-forward (its `main` moved)") && why.contains("fetch first"), "{why}");
+    assert_eq!(at("main"), other);
+    // Not there when read, made before the push: never moved on.
+    let why = push(&racing_git(&tmp, &bare, "wip/new", &b0), "wip/new");
+    assert!(why.starts_with("origin's `wip/new` was made meanwhile"), "{why}");
+    assert_eq!(at("wip/new"), b0);
+    // Refused by origin itself (a ruleset, a protected branch, a hook),
+    // nothing moved: said as origin's refusal with its own words, for a
+    // branch it has and for a new one.
+    sh(&bare, &["update-ref", "refs/heads/main", &b0]);
+    let hook = bare.join("hooks").join("pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    pill_git_handoff::write_private(&hook, b"#!/bin/sh\necho 'GH013: Repository rule violations found' >&2\nexit 1\n", 0o700).unwrap();
+    settle(&hook);
+    for (branch, before) in [("main", b0.as_str()), ("wip/newer", "")] {
+        let why = push(&Git::default(), branch);
+        assert!(why.starts_with(&format!("origin refused the push to `{branch}`: ")), "{why}");
+        assert!(why.contains("GH013: Repository rule violations found") && why.contains("pre-receive hook declined"), "{why}");
+        assert!(!why.contains("not a fast-forward") && !why.contains("moved"), "{why}");
+        assert_eq!(at(branch), before, "{branch}");
+    }
 }
 
 #[test]
@@ -2892,7 +2932,7 @@ fn a_fast_forward_is_tried_again_only_while_origin_fails_for_a_while_and_one_tha
         ("To x\n! [rejected] main -> main (fetch first)\nerror: failed to push some refs\nerror: RPC failed; HTTP 503", "not a fast-forward"),
         ("To x\n! [rejected] main -> main (non-fast-forward)", "not a fast-forward"),
         (FORBIDDEN, "403"),
-        ("! [remote rejected] main -> main (pre-receive hook declined)", "hook declined"),
+        ("! [remote rejected] main -> main (pre-receive hook declined)", "origin refused the push to `main`: ! [remote rejected] main -> main (pre-receive hook declined)"),
     ] {
         flaky.fail("push", 3, said, false);
         let refused = git.push_fast_forward_with(&cache, &remote, &c3, "main", PushOptions::default()).unwrap_err();

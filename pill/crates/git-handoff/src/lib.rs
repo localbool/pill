@@ -356,8 +356,7 @@ fn push_said(ran: &Ran) -> String {
     format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)))
 }
 
-/// Whether origin refused a leased push or deletion because its branch
-/// moved: the lease no longer held (`stale info`), or the update was not a
+/// Whether origin refused a push or deletion because its branch moved: the lease no longer held (`stale info`), or the update was not a
 /// fast-forward of what it holds now. Any other refusal (a ruleset, a
 /// protected branch, a hook) is origin's own, said as such.
 fn lease_lost(why: &str) -> bool {
@@ -3946,11 +3945,13 @@ impl Git {
             return Ok(Pushed { old, new: commit.to_owned(), pushed: true });
         }
         if !ran.ok {
-            let why = format!("{} {}", said(&ran.stderr), said(&String::from_utf8_lossy(&ran.stdout)));
+            let why = push_said(&ran);
             return Err(if old.is_none() && why.contains("stale info") {
                 format!("origin's `{remote_branch}` was made meanwhile (it was not there a moment ago): nothing was pushed; read it again (git_remote_refs) and push to a branch of your own")
-            } else if why.contains("non-fast-forward") || why.contains("rejected") || why.contains("fetch first") {
+            } else if lease_lost(&why) {
                 format!("origin refused the push as not a fast-forward (its `{remote_branch}` moved): {}", why.trim())
+            } else if why.contains("rejected") {
+                format!("origin refused the push to `{remote_branch}`: {}", why.trim())
             } else {
                 format!("the push failed: {}", why.trim())
             });
