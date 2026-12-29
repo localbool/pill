@@ -343,7 +343,7 @@ are not in the byte-for-byte check, but they are listed in `SHA256SUMS` and the 
 provenance is attested like every other file.
 
 The Windows desktop installer (`pill-desktop-v<ver>-windows-x86_64.exe`, Tauri's `Pill_<ver>_x64-setup.exe`),
-built for private pre-releases alone. Every program Pill builds that it installs, `Pill.exe` among them, is byte for
+built for Redpill releases alone, never the public stable. Every program Pill builds that it installs, `Pill.exe` among them, is byte for
 byte the same from any checkout path and any Cargo home, and so is the CLI tarball beside it
 (`pill-v<ver>-windows-x86_64.tar.gz`). The installer around them is not, not even twice on one machine: Tauri's
 NSIS bundler writes the folders to create in the order of an unsorted `HashSet`, and each file with the time it was
