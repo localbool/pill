@@ -1743,9 +1743,15 @@ struct SocketAt {
 impl SocketAt {
     /// `path`'s folder made, owner only, and held; never through a link.
     fn make(path: &std::path::Path) -> anyhow::Result<Self> {
+        let Some(dir) = path.parent() else { anyhow::bail!("the proxy's socket has no folder") };
+        super::af_unix::private_dir(dir)?;
+        Self::hold(path)
+    }
+
+    /// `path`'s folder, made, held.
+    fn hold(path: &std::path::Path) -> anyhow::Result<Self> {
         use pill_platform::sealed_root::at;
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else { anyhow::bail!("the proxy's socket has no folder") };
-        super::af_unix::private_dir(dir)?;
         let (Some(above), Some(own)) = (dir.parent(), dir.file_name()) else { anyhow::bail!("the proxy's socket has no folder of its own") };
         let held = std::fs::File::from(at::open_dir(&at::open_path(above)?, own)?);
         // The one held, should it be another than was made so: never another user's,
@@ -2618,6 +2624,32 @@ mod tests {
         assert_eq!(std::fs::read_to_string(outside.join(HOLDER)).unwrap(), "kept");
         assert!(std::fs::symlink_metadata(aside.join("proxy.sock")).is_err());
         assert!(std::fs::symlink_metadata(outside.join("proxy.sock")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder of the socket is never another user's, though root could use it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_proxys_folder_that_is_another_users_is_refused() {
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            eprintln!("SKIPPED: only root can give a folder away");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-owner-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("own").join("proxy.sock");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::chown(path.parent().unwrap(), Some(65534), Some(65534)).unwrap();
+        std::fs::set_permissions(path.parent().unwrap(), std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+        assert!(bind(&path).is_err());
+        // Nor one put in its place once it was made: not held, and left as it is.
+        let refused = SocketAt::hold(&path).err().expect("it is refused").to_string();
+        assert!(refused.contains("another user's"), "{refused}");
+        let left = std::fs::metadata(path.parent().unwrap()).unwrap();
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&left.permissions()) & 0o777, 0o750);
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 0, "nothing was made there");
+        std::os::unix::fs::chown(path.parent().unwrap(), Some(0), Some(0)).unwrap();
+        assert!(bind(&path).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
