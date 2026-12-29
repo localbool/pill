@@ -1968,7 +1968,8 @@ fn a_job_on_a_machine_is_the_owners_to_start() {
     use serde_json::json;
     let mut w = World::new();
     let studio = pair(&mut w, "Studio", 0x01);
-    made_provider(&mut w);
+    let m = w.member();
+    w.ok(m, said("sandbox_provider.add", json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "a-key", "use_for_heavy_jobs": true })));
     review_link(&mut w, 0x51, 30, 3).unwrap();
     let bea = Actor::Member { member: reviewer(&w).id };
     let thread = w.thread(None, "A thread");

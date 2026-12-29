@@ -186,8 +186,8 @@ async fn nothing_is_run_on_a_machine_for_another_member() {
             ("mcp_server.update", json!({ "id": server, "secrets": pasted })),
             ("mcp_server.test", json!({ "id": server })),
             ("node.set_mcp_servers", json!({ "node": STUDIO, "servers": [{ "name": "x", "target": "sh -c id", "on": true }] })),
-            ("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "logout" })),
-            ("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "start" })),
+            ("harness.sign_in", json!({ "harness": "muse", "node": STUDIO, "action": "logout" })),
+            ("harness.sign_in", json!({ "harness": "muse", "node": STUDIO, "action": "start" })),
         ]
         .into_iter()
         .enumerate()
@@ -199,7 +199,7 @@ async fn nothing_is_run_on_a_machine_for_another_member() {
     }
     assert_eq!(hub.keys.secret_names(), before, "a pasted key was kept");
     // The owner's are weighed by what the machine says, never by who asks.
-    for (name, args) in [("harness.sign_in", json!({ "harness": "claude-code", "node": STUDIO, "action": "logout" })), ("mcp_server.test", json!({ "id": server }))] {
+    for (name, args) in [("harness.sign_in", json!({ "harness": "muse", "node": STUDIO, "action": "logout" })), ("mcp_server.test", json!({ "id": server }))] {
         let said = client.cmd(name, args).map_or_else(|refused| refused.to_string(), |done| done.to_string());
         assert!(!said.contains("only the workspace's owner"), "the owner's {name}: {said}");
     }
