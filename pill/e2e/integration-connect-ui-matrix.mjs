@@ -1088,7 +1088,7 @@ export async function openConnect(ctx, rec, opening, already = false) {
  * Opens its sheet from the page's own Connect, picks the first way where there are several, fills what it asks with
  * made-up values, and presses the primary: the state then, or null where it could not go on.
  */
-async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false, opening = { attempt: 1, of: 1, method: "" } }) {
+export async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false, opened: already = false, opening = { attempt: 1, of: 1, method: "" } }) {
   const { app } = ctx;
   const find = (sev, code, what, state = "", more = {}) => rec.findings.push({ sev, code, what, ...(state ? { state } : {}), ...more });
   if (!(await openConnect(ctx, rec, opening, already))) return null;
@@ -1126,7 +1126,7 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   const typed = await fillFields(app, m.samples);
   TYPED.set(rec, [...(TYPED.get(rec) ?? []), ...typed]);
   // A machine's own permissions are checked as the sheet opens: Connect follows once they are found allowed.
-  if (m.flow === "local_permission" && !fail) await app.until(`(() => { const p = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].at(-1); return !!p && !p.disabled; })()`, 7000).catch(() => {});
+  if (m.flow === "local_permission" && !fail) await inTime(app, `(() => { const p = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].at(-1); return !!p && !p.disabled; })()`, DRAWN_MS);
   // A phone is never at the machine, whatever the page says of itself: it says where to finish, and pairs nothing.
   if (m.flow === "extension_pair" && ctx.cell.viewport === "phone") {
     await inTime(app, `!!document.querySelector('.u-sheet .u-note, .u-sheet .u-sheet-f .u-btn.pri')`, DRAWN_MS);
