@@ -696,7 +696,7 @@ async fn an_unregistration_refused_just_before_the_thaw_is_not_missed() {
     // As `let_go` stands, refused and yet to say so.
     let turn = w.notifications.reg_lock.lock().await;
     w.copying().await;
-    let refused = w.keys.writing().await.err().expect("the premise: refused as it is copied");
+    let refused = w.keys.writing().await.expect_err("the premise: refused as it is copied");
     w.called_off().await;
     let thawing = tokio::spawn({
         let notifications = w.notifications.clone();
