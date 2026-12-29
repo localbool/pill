@@ -1,6 +1,6 @@
 // PO-1B: Pill Office built in, with no page. The engine's worker client (typed refusals, a `panic = "abort"` trap or a
 // stuck call ending the worker and starting a fresh one), the staged-operation journal (bounded, quota-safe, keyed by
-// the exact bytes), the drawing engine's guard (0.22.0's methods), the edit session (stage, refuse, undo, redo, save,
+// the exact bytes), the drawing engine's guard (0.23.1's methods), the edit session (stage, refuse, undo, redo, save,
 // conflict, crash and restore), the operations each editor stages, the words people read, and Compare's lines. Then,
 // when the prebuilt `pill-office-wasm` is in the tree, the real engine end to end: edits staged as the editors stage
 // them, saved, opened again under the default limits, and written out for the third-party readers (`OFFICE_ROUNDTRIP_OUT`).
@@ -484,9 +484,9 @@ describe("pill-office-wasm worker client", () => {
 
     try {
       // A loaded engine: answers, refusals and plain throws in run() are each this call's answer; the worker goes on.
-      let behave = () => "0.22.0";
+      let behave = () => "0.23.1";
       const w = await boot({ init: async () => undefined, call: (m, a) => behave(m, a) });
-      assert.deepEqual((await ask(w, 1)).m, { id: 1, ok: true, result: "0.22.0" });
+      assert.deepEqual((await ask(w, 1)).m, { id: 1, ok: true, result: "0.23.1" });
       const bytes = new Uint8Array([80, 75, 3, 4]);
       behave = () => bytes;
       assert.deepEqual((await ask(w, 2, "create_blank", ["xlsx"])).transfer, [bytes.buffer], "bytes are moved, not copied");
@@ -499,7 +499,7 @@ describe("pill-office-wasm worker client", () => {
       };
       assert.deepEqual((await ask(w, 4)).m, { id: 4, ok: false, error: "boom" });
       // A result that cannot be sent back is this call's failure, said as text: never an answer that never comes.
-      behave = () => "0.22.0";
+      behave = () => "0.23.1";
       w.refuse = (m) => m.ok === true;
       assert.deepEqual((await ask(w, 5)).m, { id: 5, ok: false, error: "could not be cloned" });
       // A refusal that cannot be cloned either is still answered, as text.
@@ -534,10 +534,10 @@ describe("pill-office-wasm worker client", () => {
         init: async () => {
           if (++loads === 1) throw new Error("fetch failed");
         },
-        call: () => "0.22.0",
+        call: () => "0.23.1",
       });
       assert.deepEqual((await ask(f, 1)).m, { id: 1, ok: false, error: "fetch failed" });
-      assert.deepEqual((await ask(f, 2)).m, { id: 2, ok: true, result: "0.22.0" });
+      assert.deepEqual((await ask(f, 2)).m, { id: 2, ok: true, result: "0.23.1" });
       assert.equal(loads, 2);
       assert.equal(f.closed, false);
     } finally {
@@ -591,7 +591,7 @@ describe("staged-operation journal", () => {
 
 // ------------------------------------------------------------------------------------------------- the worker guard
 
-describe("drawing engine guard (office-engine 0.22.0)", () => {
+describe("drawing engine guard (office-engine 0.23.1)", () => {
   test("the editors' methods pass, including docx.edit, pptx.setText and the sheet's reads", () => {
     for (const m of ["open", "docx.start", "docx.edit", "pptx.setText", "pptx.svg", "xlsx.block", "xlsx.stats", "xlsx.listValues", "xlsx.refused", "xlsx.filterValues", "xlsx.fillTarget", "xlsx.find"]) {
       assert.equal(G.checkEngineRequest({ id: 1, method: m, args: [] }).ok, true, m);

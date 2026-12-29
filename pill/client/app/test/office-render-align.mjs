@@ -4,7 +4,7 @@
 // placeholder inherits: a whole box from the layout or master, a partial `a:xfrm` (an offset or an extent alone)
 // filled in from below, a placeholder with no layout match (the master's), a centred title on a title-only layout
 // (the layout's title), a placeholder with no `p:spPr` at all, and the same after the engine's own transform ops.
-// office-engine 0.22 merges no partial `a:xfrm` with the layout's (an offset alone is drawn 0 by 0, an extent alone
+// office-engine 0.23.1 merges no partial `a:xfrm` with the layout's (an offset alone is drawn 0 by 0, an extent alone
 // at 0,0) and places a centred title on a title-only layout by the master's title, so the editor never draws a deck as
 // it comes: it draws `crates/office`'s `render_copy` (`engineProjection.ts` `pptxDrawCopy`), each such placeholder
 // given its inherited box whole. Every case here is drawn that way and must line up, the files as they come included;

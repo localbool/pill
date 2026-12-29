@@ -2139,7 +2139,7 @@ export function replaceInput(input: string, query: string, by: string, opts: Fin
 
 /**
  * Whether a found cell is kept by Replace because what it shows is not what it holds (Review 1 P2-2): the engine's Find
- * matches a constant by its formatted text (a date `2025-03-01`, a `50%`; Formulas on or off, `office-engine` 0.22),
+ * matches a constant by its formatted text (a date `2025-03-01`, a `50%`; Formulas on or off, `office-engine` 0.23.1),
  * while Replace would rewrite its raw value (the serial `45717`), so it is skipped rather than silently changed. A text
  * cell, or a number shown as typed, is not kept; a formula is Replace's own call (its text with Formulas on, else kept).
  */
