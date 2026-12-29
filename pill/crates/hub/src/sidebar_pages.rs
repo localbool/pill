@@ -1029,7 +1029,7 @@ fn record_rows_said() -> String {
 /// How to compose a View on kit 3, said in [`GUIDE`] before any signature;
 /// then [`GUIDE_SKELETON`].
 const GUIDE_COMPOSE: &str = r#"## Compose (kit 3)
-Take the shape that fits what the member does here. Never open with a row of number cards.
+Take the shape that fits the work. Never open with a row of number cards.
 - **Workbench**: many things, one open at a time (pull requests, tickets, leads, runs): `<main class="u-page u-wb">`, a `groupedList`, a detail with `tabs`, `layout: "full"`. When unsure, this.
 - **Ledger**: rows compared by their columns (invoices, assets): `filterBar` and `dataGrid`, `layout: "full"`.
 - **Board**: things moving through stages: `kanban`, `layout: "full"`.
@@ -1047,7 +1047,7 @@ What makes it look native:
 8. Look at it 1440, 834 and 390 wide, in Dark and Light.
 
 ### A workbench to start from
-Publish it as it is (`layout: "full"`): it works over the project's items. Then make the rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
+Publish it as it is (`layout: "full"`), over the project's items, then make its rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
 "#;
 
 /// The workbench the guide gives to start from: it is published as it is,
@@ -1104,33 +1104,33 @@ pill.ready();
 /// `{{3}}…{{/3}}` where it offers kit 3; [`kit_said`]).
 pub const GUIDE: &str = r#"# Views (kit {{2}}2{{/2}}{{3}}3{{/3}})
 
-A View is a small tool the member's agents build on demand and pin to a project's sidebar (or Home's); a deliverable can be pinned there too. Pill ships no View of its own: every one is made for this member's work. The tools keep their names (`sidebar_page_*`).
+A View is a small tool the member's agents build on demand and pin to a project's sidebar (or Home's); a deliverable can be pinned there too. The tools keep their names (`sidebar_page_*`).
 
 ## When to make one
-- Make one when the member asks for it, or when they say yes to your suggestion.
-- Asked for one outright, build and publish it right away, from the project data at hand, `pill.store` or a clean `.u-empty` state, even while no record matches or an outside integration is not connected yet: connecting the live source is an optional follow-up to mention, never a reason to wait.
+- Make one when the member asks, or says yes to your suggestion.
+- Asked for one outright, build and publish it right away, from project data, `pill.store` or a clean `.u-empty` state, even while no record matches or an outside integration is not connected: connecting it is a follow-up to mention, never a reason to wait.
 - Suggest one only for a durable, project-core tool: it replaces an external server or tool, gets used daily or weekly, or is a live or scheduled operational view. Never for a one-off review, a test, a preview or a diff. Suggest at most once per artifact and remember a no. To suggest, publish with `status: "draft"`: it stays off the sidebar until the member pins it.
-- A project's View by default, for that project's work.
-- Home Views (`home: true`) are first-class: the member's personal mini-apps (calorie, workout, habit and finance trackers) and personal or work dashboards that span projects. Keep their personal data in `pill.store` with `{ scope: "member" }` (synced across the member's devices) and non-secret UI state in `window.localStorage`.
+- A project's View by default.
+- Home Views (`home: true`) are first-class: the member's personal mini-apps (calorie, workout, habit and finance trackers) and dashboards that span projects. Keep their personal data in `pill.store` with `{ scope: "member" }` and non-secret UI state in `window.localStorage`.
 
 {{3}}{{compose}}
 {{/3}}## Pinning deliverables
-- Pin a lasting deliverable (a report, a model, a deck, a document) rather than rebuilding it as a View: `sidebar_page_upsert` with `deliverable: "del_..."` and no `html` or `actions`. `slug`, `title` and `icon` are optional, taken from the deliverable's name and type, except the slug on Home or another project's sidebar: an opaque `del-…` (use the slug the upsert returns). `project` or `home: true` says which sidebar.
+- Pin a lasting deliverable (a report, a deck, a model) rather than rebuilding it as a View: `sidebar_page_upsert` with `deliverable: "del_..."` and no `html` or `actions`. `slug`, `title` and `icon` are optional, taken from the deliverable's name and type, except the slug on Home or another project's sidebar: an opaque `del-…` (use the slug the upsert returns). `project` or `home: true` says which sidebar.
 - Pinning the same deliverable again on that sidebar is the same pin. Only a deliverable you may see is pinned, never an archived one, and never into or out of a sealed compartment.
 - Suggest a pin (`status: "draft"`) only for a long-lasting, human-facing, valuable deliverable the member returns to; never a one-off log, diff, test output or preview.
 - A pin opens the deliverable: it has no store, datasets, actions or versions. Rename, move or hide it as any View. Unpinning (`sidebar_page_delete`, the member's) removes the pin alone: the deliverable is kept.
-- A project wiki doc pins the same way, to its own project's sidebar alone: `wiki_page: "wk_..."` (title from the doc, icon `book-open`). This is not `wiki_pin`: a sidebar pin never puts the doc in agents' prompts, and unpinning it leaves the doc as it is.
+- A project wiki doc pins the same way, to its own project's sidebar alone: `wiki_page: "wk_..."` (title from the doc, icon `book-open`). This is not `wiki_pin`: a sidebar pin never puts the doc in agents' prompts, and unpinning leaves the doc as it is.
 
 ## Publish
-`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` for a workbench, a Kanban board or a dense grid{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Publishing the bundle you built and tested? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, never retyped, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
+`sidebar_page_upsert` with `slug` (kebab-case, unique on its sidebar), `title` (the sidebar label: at most 24 characters, no "Dashboard" suffix, no project name), `icon` (one of `icons`), `layout` (`reading` 760px for forms, `wide` 960px for dashboards and trackers, the default; {{2}}`full` only for Kanban boards and dense grids{{/2}}{{3}}`full` for a workbench, a Kanban board or a dense grid{{/3}}) and `html`: one pre-bundled `index.html`, 2 MiB at most, every asset inlined as a `data:` URI, every script and style inline. Built and tested a bundle? Send its `path` instead (relative, in your folder; absolute, any file your thread may read; a job's pulled file too): it is read byte for byte, and `expected_sha256` (its sha256) refuses any other bundle. The same `slug` (or `page`) publishes a new version; it goes live at once. It is linted first: a problem refuses the publish and says the line, the rule and the fix. Rename, re-icon, move or reorder with `sidebar_page_update_meta`; hide with `sidebar_page_archive`; bring back an older version with `sidebar_page_revert` (a new version; history is kept). After a member reports a broken View, read `sidebar_page_diagnostics`, then `sidebar_page_read` with `html: true`, fix and publish again.
 
 ## Icons and badges
-- A View's icon leads its row on the sidebar. Pick one that says what the View is for, the first of these that fits:
-  - It is about one outside service or platform (GitHub, X, Linear, Slack, Stripe): that brand's mark, `custom_icon: { kind: "brand", brand: "github" }`, any of `brand_icons`.
+- A View's icon leads its sidebar row. Pick the first of these that fits:
+  - It is about one outside service or platform (GitHub, Slack, Stripe): that brand's mark, `custom_icon: { kind: "brand", brand: "github" }`, any of `brand_icons`.
   - It is general work (a board, a budget, a calendar): the standard `icon` that fits, alone.
-  - The member asks for one of their own, or no other fits: a file in your folder, one you have or made, `custom_icon: { kind: "file", path: "icon.svg" }`. A square SVG (under 8 KiB, only shapes and plain paints; `currentColor` follows Dark and Light), PNG, JPEG, GIF or WebP (1 MiB at most). `{ kind: "svg", svg }` sends the SVG's text itself.
+  - The member asks for one of their own, or no other fits: a file in your folder, `custom_icon: { kind: "file", path: "icon.svg" }`. A square SVG (under 8 KiB, only shapes and plain paints; `currentColor` follows Dark and Light), PNG, JPEG, GIF or WebP (1 MiB at most). `{ kind: "svg", svg }` sends the SVG's text itself.
 - Say the standard `icon` too: it stands in wherever the other cannot be drawn. `custom_icon: { kind: "none" }` goes back to it. Change either later with `sidebar_page_update_meta`; pinned deliverables and wiki docs take them too.
-- A badge says how much waits in the View without opening it, at the end of its row there and in All views, nowhere else. `sidebar_page_badge_set` sets it from an agent or a routine (`badge: { count: 4, label: "Pull requests to decide" }`), `pill.badge?.set` from the View itself; it stays until it is set again.
+- A badge says how much waits in the View, at the end of its sidebar row and in All views. `sidebar_page_badge_set` sets it from an agent or a routine (`badge: { count: 4, label: "Pull requests to decide" }`), `pill.badge?.set` from the View itself; it stays until it is set again.
   - `attention` (the default), a filled pill, only for what waits on the member: a `count`, one of `icons`, or both. Count down as they decide, and clear it at 0 (`count: 0`, or `badge` left out).
   - `neutral`, plain digits, for a total worth seeing that asks nothing.
   - Leave it off when nothing is worth counting. Past 99 it reads `99+`; `label` says what is counted, in its tooltip and to a screen reader. A pin has none.
@@ -1138,8 +1138,9 @@ A View is a small tool the member's agents build on demand and pin to a project'
 ## The canvas
 - The host draws the title bar, the menu and the skeleton; your page starts below them. No `<h1>` (start at `<h2>`), no back button{{3}} but a pane's own `.u-bar-back`{{/3}}.
 - Wrap content in `<main class="u-page">` (it owns the `--u-gutter`). One vertical scroll{{3}} (in a `.u-wb` page, each pane's own){{/3}}: no `100vh`, no `position: fixed`. Put buttons that must stay reachable in `<div class="u-actionbar">`; the host keeps it above the keyboard and safe areas (`--u-kb`, `--u-safe-b`).
-- `<html>` carries `data-frame="desk|phone"` and `data-pointer="fine|coarse"`; reflow with container queries, never by guessing the width.
-- Call `pill.ready()` once your first view is drawn: until then the host shows its skeleton, and after 5 s without it the host offers Roll back and Fix with agent.
+- `<html>` carries `data-frame="desk|phone"` and `data-pointer="fine|coarse"`. A tablet with the sidebar open is still `desk`, about 500px wide: reflow grids and calendars by `.u-page`'s own width (`@container u-page (max-width: …)`), never by `data-frame` alone.
+- A calendar or schedule keeps its month or period switcher (`.u-seg`) at every width. Under `@container u-page (max-width: 640px)`, and on a phone, a compact agenda takes the 7-column month grid's place: date headings over `.u-list` rows, {{2}}or `pill.ui.timeline`{{/2}}{{3}}`pill.ui.timeline` or a `groupedList`{{/3}}, never a dense table. Dates stay short, on one line (`white-space: nowrap`).
+- Call `pill.ready()` once your first view is drawn: until then the host shows its skeleton, and after 5 s without it offers Roll back and Fix with agent.
 
 ## pill-kit.css (kit {{2}}2{{/2}}{{3}}3{{/3}})
 Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii are tokens that follow Dark and Light live: write `var(--u-…)` or `currentColor`, never a color literal (a `var(--x, #fff)` fallback is a literal too).
@@ -1148,7 +1149,7 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - Tints, their grounds: `--u-tint-ok`, `--u-tint-warn`, `--u-tint-fault`, `--u-tint-info`, `--u-tint-merged`, `--u-tint-added`, `--u-tint-deleted`.
 {{/3}}- Layout and metrics: `--u-safe-b`, `--u-kb`, `--u-gutter`, `--u-row`, `--u-tap`, `--u-fs`, `--u-fs-input` (a field's own size: never raise it to 16px, the app never zooms into one).
 - Type and radii: `--u-sans` (Instrument Sans), `--u-mono` (JetBrains Mono), `--u-r`, `--u-r-s`, `--u-r-pill`. A radius is one of those, or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.
-- Primitives: `.u-page`, `.u-row` (a list row), `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), tables with `data-prio="1|2|3"` on cells (lower priorities collapse on narrow frames), `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
+- Primitives: `.u-page`, `.u-list` of `.u-row`s, `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), `.u-table` with `data-prio="1|2|3"` on each `<th>` and `<td>` (`3` shows only in `layout: "full"` past 960px, `2` past 720px, neither on a phone; at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show), never a plain `<table>`, `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
 {{2}}- Helpers: `pill.ui.virtualTable(el, { columns, rows, render?, onRow?, overscan?, label? })` for long tables; `pill.ui.num(value, opts?)` to format a number; `pill.ui.kanban(root, { onMove })`, desktop columns and a phone `.u-seg`, with `.moveTo(cardId)` for a keyboard or menu move. Kit 2: `pill.ui.filterBar(el, { label, tabs, count, onChange })` (search, state tabs, live count, Clear), `pill.ui.dataGrid(el, { label, columns, rows, selected, onSelect })` (one Tab stop, arrows, Enter; phone row cards), `pill.ui.splitPane(el, { label })` over a `.u-split-list` and a `.u-split-detail` (an adjustable separator; a phone shows one, with Back), `pill.ui.diffViewer(el, { label, before, after })` (escaped, Removed and Added said in words) and `pill.ui.timeline(el, { label, events })`.
 {{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib`, `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
 - Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, a `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
@@ -1158,12 +1159,12 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 {{/3}}- No orange anywhere (it is the pill.dev logo's alone), no emoji.
 
 ## pill.charts (colorless)
-`pill.charts.bar(el, spec)`, `.stackedBar(el, spec)`, `.line(el, spec)`, `.sparkline(el, spec)`, `.render(el, spec)`, where `spec = { type?, labels?, series: [{ name, values, emphasis?: "primary" | "muted" }], renderer?: "svg" | "canvas", height?, unit?, decimals?, label? }`. There is no color: at most 3 series (`pill.charts.MAX_SERIES`), told apart by tone and dash, labelled directly (no legend). A fixed readout line shows the value under the pointer (no floating tooltip). No pie, donut, gauge or filled area.
+`pill.charts.bar(el, spec)`, `.stackedBar(el, spec)`, `.line(el, spec)`, `.sparkline(el, spec)`, `.render(el, spec)`, where `spec = { type?, labels?, series: [{ name, values, emphasis?: "primary" | "muted" }], renderer?: "svg" | "canvas", height?, unit?, decimals?, label? }`. There is no color: at most 3 series (`pill.charts.MAX_SERIES`), told apart by tone and dash, labelled directly (no legend). A fixed readout line shows the value under the pointer. No pie, donut, gauge or filled area.
 
 ## window.pill
 {{pill.call}}
-- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope, never the member's app's copy: the same collections, and the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`, beside those too) with that one row you may see, in any state, never a closed item{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row of a longer collection, follow `next_cursor` with `pill.call("record.rows", …)` instead.
-- `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `get` answers `{ key, value, entry_rev, rev, updated_at? }`: `expectedRev` is the key's own `entry_rev` (0 for a key not set), never `rev` (the hub's revision as it answered). Add `{ scope: "member" }` to any `pill.store` call (`get`, `set`, `delete`, `subscribe`) for the viewing member's own state instead: synced across their devices, read and written by that member alone (never by another member or an agent).
+- `pill.data.list(collection, { filter?, sort?, limit?, fields? })` and `pill.data.subscribe(collection, { filter?, sort?, limit?, fields? }, cb)`: rows read through the hub with `record.rows` under this View's own scope: the same collections, the same fields left out of their rows, as `record.rows` under `pill.call` says; `subscribe` polls while the View is visible and notifies on change. The hub answers a `filter`'s `state` (asks and notices are the open ones unless it names another, or `all`) and `project` (its id) over the whole collection{{3}}, and an `id` (`filter: { id }`, beside those too) with that one row you may see, in any state, never a closed item{{/3}}; the app then follows `next_cursor` for at most 5 pages near 4 KB each (1000 rows) and applies the rest of `filter`, `sort` and `limit` to those before the View is handed any. A list of states (`state: ["open", "answered"]`, at most 16) is one such read each, with its own 5 pages: unsorted, the rows come grouped by state, in the order listed. Rows are `brief`; `fields` names the keys of a whole row to give instead (a name no whole row has is refused; `subscribe` tells `cb` the `FeedError` and ends), and with it `filter` and `sort` may use any key of a whole row (without it, only a brief row's). An app not yet updated refuses `fields` with `bad_args`. Past 5 pages the rest is left out with no word of it: for every row, follow `next_cursor` with `pill.call("record.rows", …)` instead.
+- `pill.store.get(key)`, `pill.store.set(key, value, { expectedRev? })`, `pill.store.delete(key)` and `pill.store.subscribe(cb)` (or `pill.store.subscribe(key, cb)` for one key's changes): the View's own state, shared by everyone who sees it, per key, compare-and-set (`sidebar_page_store_get` / `sidebar_page_store_set` with `expected_rev` from an agent). `get` answers `{ key, value, entry_rev, rev, updated_at? }`: `expectedRev` is the key's own `entry_rev` (0 for a key not set), never `rev` (the hub's revision as it answered). Add `{ scope: "member" }` to any `pill.store` call (`get`, `set`, `delete`, `subscribe`) for the viewing member's own state instead: synced across their devices, read and written by that member alone, never an agent.
 - `window.localStorage` works as in a browser, kept in the viewing member's own store of this View and synced live across their devices (a `storage` event fires when another device changes it), for non-secret UI state only (filters, folded sections, the last tab), never a token or a password. Its limits: a key is 1 to 120 characters with no control character (else `setItem` throws `TypeError`); a value is at most 64 KiB as JSON; at most 500 keys and 256 KiB together, keys and values (else `QuotaExceededError`). These are its own, apart from the 500 `{ scope: "member" }` keys `pill.store` holds. `window.sessionStorage` lasts while the View stays open and is never synced.
 - `pill.auth.status(provider, { scope? })`, `pill.auth.connect(provider, { kind, scope?, label?, loginUrl?, hint? })`, `pill.auth.disconnect(provider, { scope? })`, `pill.auth.subscribe(provider, { scope? }, cb)`: the viewing member signs in once, in a sheet Pill draws over the View (never a form of the View's own): their credentials stay encrypted on their Pill Hub and are never readable by this View's code, nor by another member or an agent. `provider` is 1 to 64 of `a-z`, `0-9`, `_` and `-`; `kind` is `api_key`, `bearer`, `oauth` or `cookies`; `scope` is `page` (this View only, the default) or `workspace` (all their Views; refused for a View in a sealed project); `loginUrl` (`https://` only) is the provider's own page the sheet links to. Each answers how it stands, never a value: `{ connected, provider, scope, kind?, account_label?, updated_at?, expires_at?, expired, version? }`. Use the sign-in only through an action's `auth_refs`.
 - `pill.actions.cached(name)`, `pill.actions.run(name, args?)`, `pill.actions.subscribe(name, cb)`: a named dataset, its content in `data` and how fresh it is in `state` (`fresh`, `stale`, `refreshing`, `failed`, `never-ran`), filled by an action or pushed by an agent or a routine with `sidebar_page_dataset_put`. `run` of an action with a `dataset` answers `{ state, dataset, bytes, ms }` and no `data`: read it with `cached` (or hear it on `subscribe`); one without a `dataset` answers `{ state: "ran", data, ms }`.
@@ -1171,8 +1172,8 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - `pill.dirty(true|false)` and `pill.saved()`: unsaved edits, so the host asks before leaving; search boxes and `[data-pill-transient]` never count.
 - A `<form>` handles its own `submit` and calls `e.preventDefault()` first: the sandbox never navigates, so a form left to submit does nothing.
 - Host overlays: {{2}}`pill.menu(items)` (1 to 40 `{ id, label, danger?, disabled? }`; answers the id chosen or null){{/2}}{{3}}`pill.menu({ items, anchor? })` (1 to 40 `MenuItem`s, `"-"` a rule between groups; `anchor`, the button pressed, opens it there, on a phone a sheet; answers the id chosen or null){{/3}}, `pill.confirm({ title, body?, confirm?, danger? })` (answers true or false), `pill.toast(message, { label }?)`, `pill.select({ title?, options: [{ id, label }], multiple? })`, `pill.open({ kind, id })` to open a thread, item, outcome or wiki page in Pill{{3}} (never a web page: copy its address with `pill.clipboard.write`, under a `link` icon){{/3}}.
-- `pill.clipboard.write(text)` copies (answers true once copied): the frame's origin is opaque, so `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation behind it (on load, from a timer or a subscription) copies nothing and answers false.
-- `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge on the sidebar, as Icons and badges says. Set it whenever what waits changes (a set that changes nothing sends nothing). Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and without the `?.` the View would stop there, before `pill.ready()`; and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
+- `pill.clipboard.write(text)` copies (answers true once copied): `navigator.clipboard` always refuses (the lint refuses it too). Call it from the member's own tap, click or key handler: a copy with no user activation behind it (on load, from a timer or a subscription) copies nothing and answers false.
+- `pill.badge?.set({ count?, tone?, icon?, label? })` and `pill.badge?.clear()`: this View's own badge, as Icons and badges says. Set it whenever what waits changes. Always write `pill.badge?.set({ … }).catch(() => {})` and `pill.badge?.clear().catch(() => {})`: an app from before badges has no `pill.badge`, and it is refused on a View not pinned yet, in a preview of an earlier version, in a workspace that asks before commands, and by a hub from before badges.
 - `pill.route.get()`, `pill.route.set(params)`, `pill.route.subscribe(cb)`: query parameters in the page's URL.
 - `pill.ready()`; errors are reported for you. A refused call rejects with an `Error` whose `code` says why (`bad_args`, `unsupported`); a `subscribe` without a callback throws `TypeError` at once, and the publish's smoke check refuses a page that throws or leaves a rejection unhandled as it starts.
 
@@ -1401,7 +1402,7 @@ mod tests {
         let two = kit_said(GUIDE, 2);
         // Kit 2's words, before `pill.call`'s are written in. Changed on
         // purpose? Say the new hash. By a kit 3 edit? Put it in `{{3}}`.
-        assert_eq!(Pages::blob_of(&two), "sha256:922de5cc4e7c0b2b898f955085a85cc18fa50beb8e206093110bf92685cf7030");
+        assert_eq!(Pages::blob_of(&two), "sha256:3c7221e3a5dcb616b3ab89512164eefc0278534917c9282a0398370afc88d23e");
         assert_eq!(guide_said(true, 2), guide_text(2));
         let words = |text: &str, name: &str| text.match_indices(name).any(|(at, _)| !text[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-'));
         for badges in [true, false] {
@@ -1488,6 +1489,30 @@ mod tests {
             assert!(pill_proto::SIDEBAR_PAGE_ICONS.contains(&icon) || pill_proto::SIDEBAR_PAGE_KIT_ICONS.contains(&icon), "{icon}");
         }
         assert_eq!(pill_proto::SIDEBAR_PAGE_KIT_ICONS.len(), 54, "say the new count in the guide");
+    }
+
+    /// A tablet beside its sidebar is a `desk` frame about 500px wide: on
+    /// either kit the guide says to reflow by the page's own width, what a
+    /// calendar keeps and turns into there, and how a table gives way.
+    #[test]
+    fn the_guide_teaches_responsive_calendars_and_tables() {
+        for kit in [2, 3] {
+            let guide = guide_text(kit);
+            let line = |start: &str| guide.lines().find(|line| line.starts_with(start)).unwrap_or_else(|| panic!("kit {kit}: {start}"));
+            let frame = line("- `<html>` carries `data-frame");
+            for said in ["A tablet with the sidebar open is still `desk`", "`@container u-page (max-width: …)`", "never by `data-frame` alone"] {
+                assert!(frame.contains(said), "kit {kit}: {said}");
+            }
+            let calendar = line("- A calendar or schedule ");
+            for said in ["keeps its month or period switcher (`.u-seg`) at every width", "`@container u-page (max-width: 640px)`, and on a phone, a compact agenda", "date headings over `.u-list` rows", "`pill.ui.timeline`", "never a dense table", "`white-space: nowrap`"] {
+                assert!(calendar.contains(said), "kit {kit}: {said}");
+            }
+            assert_eq!(calendar.contains("`groupedList`"), kit == 3, "kit {kit}");
+            let primitives = line("- Primitives: ");
+            for said in ["`.u-list` of `.u-row`s", "`.u-table` with `data-prio=\"1|2|3\"` on each `<th>` and `<td>`", "`3` shows only in `layout: \"full\"` past 960px, `2` past 720px, neither on a phone", "at 560px or less, or on a phone, rows become stacked cards unless 2+ `.u-num` columns show", "never a plain `<table>`"] {
+                assert!(primitives.contains(said), "kit {kit}: {said}");
+            }
+        }
     }
 
     /// The guide's workbench is published as it is where kit 3 is offered,
