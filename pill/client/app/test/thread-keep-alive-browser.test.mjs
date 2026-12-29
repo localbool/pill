@@ -190,6 +190,37 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
       assert.equal(await app.run(`document.querySelectorAll('.app.r27>.main').length`), 0, "nothing of the other screen left");
     });
 
+    await t.test("Light chosen while it was away: its code comes back in Light, the same lines in the same place; and follows on screen", async () => {
+      await goThread(app, a);
+      const theme = (v) => app.run(`(localStorage.setItem('pill.theme', ${J(v)}), window.dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(v)}, storageArea: localStorage })), true)`);
+      await theme("dark");
+      const box = await app.run(`(() => { const r = ${PANE}.querySelector('.msgs').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+      const FILE = `[...${PANE}.querySelectorAll('.chg .cfx')].find((e) => { const r = e.getBoundingClientRect(), s = ${PANE}.querySelector('.msgs').getBoundingClientRect(); return r.top > s.top + 60 && r.bottom < s.top + s.height * 0.6; })`;
+      let found = false;
+      for (let i = 0; i < 80 && !(found = await app.run(`!!(${FILE})`)); i++) (await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...box, deltaX: 0, deltaY: -220 }), await wait(120));
+      assert.ok(found, "a changed file in sight");
+      await app.run(`(() => { const f = ${FILE}; if (f.getAttribute('aria-expanded') !== 'true') f.click(); return true; })()`);
+      // The diff's own ground, as a brightness, and the view it is drawn in.
+      const CODE = `(() => { const h = [...(${PANE}?.querySelectorAll('.chg *') ?? [])].find((e) => e.shadowRoot?.querySelector('pre [data-line]')); if (!h) return null; const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(h.shadowRoot.querySelector('pre')).backgroundColor; c.fillRect(0, 0, 1, 1); const [r, g, b, al] = c.getImageData(0, 0, 1, 1).data; window.__code ??= h; return { light: al ? (r + g + b) / 3 > 128 : null, same: window.__code === h, lines: h.shadowRoot.querySelectorAll('[data-line]').length }; })()`;
+      await app.until(`!!${CODE}`, 15_000);
+      await wait(1600);
+      const dark = await app.run(CODE), left = await app.run(STANDS);
+      assert.equal(dark.light, false, `drawn in Dark: ${J(dark)}`);
+      await goThread(app, b);
+      await theme("light");
+      await app.until(`document.documentElement.dataset.mode === 'paper'`, 5_000);
+      await goThread(app, a);
+      assert.equal(await marked(app), "a");
+      assert.deepEqual(await app.run(CODE), { ...dark, light: true }, "in Light on the way back, the same view and lines");
+      const back = await app.run(STANDS);
+      assert.ok(back.key === left.key && Math.abs(back.at - left.at) <= 1, J({ left, back }));
+      await theme("dark");
+      await app.until(`${CODE}?.light === false`, 5_000);
+      assert.deepEqual(await app.run(CODE), dark, "and in Dark again as it is chosen, on screen");
+      await app.run(`${PANE}.querySelector('.desk-dn')?.click()`);
+      await atEnd(app);
+    });
+
     await t.test("a thread opened in the second pane leaves the pool in the same moment, and is never drawn twice", async () => {
       await app.run(`(() => { window.__twice = []; const tick = () => { const n = [...document.querySelectorAll('.app.r27>:is(.th.pane,[data-parked])')].filter((p) => p.querySelector(${J(`#th-title-${b}`)}) || p.dataset.splitThread === ${J(b)}).length; if (n > 1) window.__twice.push(n); window.__twiceRaf = requestAnimationFrame(tick); }; tick(); return true; })()`);
       assert.equal(await app.run(`!!document.getElementById(${J(`th-title-${b}`)})`), true, "kept until then");

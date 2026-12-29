@@ -2,7 +2,7 @@
 // time a screen needs it. Both are themed by 16a's pill-theme.mjs, Ink or
 // Paper as the window is drawn.
 
-import { createSignal, untrack } from "solid-js";
+import { createSignal, onCleanup, untrack } from "solid-js";
 import { activePalette, activePaletteKey, palette } from "../appearance/active";
 import type { Palette } from "../appearance/types";
 
@@ -40,6 +40,14 @@ export function noShadowRing(node: HTMLElement): void {
 
 /** Ink draws dark, Paper light: the code themes follow the window. */
 export const themeType = (): "dark" | "light" => (document.documentElement.dataset.mode === "paper" ? "light" : "dark");
+
+/** Keeps a drawn code or diff view in the page's mode: the library is told it once, as a view is made, and a view may
+ * outlive a change of theme (on screen, or in a thread kept out of sight). In place: its lines, scroll and selection stand. */
+export function followMode(view: () => { setThemeType(t: "dark" | "light"): void } | undefined): void {
+  const watch = new MutationObserver(() => view()?.setThemeType(themeType()));
+  watch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-mode"] });
+  onCleanup(() => watch.disconnect());
+}
 
 /** Something loaded once: `get()` is set when it is here, `load()` asks for it. */
 function once<T>(load: () => Promise<T>): { get: () => T | null; load: () => void } {

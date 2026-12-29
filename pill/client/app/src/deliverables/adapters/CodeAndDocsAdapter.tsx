@@ -54,7 +54,7 @@ import { TextHistory, isUtf8, keepLineEnds, lfOnly, textLayoutOf, utf8Bytes } fr
 import type { TextLayout } from "./textEdit";
 import { TextEditor } from "./TextEditor";
 import type { TextEditorApi } from "./TextEditor";
-import { codeOptions, diffs, noShadowRing, themeType } from "../../md/pierre";
+import { codeOptions, diffs, followMode, noShadowRing, themeType } from "../../md/pierre";
 import { Words } from "../../md/Words";
 import { MermaidBlock } from "../../wiki/Mermaid";
 import { HtmlView as InteractiveHtmlView, HtmlViewTracks, ViewTrack, type HtmlViewApi, type HtmlViewHost, type HtmlViewStatus, type TrackChoice } from "../../viz/HtmlView";
@@ -632,7 +632,7 @@ function PlainText(props: { text: string; label: string; facts?: boolean }): JSX
 const SIDE_STEP = 40;
 
 type Range = { start: number; end: number };
-type PierreView = { cleanUp(): void; setLineAnnotations(a: never[]): void; rerender(): void };
+type PierreView = { cleanUp(): void; setThemeType(t: "dark" | "light"): void; setLineAnnotations(a: never[]): void; rerender(): void };
 type LineNoteMark = { note: string; n: number; body: string; resolved: boolean };
 
 /**
@@ -679,6 +679,7 @@ function CodeFile(props: { name: string; text: string; path: string; adapter: De
   const [picked, setPicked] = createSignal<Range | null>(null, { ownedWrite: true });
   const noteEls = useNoteMarks(props.adapter);
   diffs.load();
+  followMode(() => view);
   onCleanup(() => {
     view?.cleanUp();
     view = undefined;
@@ -1179,6 +1180,7 @@ function DiffFile(props: { file: unknown; name: string; style: "unified" | "spli
   /** Its long lines scroll sideways, or wrap where the member chose it (Settings, Appearance). */
   const overflow = createMemo((): "wrap" | "scroll" => (prefsInForce().code_wrap === true ? "wrap" : "scroll"));
   let setOverflow: ((to: "wrap" | "scroll") => void) | undefined;
+  followMode(() => view);
   onCleanup(() => {
     view?.cleanUp();
     view = undefined;
