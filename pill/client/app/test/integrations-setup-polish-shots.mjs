@@ -282,7 +282,7 @@ async function walk(app, tag, mode) {
   await toMiddle(app, CAN);
   const listed = await shot(app, "n-supabase-read-only", tag, { note: true, must: [NOTE, "Read table rows, logs and advisors"] });
   if (listed?.note && listed.note.gap !== 12) missed.push(`supabase-${tag}: no list over the line`);
-  await again(app, "attio", "m-attio-again", tag, { must: ["Sign in to Attio again", "This server runs outside Pill", "Continue to Attio"], never: ["Can do", ...NO_NOTE] });
+  await again(app, "attio", "m-attio-again", tag, { must: ["Sign in to Attio again", "This server runs outside Pill", "Connect Attio"], never: ["Can do", ...NO_NOTE] });
   await closeSheets(app);
 }
 

@@ -116,6 +116,8 @@ async function connectSheet(app, id, name, levels, tag, way = "", key = id) {
     missed.push(`connect-${key}-${tag}: ${String(e.message ?? e).slice(0, 200)}`);
     return;
   }
+  // A phone's sheet slides up into place: measured on the way, it would seem to have moved with the level.
+  await wait(600);
   let stood = null;
   for (const [level, word] of levels) {
     const part = `[...(${CAN}).querySelectorAll('button, [role="radio"], label')].find((b) => b.textContent.trim() === ${J(word)})`;
