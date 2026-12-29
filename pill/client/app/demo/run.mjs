@@ -693,7 +693,7 @@ if (!rows("account").some((a) => a.provider === "google-antigravity")) {
 // project always has work running while someone looks.
 const { reply, filesReply, FILES_ASK, madeReply, setupReply, timesReply, TIMES_ASK, longRun, LONG_RUN_ASK, manySteps, MANY_STEPS_ASK, longStream, STREAM_ASK, codeReply, CODE_ASK, liveWork, LIVE_ASK, liveAgent, LIVE_AGENT_ASK, LIVE_HOLD_MS, backgroundWait, BACKGROUND_WAIT_ASK, BACKGROUND_WAIT_RUN_MS, reviewSaid, actionLanguageWork, ACTION_LANGUAGE_ASK, integrationIconsWork, INTEGRATION_ICONS_ASK, integrationIconsLive, INTEGRATION_ICONS_LIVE_ASK, INTEGRATION_ICONS_HOLD_MS, codeModeWork, CODE_MODE_ASK, codeModeLive, CODE_MODE_LIVE_ASK, CODE_MODE_HOLD_MS, fileOpenWork, FILE_OPEN_ASK, discussionLineWork, DISCUSSION_LINE_ASK, runTimesWork, RUN_TIMES_ASK, plumbingAtWork, PLUMBING_ASK, growingRun, GROWING_ASK, compactionWork, COMPACTION_ASK, chatReply, chatNote, CHAT_ANSWER, NOOR, NOOR_BRIEF, BUSY: LEAN_BUSY } = await import("./seed.mjs");
 const { richTurn, swarm, RICH_BUSY, RICH_SCRIPTS } = await import("./rich.mjs");
-const { TOUR, TOUR_HELPERS, tourWork } = await import("./discussionTour.mjs");
+const { TOUR, TOUR_HELPERS, TOUR_REVIEW, tourWork } = await import("./discussionTour.mjs");
 // The rich workspace's threads say their own script's first turn; it keeps three more of them working.
 const richSeeded = () => !!world.rich;
 // --quiet: none, so nothing is told slowly or asked again.
@@ -785,7 +785,7 @@ async function tell(t, roles) {
     // One long discussion as real work reads (discussionTour.mjs, discussions-ux-browser.test.mjs): its last turn is held at work.
     const tour = t.origin?.kind !== "channel" ? tourWork(turn.text, OWNER, lookup) : null;
     if (tour) {
-      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
+      await ask("play", { thread: t.id, turn: turn.turn, steps: tour, hold_ms: [TOUR.at(-1), TOUR_REVIEW, ...Object.values(TOUR_HELPERS)].includes(String(turn.text).trim()) ? 3_600_000 : 300 });
       return;
     }
     // A turn that waits on its background group, then runs on beside it, then ends with it still alive.
